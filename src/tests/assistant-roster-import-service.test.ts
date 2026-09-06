@@ -23,7 +23,7 @@ describe("assistant roster import service", () => {
         ["日期", "3/12/24", "", "", "课次", "1", "", "备注"],
         ["姓名", "听证课号", "班级编号", "班级", "课堂纪律1-5", "课后作业1-5", "出入门测1-5", "备注"],
         ["测试甲", "TEST-STUDENT-01", "TEST-GROUP-A", "合成班甲", "3", "/", "/", "样例记录三"],
-        ["测试乙", "TEST-STUDENT-02", "TEST-GROUP-A", "合成班甲", "4", "/", "3", "样例记录二"],
+        ["测试乙", "TEST-STUDENT-02", "TEST-GROUP-A", "合成班甲", "4", "/", "3.6", "样例记录二"],
       ]),
     }]);
 
@@ -42,7 +42,7 @@ describe("assistant roster import service", () => {
     });
     expect(rows[1]).toMatchObject({
       name: "测试乙",
-      scoreA: 3,
+      scoreA: 3.6,
       scoreB: 4,
       scoreC: null,
       note: "样例记录二",
