@@ -34,10 +34,25 @@ fi
 ' "$required_server_files"
 
 port="${STUDENT_TRACK_PORT:-3000}"
+bridge_executable="$runtime_root/bridge/StudentTrackStepBridgeHost"
+bridge_pid=""
+if [ -x "$bridge_executable" ]; then
+  STUDENT_TRACK_STEP_BRIDGE_TOKEN="$($node_root/bin/node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+  export STUDENT_TRACK_STEP_BRIDGE_TOKEN
+  export STUDENT_TRACK_BASE_URL="http://127.0.0.1:$port"
+  "$bridge_executable" &
+  bridge_pid=$!
+else
+  echo "STEP 直连宿主不可用；Student Track 将继续启动，人工文件桥仍可使用。" >&2
+fi
 cd "$app_root"
 "$node_root/bin/npm" run start -- --hostname 127.0.0.1 --port "$port" &
 server_pid=$!
 cleanup() {
+  if [ -n "$bridge_pid" ]; then
+    kill "$bridge_pid" 2>/dev/null || true
+    wait "$bridge_pid" 2>/dev/null || true
+  fi
   kill "$server_pid" 2>/dev/null || true
   wait "$server_pid" 2>/dev/null || true
 }

@@ -26,9 +26,10 @@ if [ -z "$package_root" ]; then
 fi
 package_app="$package_root/app"
 package_node="$package_root/node"
+package_bridge="$package_root/bridge"
 common_script="$package_app/scripts/macos/StudentTrack-Full.Common.sh"
 
-for required_path in "$package_app" "$package_node" "$common_script"; do
+for required_path in "$package_app" "$package_node" "$package_bridge/StudentTrackStepBridgeHost" "$common_script"; do
   if [ ! -e "$required_path" ]; then
     echo "离线安装包不完整，缺少：$required_path" >&2
     exit 1
@@ -42,6 +43,7 @@ student_track_require_macos
 runtime_root="$(student_track_runtime_root)"
 app_root="$runtime_root/app"
 node_root="$runtime_root/node"
+bridge_root="$runtime_root/bridge"
 start_launcher="$runtime_root/Start Student Track Full.command"
 uninstall_launcher="$runtime_root/Uninstall Student Track Full.command"
 runtime_data_roots=(
@@ -52,7 +54,7 @@ runtime_data_roots=(
   "$runtime_root/archives"
 )
 
-for existing_program_path in "$app_root" "$node_root" "$start_launcher"; do
+for existing_program_path in "$app_root" "$node_root" "$bridge_root" "$start_launcher"; do
   if [ -e "$existing_program_path" ]; then
     echo "检测到已有 Student Track Full 程序：$existing_program_path" >&2
     echo "请先运行卸载器；数据库和运行数据会保留。" >&2
@@ -77,7 +79,7 @@ install_complete=0
 cleanup_failed_install() {
   local exit_code=$?
   if [ "$install_complete" -eq 0 ]; then
-    rm -rf "$app_root" "$node_root"
+    rm -rf "$app_root" "$node_root" "$bridge_root"
     rm -f "$start_launcher" "$uninstall_launcher"
     local index=0
     for runtime_data_root in "${runtime_data_roots[@]}"; do
@@ -98,6 +100,8 @@ trap cleanup_failed_install EXIT
 mkdir -p "$runtime_root"
 /usr/bin/ditto "$package_app" "$app_root"
 /usr/bin/ditto "$package_node" "$node_root"
+/usr/bin/ditto "$package_bridge" "$bridge_root"
+chmod 700 "$bridge_root/StudentTrackStepBridgeHost"
 
 # shellcheck source=/dev/null
 source "$app_root/scripts/macos/StudentTrack-Full.Common.sh"

@@ -35,6 +35,7 @@ esac
 
 app_root="$runtime_root/app"
 node_root="$runtime_root/node"
+bridge_root="$runtime_root/bridge"
 start_launcher="$runtime_root/Start Student Track Full.command"
 uninstall_launcher="$runtime_root/Uninstall Student Track Full.command"
 
@@ -65,8 +66,17 @@ if command -v lsof >/dev/null 2>&1; then
   done
 fi
 
+if [ -x "$bridge_root/StudentTrackStepBridgeHost" ] && command -v pgrep >/dev/null 2>&1; then
+  for bridge_pid in $(pgrep -f "$bridge_root/StudentTrackStepBridgeHost" 2>/dev/null || true); do
+    bridge_command="$(ps -p "$bridge_pid" -o command= 2>/dev/null || true)"
+    case "$bridge_command" in
+      *"$bridge_root/StudentTrackStepBridgeHost"*) kill "$bridge_pid" 2>/dev/null || true ;;
+    esac
+  done
+fi
+
 cd "$HOME"
-rm -rf "$app_root" "$node_root"
+rm -rf "$app_root" "$node_root" "$bridge_root"
 rm -f "$start_launcher"
 if [ "$skip_desktop_shortcuts" -eq 0 ] && [ -d "$HOME/Desktop" ]; then
   rm -f "$HOME/Desktop/Student Track Full.command"

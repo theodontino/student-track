@@ -6,6 +6,16 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version: "1.3.2",
+    title: "STEP 实验桥可以附近直连",
+    changes: [
+      "macOS Full 可以把 Student Track 的真实课次直接发送到 iPhone STEP；花名册、课题和已确认课程材料无需再手工转文件。",
+      "两端共享学期、班级和班内课次序号；STEP 完成课堂后会自动找到原课次并进入待复核草案，不需要再次选择。",
+      "课堂事实仍需教师在 Student Track 中确认后才写入；重复发送、课堂修订和断线重试不会重复落账。",
+      "直连只在教师点按时运行，不经过云端；Windows Core 和直连不可用时仍可继续使用原有人工文件桥。",
+    ],
+  },
+  {
     version: "1.3.1",
     title: "表格工作流与维护性更新",
     changes: [

@@ -7,6 +7,7 @@ export type ProductCapabilities = Readonly<{
   audioTranscription: boolean;
   integrationSettings: boolean;
   localToolStatus: boolean;
+  stepDirectBridge: boolean;
   wecomDraftExport: boolean;
   wecomExtraction: boolean;
   wecomIntegration: boolean;
@@ -20,6 +21,7 @@ const CAPABILITIES_BY_EDITION: Readonly<Record<ProductEdition, ProductCapabiliti
     audioTranscription: false,
     integrationSettings: false,
     localToolStatus: false,
+    stepDirectBridge: false,
     wecomDraftExport: false,
     wecomExtraction: false,
     wecomIntegration: false,
@@ -29,6 +31,7 @@ const CAPABILITIES_BY_EDITION: Readonly<Record<ProductEdition, ProductCapabiliti
     audioTranscription: true,
     integrationSettings: true,
     localToolStatus: true,
+    stepDirectBridge: true,
     wecomDraftExport: true,
     wecomExtraction: true,
     wecomIntegration: true,

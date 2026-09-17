@@ -56,6 +56,13 @@
 | `/api/sessions/[id]/group-progress` | `GET`, `PUT` |
 | `/api/sessions` | `GET` |
 | `/api/settings/llm` | `DELETE`, `GET`, `PATCH`, `POST`, `PUT` |
+| `/api/step-bridge/host/control` | `GET`, `POST` |
+| `/api/step-bridge/host/outgoing` | `GET`, `POST` |
+| `/api/step-bridge/host/receipts` | `GET` |
+| `/api/step-bridge/host/results` | `POST` |
+| `/api/step-bridge/sessions/[id]/preset` | `GET`, `POST` |
+| `/api/step-bridge/status` | `GET`, `POST` |
+| `/api/step-bridge/transfers/[id]` | `GET` |
 | `/api/students/[id]/communication-preference/candidates/[candidateId]` | `PATCH` |
 | `/api/students/[id]/communication-preference` | `GET`, `POST` |
 | `/api/students/[id]/enrollment` | `PATCH` |

@@ -115,6 +115,8 @@ erDiagram
     TEXT type
     TEXT description
     TEXT rawText
+    TEXT stepBridgeSessionId
+    INTEGER stepBridgeRevision
     DATETIME createdAt
   }
   FeedbackAttachment {
@@ -358,6 +360,23 @@ erDiagram
     DATETIME archivedAt
     TEXT changeType
   }
+  StepBridgeTransfer {
+    TEXT id PK
+    TEXT direction
+    TEXT pairId
+    TEXT transferId
+    INTEGER revision
+    TEXT stepSessionId
+    TEXT sessionId FK
+    TEXT presetSnapshot
+    TEXT draftId UK,FK
+    TEXT status
+    TEXT resultCode
+    INTEGER studentCount
+    DATETIME createdAt
+    DATETIME updatedAt
+    DATETIME committedAt
+  }
   Student {
     TEXT id PK
     TEXT name
@@ -572,6 +591,7 @@ erDiagram
   ClassSession ||--o{ Communication : "sessionId"
   ClassSession ||--o{ Event : "sessionId"
   ClassSession ||--o{ FeedbackIntakeRun : "sessionCode"
+  ClassSession ||--o{ StepBridgeTransfer : "sessionId"
   ClassSession ||--o| GroupLessonSession : "sessionId"
   Communication o|--o{ DraftRecord : "communicationId"
   Communication ||--o{ CommunicationRevision : "communicationId"
@@ -579,6 +599,7 @@ erDiagram
   CommunicationPreferenceCandidate o|--o| CommunicationPreference : "sourceCandidateId"
   DraftRecord o|--o{ CommunicationRevision : "draftId"
   DraftRecord o|--o{ DraftRecord : "supersedesDraftId"
+  DraftRecord o|--o| StepBridgeTransfer : "draftId"
   FeedbackPlan o|--o{ FeedbackPlan : "basedOnPlanId"
   FeedbackPlan ||--o{ FeedbackAttachment : "planId"
   FeedbackPlan ||--o{ FeedbackExportRun : "planId"
@@ -783,6 +804,8 @@ erDiagram
 | `type` | `TEXT` | 是 |  |
 | `description` | `TEXT` | 是 |  |
 | `rawText` | `TEXT` | 是 |  |
+| `stepBridgeSessionId` | `TEXT` | 否 |  |
+| `stepBridgeRevision` | `INTEGER` | 否 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 复合唯一约束：`studentId + sessionId + description`。
@@ -1098,6 +1121,28 @@ erDiagram
 | `archivedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 | `changeType` | `TEXT` | 是 |  |
 
+
+### StepBridgeTransfer
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `direction` | `TEXT` | 是 |  |
+| `pairId` | `TEXT` | 否 |  |
+| `transferId` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `stepSessionId` | `TEXT` | 否 |  |
+| `sessionId` | `TEXT` | 是 | FK |
+| `presetSnapshot` | `TEXT` | 否 |  |
+| `draftId` | `TEXT` | 否 | unique, FK |
+| `status` | `TEXT` | 是 |  |
+| `resultCode` | `TEXT` | 否 |  |
+| `studentCount` | `INTEGER` | 是 | default: 0 |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+| `committedAt` | `DATETIME` | 否 |  |
+
+复合唯一约束：`direction + transferId + revision`。
 
 ### Student
 

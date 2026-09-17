@@ -43,6 +43,7 @@ describe("product edition", () => {
       audioTranscription: false,
       integrationSettings: false,
       localToolStatus: false,
+      stepDirectBridge: false,
       wecomDraftExport: false,
       wecomExtraction: false,
       wecomIntegration: false,
@@ -52,6 +53,7 @@ describe("product edition", () => {
       audioTranscription: true,
       integrationSettings: true,
       localToolStatus: true,
+      stepDirectBridge: true,
       wecomDraftExport: true,
       wecomExtraction: true,
       wecomIntegration: true,
@@ -70,6 +72,7 @@ describe("Core API boundary", () => {
     ["/api/wecom/review-drafts/preview/status", "wecomIntegration"],
     ["/api/integrations/wecomcatch/v1/directory", "wecomIntegration"],
     ["/api/system/local-tools", "localToolStatus"],
+    ["/api/step-bridge/status", "stepDirectBridge"],
   ] as const)("maps and blocks %s", async (pathname, capability) => {
     vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "core");
     expect(requiredProductCapabilityForApiPath(pathname)).toBe(capability);

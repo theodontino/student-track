@@ -47,7 +47,8 @@ for required_path in \
   "$project_root/node_modules" \
   "$project_root/.next/BUILD_ID" \
   "$project_root/.next/required-server-files.json" \
-  "$project_root/src/generated/prisma/client.ts"; do
+  "$project_root/src/generated/prisma/client.ts" \
+  "$project_root/native/step-bridge-host/main.swift"; do
   if [ ! -e "$required_path" ]; then
     echo "离线包缺少已安装依赖、Prisma 生成物或 Full 生产构建：$required_path" >&2
     exit 1
@@ -83,10 +84,11 @@ stage_root="$output_directory/stage"
 bundle_root="$stage_root/StudentTrackFull"
 bundle_app="$bundle_root/app"
 bundle_node="$bundle_root/node"
+bundle_bridge="$bundle_root/bridge"
 source_archive="$stage_root/student-track-source.zip"
 archive_path="$output_directory/StudentTrackFull-macOS-$node_architecture-$version.zip"
 
-mkdir -p "$bundle_app" "$bundle_node"
+mkdir -p "$bundle_app" "$bundle_node" "$bundle_bridge"
 git -C "$project_root" archive --format=tar HEAD | tar -xf - -C "$bundle_app"
 /usr/bin/ditto "$project_root/node_modules" "$bundle_app/node_modules"
 mkdir -p "$bundle_app/src/generated/prisma"
@@ -94,6 +96,17 @@ mkdir -p "$bundle_app/src/generated/prisma"
 /usr/bin/ditto "$project_root/.next" "$bundle_app/.next"
 rm -rf "$bundle_app/.next/cache" "$bundle_app/.next/dev"
 /usr/bin/ditto "$node_root" "$bundle_node"
+
+bridge_module_cache="$stage_root/swift-module-cache"
+mkdir -p "$bridge_module_cache"
+/usr/bin/xcrun --sdk macosx swiftc \
+  -module-cache-path "$bridge_module_cache" \
+  -parse-as-library \
+  -O \
+  -target "$(uname -m)-apple-macosx13.0" \
+  "$project_root"/native/step-bridge-host/*.swift \
+  -o "$bundle_bridge/StudentTrackStepBridgeHost"
+chmod 700 "$bundle_bridge/StudentTrackStepBridgeHost"
 
 cp "$script_dir/Install-StudentTrackFullOffline.command" "$bundle_root/Install-StudentTrackFullOffline.command"
 chmod 700 "$bundle_root/Install-StudentTrackFullOffline.command"

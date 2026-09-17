@@ -23,6 +23,14 @@ junction，但日常 Windows CI 不依赖这套开发测试布局。
 Windows 发行只提供 Core，准备和启动脚本不探测、不启动也不调用本地 FunASR、通义听悟、阿里云 ASR
 或 WCG；全部录音转写与 WCG 只属于 macOS Full。
 
+STEP 附近直连只属于 macOS Full。Next.js 继续只监听 `127.0.0.1`，不向局域网暴露 Web 服务；随离线包交付的
+Swift 原生宿主负责 Bonjour、Network.framework、TLS、peer-to-peer 和钥匙串配对，并通过带进程级临时凭据的
+受限回环接口与 Node 交换受控消息。宿主不可用不影响普通教学功能，Core 构建既不包含宿主也不开放直连接口。
+传输始终由教师在两端显式发起：ST 冻结真实课次预设，STEP 保存下一课预设与独立绑定，结束后回传既有 V2
+课堂事实。两端共享“学期 ID + 班级 ID + 班内 `semesterNumber`”，ST 先按这组键检索，再核对课次 ID、编码、
+班级编码和花名册；序号重排或身份不一致时拒绝自动归属。入站只创建 `DraftRecord`，教师确认事务才写评分、
+考勤、STEP 来源事件与 committed 回执；更高 revision 只替换同一 STEP 课堂产生的事件，不改人工或助教事实。
+
 Windows Core 与 macOS Full 的离线交付都把程序、便携 Node 与教学数据放在同一平台运行根目录的不同子目录。
 卸载器只能移除 `app`、`node` 和启动入口，不能删除数据库、运行设置、附件、收件箱或备份；保留数据重新安装时，
 安装器先复用现有备份服务，再执行 Prisma migration。macOS Full ZIP 按 `arm64`、`x64` 分别在对应架构构建，

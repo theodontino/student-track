@@ -41,7 +41,7 @@ GitHub Actions 的 **Build Windows Core offline package** 继续保留给临时�
 
 ```powershell
 $installer = Join-Path $env:TEMP "Install-StudentTrackCore.ps1"
-Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/theodontino/student-track/releases/download/v1.3.1/Install-StudentTrackCore.ps1" -OutFile $installer
+Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/theodontino/student-track/releases/download/v1.3.2/Install-StudentTrackCore.ps1" -OutFile $installer
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
 ```
 
@@ -97,6 +97,11 @@ GitHub Actions 的 **Build macOS Full offline bundle** 保留给临时或定向�
 `~/Library/Application Support/Student Track/`，离线执行 Prisma migration，并在运行目录和桌面创建启动、卸载入口。
 安装过程不访问 GitHub、Node.js、npm、SheetJS 或 Prisma 下载站，也不修改系统 Node。该 ZIP 不是 `.app`，尚未签名或
 公证；首次打开被 Gatekeeper 拦截时，在 Finder 中右键安装脚本并选择“打开”。
+
+1.3.2 的 macOS Full 包同时携带与目标架构一致的 `StudentTrackStepBridgeHost`。启动器为本次进程生成临时回环凭据，
+再同时启动 Node 与桥宿主；Node 仍只监听 `127.0.0.1`，Bonjour、TLS、六位码配对和局域网权限只由原生宿主处理。
+桥宿主缺失或启动失败只会关闭 STEP 直连，不阻断 Student Track 的普通教学功能。首次配对需要在 macOS“隐私与安全性 →
+本地网络”允许 Student Track；长期配对密钥只保存在两端钥匙串，程序目录和数据库不保存密钥。
 
 卸载前关闭 Student Track Full 的 Terminal 窗口，再双击“Uninstall Student Track Full.command”。卸载器只删除
 `app/`、`node/` 和启动入口，保留 `database/`、`data/`、`feedback-attachments/`、`feedback-inbox/` 与 `archives/`。
@@ -443,6 +448,8 @@ Student Track 不管理或删除 LM Studio 自身日志。LM Studio 的开发日
 升级到 1.3.0-beta.5 后运行 `npx prisma migrate deploy`。本次将 `SessionMetric` 与 `SessionMetricHistory` 的 A 分改为 SQLite `REAL`，既有整数会等值保留，B/C/D、课次关系、操作人和历史记录不变；升级既有数据库前仍须先备份并校验。
 
 升级到 1.3.0-beta.6 后运行 `npx prisma migrate deploy` 以确认数据库已追平；本次不新增 migration。学生受限反馈的执行 checkpoint 在现有版本化快照容器内从 V1 重新建立为 V2，不重写历史计划、正文、批准、导出或生成记录。
+
+升级到 1.3.2 前先按既有流程创建并校验数据库备份，再运行 `npx prisma migrate deploy`。本次只新增 STEP 直连传输账本和可空的 STEP 事件来源字段；旧课堂、评分、考勤、事件、草案和人工 STEP 文件桥不迁移、不删除。回退旧版本时保留这些新增表和可空字段即可，旧程序会忽略它们。
 
 ## 发布与封档
 
