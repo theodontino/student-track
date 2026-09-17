@@ -64,6 +64,9 @@ test.describe("Student Track Core edition", () => {
         await page.goto(path);
         await expect(page.getByRole("heading", { name: title })).toBeVisible();
         await expect(page.getByText("当前安装的是 Student Track Core 版。", { exact: true })).toBeVisible();
+        if (path === "/system/integrations") {
+          await expect(page.getByText("STEP 直连", { exact: true })).toHaveCount(0);
+        }
       }
 
       for (const path of [
@@ -71,6 +74,8 @@ test.describe("Student Track Core edition", () => {
         "/api/wecom/handoff",
         "/api/integrations/wecomcatch/v1/directory",
         "/api/system/local-tools",
+        "/api/step-bridge/status",
+        "/api/step-bridge/sessions/core-synthetic-session/preset",
       ]) {
         const response = await request.get(path);
         expect(response.status(), path).toBe(404);

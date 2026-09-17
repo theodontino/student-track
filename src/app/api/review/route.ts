@@ -13,6 +13,7 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get("status") || "pending";
     const className = searchParams.get("className");
     const classId = searchParams.get("classId");
+    const draftId = searchParams.get("draftId")?.trim() || null;
     const requestedSemesterId = searchParams.get("semesterId");
     const semesterId = (className || classId) && !requestedSemesterId
       ? await requireSemesterId(prisma)
@@ -43,6 +44,7 @@ export async function GET(request: NextRequest) {
     const drafts = await prisma.draftRecord.findMany({
       where: {
         status,
+        ...(draftId ? { id: draftId } : {}),
         ...(!hasProductCapability("wecomIntegration") ? { NOT: { id: { startsWith: "wcc-" } } } : {}),
       },
       orderBy: { createdAt: "desc" },

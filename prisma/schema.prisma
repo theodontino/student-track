@@ -157,12 +157,15 @@ model Event {
   type        String   // "课堂表现" | "测验成绩" | "心理状态" | "家校沟通"
   description String
   rawText     String   // 原始输入文本片段
+  stepBridgeSessionId String?
+  stepBridgeRevision  Int?
   createdAt   DateTime @default(now())
 
   student Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
   session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
   @@unique([studentId, sessionId, description])
+  @@index([sessionId, stepBridgeSessionId])
 }
 
 // 4. 家校沟通记录（绑定课次）
@@ -311,6 +314,7 @@ model DraftRecord {
   communication Communication? @relation(fields: [communicationId], references: [id], onDelete: SetNull)
   handoffPackage WeComHandoffPackage? @relation(fields: [handoffPackageId], references: [id], onDelete: SetNull)
   communicationRevisions CommunicationRevision[]
+  stepBridgeTransfer StepBridgeTransfer?
 
   @@index([supersedesDraftId])
   @@index([communicationId])
@@ -387,6 +391,35 @@ model ClassSession {
   teacherTasks TeacherTask[] @relation("TeacherTaskDueSession")
   groupLessonSession GroupLessonSession?
   feedbackIntakeRuns FeedbackIntakeRun[]
+  stepBridgeTransfers StepBridgeTransfer[]
+}
+
+// 7a. STEP 实验性附近直连传输账本。
+// 只保存稳定传输身份、目标课次和受控状态；配对密钥、设备名、IP 与原始网络包不入库。
+model StepBridgeTransfer {
+  id             String   @id @default(cuid())
+  direction      String   // "to_step" | "from_step"
+  pairId         String?
+  transferId     String
+  revision       Int
+  stepSessionId  String?
+  sessionId      String
+  presetSnapshot String?
+  draftId        String?  @unique
+  status         String   // "pending_send" | "sent" | "received_pending_action" | "committed" | "needs_attention"
+  resultCode     String?
+  studentCount   Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  committedAt    DateTime?
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  draft   DraftRecord? @relation(fields: [draftId], references: [id], onDelete: SetNull)
+
+  @@unique([direction, transferId, revision])
+  @@index([direction, status, createdAt])
+  @@index([stepSessionId, revision])
+  @@index([sessionId, createdAt])
 }
 
 // 7b. 同一学期内的平行班当前分组。一个班级只属于一个当前班级组；历史课次关联不随换组改写。

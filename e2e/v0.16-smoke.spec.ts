@@ -66,9 +66,10 @@ test.describe.serial("v0.16.0 core browser smoke tests", () => {
 
   test("pending draft confirmation writes the formal session record", async ({ page }) => {
     const externalRequests = await blockExternalRequests(page);
-    await page.goto("/review");
+    await page.goto(`/review?draftId=${encodeURIComponent(TEST_FIXTURE.draft.id)}`);
     await expect(page.getByRole("heading", { name: "复核中心" })).toBeVisible();
-    await page.getByText(TEST_FIXTURE.draft.rawText, { exact: true }).click();
+    await expect(page.getByText(TEST_FIXTURE.draft.rawText, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "✓ 确认写入" })).toBeVisible();
     await page.getByRole("button", { name: "✓ 确认写入" }).click();
     await expect(page.getByText(TEST_FIXTURE.draft.rawText, { exact: true })).toHaveCount(0);
 

@@ -54,6 +54,7 @@ for required_path in \
   "$package_root/app/.next/BUILD_ID" \
   "$package_root/app/src/generated/prisma/client.ts" \
   "$package_root/app/scripts/macos/Uninstall-StudentTrackFull.sh" \
+  "$package_root/bridge/StudentTrackStepBridgeHost" \
   "$package_root/node/bin/node" \
   "$package_root/node/bin/npm"; do
   if [ ! -e "$required_path" ]; then
@@ -99,6 +100,7 @@ for required_path in \
   "$installed_root/app/.next/BUILD_ID" \
   "$installed_root/app/node_modules/prisma/build/index.js" \
   "$installed_root/node/bin/node" \
+  "$installed_root/bridge/StudentTrackStepBridgeHost" \
   "$installed_root/Start Student Track Full.command" \
   "$installed_root/Uninstall Student Track Full.command" \
   "$database_path"; do
@@ -155,6 +157,15 @@ trap stop_server EXIT
 
 start_server
 wait_for_server
+bridge_status=""
+for attempt in $(seq 1 10); do
+  bridge_status="$(/usr/bin/curl --fail --silent --show-error "http://127.0.0.1:$port/api/step-bridge/status" 2>/dev/null || true)"
+  if "$installed_root/node/bin/node" -e 'const value=JSON.parse(process.argv[1]); process.exit(value.hostAvailable ? 0 : 1);' "$bridge_status" 2>/dev/null; then
+    break
+  fi
+  sleep 1
+done
+"$installed_root/node/bin/node" -e 'const value=JSON.parse(process.argv[1]); if (!value.hostAvailable) process.exit(1);' "$bridge_status"
 listener_output="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN)"
 if ! printf '%s\n' "$listener_output" | grep -q "127.0.0.1:$port"; then
   echo "离线 Full 生产服务没有只绑定 127.0.0.1。" >&2
@@ -181,7 +192,7 @@ if [ ! -f "$database_path" ] || [ ! -f "$installed_root/data/uninstall-preservat
   echo "卸载器删除了应保留的数据库或运行数据。" >&2
   exit 1
 fi
-for removed_path in "$installed_root/app" "$installed_root/node" "$installed_root/Start Student Track Full.command"; do
+for removed_path in "$installed_root/app" "$installed_root/node" "$installed_root/bridge" "$installed_root/Start Student Track Full.command"; do
   if [ -e "$removed_path" ]; then
     echo "卸载器没有移除程序路径：$removed_path" >&2
     exit 1

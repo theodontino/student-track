@@ -18,8 +18,8 @@ function emptyTitle(status: ReviewFilterStatus) {
   return "没有已放弃的记录";
 }
 
-export default function ReviewStep({ workflow }: { workflow: AiWorkflowController }) {
-  const workspace = useReviewWorkspace(workflow);
+export default function ReviewStep({ workflow, initialDraftId }: { workflow: AiWorkflowController; initialDraftId?: string }) {
+  const workspace = useReviewWorkspace(workflow, initialDraftId);
   return (
     <div className="entry-review-workspace">
       <div className="entry-step-heading"><div><h2>复核中心</h2><p>核对系统生成的草案，只有确认后才会写入数据库。</p></div></div>

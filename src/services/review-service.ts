@@ -22,6 +22,7 @@ import { ASSISTANT_ROSTER_RAW_TEXT_PREFIX } from "@/lib/classroom-import-source"
 import { restrictStepResultToTeacherObservations } from "@/services/step-classroom-import-service";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { assertProductCapability } from "@/lib/product-capability-guard";
+import { STEP_BRIDGE_RECEIPT_V1 } from "@/lib/contracts/step-direct-bridge";
 
 type ReviewAction = "confirm" | "reject";
 type ReviewDb = PrismaClient | Prisma.TransactionClient;
@@ -192,7 +193,35 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
   const transactionBody = async (tx: Prisma.TransactionClient) => {
     const draft = await tx.draftRecord.findUnique({ where: { id: input.draftId } });
     if (!draft) throw new ServiceError("草稿不存在", 404);
+    const stepBridgeTransfer = await tx.stepBridgeTransfer.findUnique({
+      where: { draftId: draft.id },
+      select: {
+        id: true,
+        transferId: true,
+        revision: true,
+        stepSessionId: true,
+        status: true,
+        studentCount: true,
+        resultCode: true,
+      },
+    });
     if (draft.id.startsWith("wcc-")) assertProductCapability("wecomIntegration");
+    if (stepBridgeTransfer && draft.status === "confirmed" && input.action === "confirm") {
+      return {
+        status: "confirmed" as const,
+        warnings: [input.edits === undefined
+          ? "该 STEP 课堂已经确认，本次重复请求未再次写入"
+          : "该 STEP 课堂已经确认；本次重试未再次写入，也未把页面内容作为修订。需要修订时请从 STEP 发送更高 revision。"],
+        logs: [],
+        stepBridgeReceipt: {
+          format: STEP_BRIDGE_RECEIPT_V1,
+          transferId: stepBridgeTransfer.transferId,
+          revision: stepBridgeTransfer.revision,
+          status: "committed" as const,
+          studentCount: stepBridgeTransfer.studentCount,
+        },
+      };
+    }
     if (
       draft.kind === "correction"
       && draft.status === "confirmed"
@@ -231,7 +260,27 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
         where: { id: draft.id },
         data: { status: "rejected" },
       });
-      return { status: "rejected" as const, warnings: [], logs: [] };
+      if (stepBridgeTransfer) {
+        await tx.stepBridgeTransfer.update({
+          where: { id: stepBridgeTransfer.id },
+          data: { status: "needs_attention", resultCode: "teacher_rejected" },
+        });
+      }
+      return {
+        status: "rejected" as const,
+        warnings: [],
+        logs: [],
+        ...(stepBridgeTransfer ? {
+          stepBridgeReceipt: {
+            format: STEP_BRIDGE_RECEIPT_V1,
+            transferId: stepBridgeTransfer.transferId,
+            revision: stepBridgeTransfer.revision,
+            status: "needs_attention" as const,
+            studentCount: stepBridgeTransfer.studentCount,
+            resultCode: "teacher_rejected",
+          },
+        } : {}),
+      };
     }
 
     const isWccDraft = draft.id.startsWith("wcc-");
@@ -399,6 +448,15 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
     const logs: Array<{ studentId: string; studentName: string; scores: { A: number; B: number; C: number } }> = [];
     let confirmedCommunicationId: string | null = null;
 
+    if (session && stepBridgeTransfer?.stepSessionId) {
+      await tx.event.deleteMany({
+        where: {
+          sessionId: session.id,
+          stepBridgeSessionId: stepBridgeTransfer.stepSessionId,
+        },
+      });
+    }
+
     for (const parsedStudent of parsedData.students) {
       const matches = stepDraft
         ? (parsedStudent.studentId && studentsByBusinessId.has(parsedStudent.studentId)
@@ -520,6 +578,10 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
                 type: inferEventType(description),
                 description,
                 rawText: draft.rawText,
+                ...(stepBridgeTransfer?.stepSessionId ? {
+                  stepBridgeSessionId: stepBridgeTransfer.stepSessionId,
+                  stepBridgeRevision: stepBridgeTransfer.revision,
+                } : {}),
               },
               update: {},
             });
@@ -552,6 +614,10 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
                 type: "教师处理",
                 description,
                 rawText: draft.rawText,
+                ...(stepBridgeTransfer?.stepSessionId ? {
+                  stepBridgeSessionId: stepBridgeTransfer.stepSessionId,
+                  stepBridgeRevision: stepBridgeTransfer.revision,
+                } : {}),
               },
               update: {},
             });
@@ -644,6 +710,12 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
         ...(confirmedCommunicationId ? { communicationId: confirmedCommunicationId } : {}),
       },
     });
+    if (stepBridgeTransfer) {
+      await tx.stepBridgeTransfer.update({
+        where: { id: stepBridgeTransfer.id },
+        data: { status: "committed", resultCode: null, committedAt: new Date() },
+      });
+    }
 
     return {
       status: "confirmed" as const,
@@ -651,6 +723,15 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
         ? ["已更新教师确认后的结构化记录", ...warnings]
         : warnings,
       logs,
+      ...(stepBridgeTransfer ? {
+        stepBridgeReceipt: {
+          format: STEP_BRIDGE_RECEIPT_V1,
+          transferId: stepBridgeTransfer.transferId,
+          revision: stepBridgeTransfer.revision,
+          status: "committed" as const,
+          studentCount: stepBridgeTransfer.studentCount,
+        },
+      } : {}),
     };
   };
   const clientDb = isPrismaClient(db) ? db : null;
@@ -681,5 +762,8 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
     success: true,
     status: result.status,
     ...(result.warnings.length > 0 ? { warnings: result.warnings } : {}),
+    ...("stepBridgeReceipt" in result && result.stepBridgeReceipt
+      ? { stepBridgeReceipt: result.stepBridgeReceipt }
+      : {}),
   };
 }

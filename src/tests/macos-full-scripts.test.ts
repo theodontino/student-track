@@ -34,6 +34,7 @@ describe("macOS Full offline bundle scripts", () => {
     expect(clickInstaller).toContain("Install-StudentTrackFullOffline.sh");
     expect(installer).toContain('/usr/bin/ditto "$package_app" "$app_root"');
     expect(installer).toContain('/usr/bin/ditto "$package_node" "$node_root"');
+    expect(installer).toContain('/usr/bin/ditto "$package_bridge" "$bridge_root"');
     expect(installer).toContain("NPM_CONFIG_OFFLINE");
     expect(installer).toContain("migrate deploy");
     expect(installer).toContain("db:backup");
@@ -49,12 +50,14 @@ describe("macOS Full offline bundle scripts", () => {
     expect(start).toContain('export NODE_ENV="production"');
     expect(start).toContain("--hostname 127.0.0.1 --port");
     expect(start).toContain("/api/semesters");
+    expect(start).toContain("StudentTrackStepBridgeHost");
+    expect(start).toContain("STUDENT_TRACK_STEP_BRIDGE_TOKEN");
     expect(start).toContain("/usr/bin/open");
     expect(start).not.toContain("next dev");
   });
 
   it("removes program files while preserving every teaching-data directory", () => {
-    expect(uninstaller).toContain('rm -rf "$app_root" "$node_root"');
+    expect(uninstaller).toContain('rm -rf "$app_root" "$node_root" "$bridge_root"');
     expect(uninstaller).toContain('rm -f "$start_launcher"');
     expect(uninstaller).not.toContain('rm -rf "$runtime_root"');
     expect(uninstaller).not.toMatch(/rm -rf .*database|rm -rf .*archives/);
@@ -68,6 +71,8 @@ describe("macOS Full offline bundle scripts", () => {
     expect(bundle).toContain('STUDENT_TRACK_EDITION:-}" != "full"');
     expect(bundle).toContain("node_modules");
     expect(bundle).toContain("src/generated/prisma");
+    expect(bundle).toContain("native/step-bridge-host/*.swift");
+    expect(bundle).toContain("StudentTrackStepBridgeHost");
     expect(bundle).toContain("Install-StudentTrackFullOffline.command");
     expect(bundle).toContain("student-track-$version-source.zip");
     expect(bundle).toContain("--sequesterRsrc --keepParent");
@@ -83,6 +88,8 @@ describe("macOS Full offline bundle scripts", () => {
     expect(bundleTest).toContain('STUDENT_TRACK_FEEDBACK_INBOX_ROOT="$STUDENT_TRACK_RUNTIME_ROOT/feedback-inbox"');
     expect(bundleTest).toContain("Offline Full CI Semester");
     expect(bundleTest).toContain("127.0.0.1:$port");
+    expect(bundleTest).toContain("/api/step-bridge/status");
+    expect(bundleTest).toContain("hostAvailable");
     expect(bundleTest).toContain("uninstall-preservation-marker.txt");
     expect(bundleTest).toContain("卸载器删除了应保留的数据库或运行数据");
     expect(bundleTest).toContain("macOS Full 离线包安装、卸载保留数据和重新安装验收通过");

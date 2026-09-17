@@ -7,6 +7,7 @@ import { ClassGroupPanel } from "@/features/courses/ClassGroupPanel";
 import { SessionDialog } from "@/features/courses/SessionDialog";
 import { downloadFile, requestJson } from "@/lib/api-client";
 import type { FeedbackScriptLibraryResponse } from "@/lib/feedback-script-library";
+import { getProductCapabilities } from "@/lib/product-edition";
 
 interface Session {
   id: string;
@@ -22,6 +23,19 @@ interface SemesterDetail { id: string; name: string; startDate: string; endDate:
 interface ProgressChoice { group: { id: string; name: string }; lesson: { id: string; sequence: number; title: string } | null; status: string; }
 interface RecycleImpact { kind: "class" | "semester"; id: string; name: string; sessionCount: number; batchCount: number; factCount: number; intakeRunCount: number; planCount?: number; directPlanCount?: number; affectedPlanCount?: number; classCount?: number; }
 interface FactsImpact { session: { id: string; code: string }; metricCount: number; attendanceCount: number; eventCount: number; teacherHandlingCount: number; intakeRunCount: number; draftCount: number; preserved: { communications: number; feedbackPlans: number; commonMaterial: boolean; groupLessonLink: boolean }; }
+interface StepPresetPreview {
+  semester: { id: string; name: string };
+  session: { id: string; code: string; number: number; date: string; title: string };
+  class: { id: string; code: string; name: string };
+  materials: { knowledgePoints: string[]; classroomFocus: string[]; homework: string[] };
+  students: Array<{ studentId: string; name: string }>;
+}
+interface StepTransferState {
+  id: string;
+  status: string;
+  resultCode: string | null;
+  revision: number;
+}
 
 function summarizeMaterial(value: string, fallback = "—") {
   const normalized = value.replace(/\s+/g, " ").trim();
@@ -62,6 +76,13 @@ export default function SemesterDetailWorkspace() {
   const [importingLibrary, setImportingLibrary] = useState(false);
   const [pendingLibraryFile, setPendingLibraryFile] = useState<File | null>(null);
   const libraryFileRef = useRef<HTMLInputElement>(null);
+  const directStepBridgeAvailable = getProductCapabilities().stepDirectBridge;
+  const [stepSession, setStepSession] = useState<Session | null>(null);
+  const [stepPreview, setStepPreview] = useState<StepPresetPreview | null>(null);
+  const [stepTransfer, setStepTransfer] = useState<StepTransferState | null>(null);
+  const [stepBridgeError, setStepBridgeError] = useState("");
+  const [loadingStepPreview, setLoadingStepPreview] = useState(false);
+  const [queueingStepPreset, setQueueingStepPreset] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -84,6 +105,16 @@ export default function SemesterDetailWorkspace() {
     }
   }, [params.id]);
   useEffect(() => { void loadScriptLibrary(); }, [loadScriptLibrary]);
+
+  useEffect(() => {
+    if (!stepTransfer || stepTransfer.status !== "pending_send") return;
+    const timer = window.setInterval(() => {
+      void requestJson<{ transfer: StepTransferState }>(`/api/step-bridge/transfers/${encodeURIComponent(stepTransfer.id)}`)
+        .then(({ transfer }) => setStepTransfer(transfer))
+        .catch(() => undefined);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [stepTransfer]);
 
   useEffect(() => {
     if (!semester || window.location.hash !== "#semester-common-materials") return;
@@ -186,6 +217,35 @@ export default function SemesterDetailWorkspace() {
     } catch (reason) { setSessionError(reason instanceof Error ? reason.message : "读取共同进度失败"); }
   }
 
+  async function openStepPreview(session: Session) {
+    setStepSession(session);
+    setStepPreview(null);
+    setStepTransfer(null);
+    setStepBridgeError("");
+    setLoadingStepPreview(true);
+    try {
+      setStepPreview(await requestJson<StepPresetPreview>(`/api/step-bridge/sessions/${encodeURIComponent(session.id)}/preset`));
+    } catch (reason) {
+      setStepBridgeError(reason instanceof Error ? reason.message : "读取 STEP 课次预览失败");
+    } finally {
+      setLoadingStepPreview(false);
+    }
+  }
+
+  async function queueStepPreset() {
+    if (!stepSession) return;
+    setQueueingStepPreset(true);
+    setStepBridgeError("");
+    try {
+      const result = await requestJson<{ transfer: StepTransferState }>(`/api/step-bridge/sessions/${encodeURIComponent(stepSession.id)}/preset`, { method: "POST" });
+      setStepTransfer(result.transfer);
+    } catch (reason) {
+      setStepBridgeError(reason instanceof Error ? reason.message : "准备 STEP 课次发送失败");
+    } finally {
+      setQueueingStepPreset(false);
+    }
+  }
+
   async function saveProgress(event: React.FormEvent) {
     event.preventDefault();
     if (!progressSession) return;
@@ -262,12 +322,34 @@ export default function SemesterDetailWorkspace() {
     <ClassGroupPanel semesterId={semester.id} classes={semester.classes} sessions={semester.sessions} />
     <Section title="课次列表" description="真实课次属于具体班级；班级组共同进度只说明本班正在完成第几讲。" actions={<Button onClick={() => { setSessionError(""); setSessionDialogOpen(true); }} disabled={semester.classes.length === 0}>新建课次</Button>}>
       {sessionError && !sessionDialogOpen && !progressSession && <StatusBanner tone="danger">{sessionError}</StatusBanner>}
-      {semester.sessions.length === 0 ? <EmptyState title="暂无课次记录" /> : <div className="semester-session-table-wrap"><table className="semester-session-table"><thead><tr><th>课次编码</th><th>日期</th><th>学期序号</th><th>班级</th><th>班级组进度</th><th>考勤人数</th><th>操作</th></tr></thead><tbody>{semester.sessions.map((session) => <tr key={session.id}><td>{session.code}</td><td>{session.date}</td><td>第 {session.semesterNumber} 次</td><td>{session.class ? (session.class.name ?? session.class.code) : "全校"}</td><td>{session.groupLessonSession?.groupLesson ? `第 ${session.groupLessonSession.groupLesson.sequence} 讲 · ${session.groupLessonSession.groupLesson.title}` : "独立课次"}</td><td>{session._count.attendances}</td><td><Button variant="ghost" uiSize="sm" onClick={() => void openProgress(session)} disabled={!session.class}>调整共同进度</Button>{" "}<Button variant="danger" uiSize="sm" onClick={() => void prepareClearFacts(session)}>清空事实</Button></td></tr>)}</tbody></table></div>}
+      {semester.sessions.length === 0 ? <EmptyState title="暂无课次记录" /> : <div className="semester-session-table-wrap"><table className="semester-session-table"><thead><tr><th>课次编码</th><th>日期</th><th>学期序号</th><th>班级</th><th>班级组进度</th><th>考勤人数</th><th>操作</th></tr></thead><tbody>{semester.sessions.map((session) => <tr key={session.id}><td>{session.code}</td><td>{session.date}</td><td>第 {session.semesterNumber} 次</td><td>{session.class ? (session.class.name ?? session.class.code) : "全校"}</td><td>{session.groupLessonSession?.groupLesson ? `第 ${session.groupLessonSession.groupLesson.sequence} 讲 · ${session.groupLessonSession.groupLesson.title}` : "独立课次"}</td><td>{session._count.attendances}</td><td>{directStepBridgeAvailable && <><Button variant="ghost" uiSize="sm" onClick={() => void openStepPreview(session)} disabled={!session.class}>发送到 STEP</Button>{" "}</>}<Button variant="ghost" uiSize="sm" onClick={() => void openProgress(session)} disabled={!session.class}>调整共同进度</Button>{" "}<Button variant="danger" uiSize="sm" onClick={() => void prepareClearFacts(session)}>清空事实</Button></td></tr>)}</tbody></table></div>}
     </Section>
     <Dialog open={classDialogOpen} title={editingClass ? "编辑班级" : "新建班级"} onClose={() => { if (!savingClass) setClassDialogOpen(false); }}>
       <form onSubmit={saveClass} className="dialog-form">{classError && <StatusBanner tone="danger">{classError}</StatusBanner>}<label>班级编号<Input required value={classCode} onChange={(event) => setClassCode(event.target.value)} /></label><label>班级名称<Input value={className} onChange={(event) => setClassName(event.target.value)} /></label><div className="dialog-form__actions"><Button variant="secondary" onClick={() => setClassDialogOpen(false)} disabled={savingClass}>取消</Button><Button type="submit" disabled={savingClass}>{savingClass ? "保存中…" : "保存班级"}</Button></div></form>
     </Dialog>
     <SessionDialog open={sessionDialogOpen} semesterId={semester.id} classes={semester.classes} onClose={() => setSessionDialogOpen(false)} onSaved={async () => { await load(); }} />
+    <Dialog open={Boolean(stepSession)} title="发送课次到 STEP" onClose={() => { if (!queueingStepPreset) setStepSession(null); }}>
+      <div className="dialog-form">
+        {stepBridgeError && <StatusBanner tone="danger">{stepBridgeError}</StatusBanner>}
+        {loadingStepPreview ? <LoadingState label="正在准备课次预览…" /> : stepPreview && <>
+          <p><strong>{stepPreview.session.title}</strong></p>
+          <p className="dialog-form__hint">{stepPreview.semester.name} · {stepPreview.class.name || stepPreview.class.code} · 第 {stepPreview.session.number} 次课 · {stepPreview.session.date} · {stepPreview.students.length} 名在读学生</p>
+          <div className="semester-material-overview">
+            <div><span>知识点</span><strong>{stepPreview.materials.knowledgePoints.length}</strong></div>
+            <div><span>课堂重点</span><strong>{stepPreview.materials.classroomFocus.length}</strong></div>
+            <div><span>课后任务</span><strong>{stepPreview.materials.homework.length}</strong></div>
+          </div>
+          {!stepTransfer && <StatusBanner tone="info">发送后，请在 iPhone 的 STEP 中打开“接收下一节课”。两端会保存同一个班级与第 {stepPreview.session.number} 次课绑定，完成课堂后会自动按这个课次检索并回传，不需要重新选择。</StatusBanner>}
+          {stepTransfer?.status === "pending_send" && <StatusBanner tone="warning">已进入发送队列，正在等待 STEP 前台接收。你可以关闭此窗口，发送状态会保留。</StatusBanner>}
+          {stepTransfer?.status === "sent" && <StatusBanner tone="success">STEP 已收到这节课，可以在 iPhone 上开始课堂。</StatusBanner>}
+          {stepTransfer?.status === "needs_attention" && <StatusBanner tone="danger">本次发送需要处理，请检查 STEP 直连状态后重试。</StatusBanner>}
+        </>}
+        <div className="dialog-form__actions">
+          <Button variant="secondary" onClick={() => setStepSession(null)} disabled={queueingStepPreset}>关闭</Button>
+          {!stepTransfer && <Button onClick={() => void queueStepPreset()} disabled={!stepPreview || queueingStepPreset}>{queueingStepPreset ? "准备发送中…" : "确认发送到 STEP"}</Button>}
+        </div>
+      </div>
+    </Dialog>
     <Dialog open={Boolean(progressSession)} title="调整班级组共同进度" onClose={() => { if (!savingProgress) setProgressSession(null); }}><form className="dialog-form" onSubmit={saveProgress}>{sessionError && <StatusBanner tone="danger">{sessionError}</StatusBanner>}<p className="dialog-form__hint">{progressGroupName} · {progressSession?.class?.name ?? progressSession?.class?.code} · {progressSession?.code}</p><label>对应共同课<select value={progressChoice} onChange={(event) => setProgressChoice(event.target.value)}><option value="">设为独立课次</option>{progressLessons.map((lesson) => <option key={lesson.id} value={lesson.id}>第 {lesson.sequence} 讲 · {lesson.title}</option>)}</select></label><p className="dialog-form__hint">调整只改变共同进度关系，不移动或合并本课的评分、考勤和事件。</p><div className="dialog-form__actions"><Button variant="secondary" onClick={() => setProgressSession(null)}>取消</Button><Button type="submit" disabled={savingProgress}>{savingProgress ? "保存中…" : "保存调整"}</Button></div></form></Dialog>
     <Dialog open={Boolean(deleteTarget)} title={`删除${deleteTarget?.kind === "semester" ? "学期" : "班级"}`} onClose={() => { if (!deleting) setDeleteTarget(null); }}><div className="dialog-form">{sessionError && <StatusBanner tone="danger">{sessionError}</StatusBanner>}{!deleteImpact ? <LoadingState label="正在统计影响…" /> : <><StatusBanner tone="warning">删除后 30 天内可以恢复；期间该范围不可用。运行中的生成会先暂停。</StatusBanner><p><strong>{deleteTarget?.name}</strong>：{deleteImpact.classCount !== undefined ? `${deleteImpact.classCount} 个班级、` : ""}{deleteImpact.sessionCount} 个课次、{deleteImpact.affectedPlanCount ?? deleteImpact.planCount ?? deleteImpact.directPlanCount ?? 0} 份受影响计划。</p>{deleteImpact.batchCount > 0 && <StatusBanner tone="danger">其中 {deleteImpact.batchCount} 份多班计划会连同所有班级结果整体停用；到期时整份清除。</StatusBanner>}<p className="dialog-form__hint">原始 ID 与关联数据在恢复期内保留。恢复后，原本手动归档的计划仍保持归档。</p></>}<div className="dialog-form__actions"><Button variant="secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>取消</Button><Button variant="danger" onClick={() => void confirmDelete()} disabled={deleting || !deleteImpact}>{deleting ? "正在移入…" : "移入回收站"}</Button></div></div></Dialog>
     <Dialog open={Boolean(factsTarget)} title="清空课次已录入事实" onClose={() => { if (!clearingFacts) setFactsTarget(null); }}><div className="dialog-form">{sessionError && <StatusBanner tone="danger">{sessionError}</StatusBanner>}{!factsImpact ? <LoadingState label="正在统计事实…" /> : <><StatusBanner tone="danger">此操作会先创建并校验数据库备份，然后清空当前事实。计划快照与已经生成的反馈不会改变。</StatusBanner><p><strong>{factsImpact.session.code}</strong> 将清除：评分 {factsImpact.metricCount}、考勤 {factsImpact.attendanceCount}、事件 {factsImpact.eventCount}（其中教师处理 {factsImpact.teacherHandlingCount}）、录入运行 {factsImpact.intakeRunCount}。</p><p className="dialog-form__hint">保留 {factsImpact.preserved.communications} 条沟通、{factsImpact.preserved.feedbackPlans} 份计划，以及公共材料和共同课关联。清空后可重新上传同一文件。</p></>}<div className="dialog-form__actions"><Button variant="secondary" onClick={() => setFactsTarget(null)} disabled={clearingFacts}>取消</Button><Button variant="danger" onClick={() => void confirmClearFacts()} disabled={clearingFacts || !factsImpact}>{clearingFacts ? "正在备份并清空…" : "确认清空事实"}</Button></div></div></Dialog>
