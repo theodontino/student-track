@@ -37,7 +37,7 @@ port="${STUDENT_TRACK_PORT:-3000}"
 bridge_executable="$runtime_root/bridge/StudentTrackStepBridgeHost"
 bridge_pid=""
 if [ -x "$bridge_executable" ]; then
-  STUDENT_TRACK_STEP_BRIDGE_TOKEN="$($node_root/bin/node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
+  STUDENT_TRACK_STEP_BRIDGE_TOKEN="$("$node_root/bin/node" -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))')"
   export STUDENT_TRACK_STEP_BRIDGE_TOKEN
   export STUDENT_TRACK_BASE_URL="http://127.0.0.1:$port"
   "$bridge_executable" &
