@@ -52,6 +52,7 @@ describe("macOS Full offline bundle scripts", () => {
     expect(start).toContain("/api/semesters");
     expect(start).toContain("StudentTrackStepBridgeHost");
     expect(start).toContain("STUDENT_TRACK_STEP_BRIDGE_TOKEN");
+    expect(start).toContain('$("$node_root/bin/node" -e');
     expect(start).toContain("/usr/bin/open");
     expect(start).not.toContain("next dev");
   });
