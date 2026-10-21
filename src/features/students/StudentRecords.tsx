@@ -6,6 +6,20 @@ import { studentDetailPanelTitle, studentEventTone } from "./types";
 
 const SUMMARY_LIMIT = 3;
 
+function sessionLabel(session: { code: string; semesterNumber?: number; type?: string; lessonNumber?: number | null; displayLabel?: string | null }) {
+  return session.displayLabel?.trim() || (session.lessonNumber !== null && session.lessonNumber !== undefined
+    ? `授课 #${session.lessonNumber}`
+    : session.type === "CHECKPOINT" ? "检查点" : session.semesterNumber !== undefined ? `第${session.semesterNumber}课` : session.code);
+}
+
+function isCheckpoint(session: { type?: string }) {
+  return session.type === "CHECKPOINT";
+}
+
+function sessionEvidenceLabel(session: { code: string; semesterNumber?: number; type?: string; lessonNumber?: number | null; displayLabel?: string | null }) {
+  return `${sessionLabel(session)}${isCheckpoint(session) ? " · 检查点证据" : ""}`;
+}
+
 interface StudentRecordsProps {
   student: StudentDetail;
   activePanel: StudentDetailPanel | null;
@@ -51,7 +65,7 @@ export function StudentRecords(props: StudentRecordsProps) {
             <article key={event.id} className="student-record-row">
               <time>{event.session.date}</time>
               <Badge tone={studentEventTone(event.type)}>{event.type}</Badge>
-              <div><p>{event.description}</p>{event.rawText && <small>{event.rawText}</small>}</div>
+              <div><p>{event.description}</p><small>{sessionLabel(event.session)}{isCheckpoint(event.session) ? " · 检查点证据" : ""}</small>{event.rawText && <small>{event.rawText}</small>}</div>
             </article>
           )) : <EmptyState title="暂无事件" />}
         </RecordCard>
@@ -61,7 +75,7 @@ export function StudentRecords(props: StudentRecordsProps) {
             <article key={communication.id} className="student-record-row">
               <time>{communication.session.date}</time>
               <Badge tone="warning">{communication.target}</Badge>
-              <div><p>{communication.summary}</p></div>
+              <div><p>{communication.summary}</p><small>{sessionEvidenceLabel(communication.session)}</small></div>
             </article>
           )) : <EmptyState title="暂无记录" />}
         </RecordCard>
@@ -70,7 +84,7 @@ export function StudentRecords(props: StudentRecordsProps) {
           {attendanceSummary.length ? attendanceSummary.map((attendance) => (
             <article key={attendance.id} className="student-attendance-row">
               <Badge tone={attendance.present ? "success" : "danger"}>{attendance.present ? "出勤" : "缺勤"}</Badge>
-              <span>第{attendance.session.semesterNumber}课</span>
+              <span>{sessionEvidenceLabel(attendance.session)}</span>
               <time>{attendance.session.date}</time>
             </article>
           )) : <EmptyState title="暂无记录" />}
@@ -92,7 +106,7 @@ export function StudentRecords(props: StudentRecordsProps) {
             {activePanel === "events" && <div className="student-records-list">
               {student.events.length ? student.events.map((event) => (
                 <article key={event.id} className="student-record-detail">
-                  <header><time>{event.session.date}</time><span>第{event.session.semesterNumber}课</span><span>{event.session.code}</span><Badge tone={studentEventTone(event.type)}>{event.type}</Badge></header>
+                  <header><time>{event.session.date}</time><span>{sessionLabel(event.session)}</span><span>{event.session.code}</span>{isCheckpoint(event.session) && <Badge tone="warning">检查点证据</Badge>}<Badge tone={studentEventTone(event.type)}>{event.type}</Badge></header>
                   <p>{event.description}</p>
                   {event.rawText && <blockquote><small>原始片段</small>{event.rawText}</blockquote>}
                 </article>
@@ -103,7 +117,7 @@ export function StudentRecords(props: StudentRecordsProps) {
             {activePanel === "communications" && <div className="student-records-list">
               {student.communications.length ? student.communications.map((communication) => (
                 <article key={communication.id} className="student-record-detail">
-                  <header><time>{communication.session.date}</time><span>{communication.session.code}</span><Badge tone="warning">{communication.target}</Badge></header>
+                  <header><time>{communication.session.date}</time><span>{sessionLabel(communication.session)}</span><span>{communication.session.code}</span>{isCheckpoint(communication.session) && <Badge tone="warning">检查点证据</Badge>}<Badge tone="warning">{communication.target}</Badge></header>
                   <p>{communication.summary}</p>
                 </article>
               )) : <EmptyState title="暂无家校沟通记录" />}
@@ -119,7 +133,7 @@ export function StudentRecords(props: StudentRecordsProps) {
               {student.attendances.length ? student.attendances.map((attendance) => (
                 <article key={attendance.id} className="student-attendance-detail">
                   <Badge tone={attendance.present ? "success" : "danger"}>{attendance.present ? "出勤" : "缺勤"}</Badge>
-                  <span>第{attendance.session.semesterNumber}课</span><time>{attendance.session.date}</time><small>{attendance.session.code}</small>
+                  <span>{sessionLabel(attendance.session)}</span>{isCheckpoint(attendance.session) && <Badge tone="warning">检查点证据</Badge>}<time>{attendance.session.date}</time><small>{attendance.session.code}</small>
                 </article>
               )) : <EmptyState title="暂无考勤记录" />}
             </div>}

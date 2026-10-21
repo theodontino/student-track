@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { Select } from "@/components/ui";
+import { metricDescriptors, metricEnabled, type MetricDimension } from "@/lib/session-semantics";
+import type { StudentSessionInfo } from "./types";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 export interface StudentTrendMetric {
@@ -11,6 +13,29 @@ export interface StudentTrendMetric {
   scoreB: number | null;
   scoreC: number | null;
   scoreD: number | null;
+  rawScore?: number | null;
+  maxScore?: number | null;
+  session?: StudentSessionInfo;
+}
+
+interface TrendPoint {
+  date: string;
+  sessionLabel: string;
+  sessionType: "REGULAR" | "CHECKPOINT";
+  session?: StudentSessionInfo;
+  isCheckpoint: boolean;
+  rawScore?: number | null;
+  maxScore?: number | null;
+  "学习&测验": number | null;
+  "精神&纪律": number | null;
+  "课后任务": number | null;
+  "考勤": number | null;
+  "检查点A": number | null;
+}
+
+function formatTrendScore(value: number | null, session: StudentSessionInfo | undefined, dimension: MetricDimension) {
+  if (!metricEnabled(session, dimension)) return "N/A";
+  return value === null ? "未录入" : value;
 }
 
 export function StudentTrendChart({
@@ -25,20 +50,32 @@ export function StudentTrendChart({
   const [trendDays, setTrendDays] = useState(compact ? 0 : 30);
   const validTimes = metrics.map((metric) => new Date(metric.date).getTime()).filter(Number.isFinite);
   const trendEnd = validTimes.length ? Math.max(...validTimes) : Date.now();
-  const trendData = [...metrics]
+  const trendData: TrendPoint[] = [...metrics]
     .filter((metric) => {
       if (trendDays === 0) return true;
       const timestamp = new Date(metric.date).getTime();
       return !Number.isFinite(timestamp) || (trendEnd - timestamp) / 86400000 <= trendDays;
     })
     .reverse()
-    .map((metric) => ({
-      date: metric.date.slice(5),
-      "学习&测验": metric.scoreA,
-      "精神&纪律": metric.scoreB,
-      "课后任务": metric.scoreC,
-      "考勤": metric.scoreD ?? 3,
-    }));
+    .map((metric) => {
+      const isCheckpoint = metric.session?.type === "CHECKPOINT";
+      return {
+        date: metric.date.slice(5),
+        sessionLabel: metric.session?.displayLabel?.trim() || (metric.session?.lessonNumber !== null && metric.session?.lessonNumber !== undefined ? `授课 #${metric.session.lessonNumber}` : metric.session?.code ?? metric.date),
+        sessionType: isCheckpoint ? "CHECKPOINT" : "REGULAR",
+        session: metric.session,
+        isCheckpoint,
+        rawScore: metric.rawScore,
+        maxScore: metric.maxScore,
+        // Checkpoint evidence is deliberately kept out of the ordinary
+        // classroom lines. It is rendered as a separate, unconnected A dot.
+        "学习&测验": isCheckpoint ? null : metric.scoreA,
+        "精神&纪律": isCheckpoint ? null : metric.scoreB,
+        "课后任务": isCheckpoint ? null : metric.scoreC,
+        "考勤": isCheckpoint ? null : metric.scoreD,
+        "检查点A": isCheckpoint ? metric.scoreA : null,
+      };
+    });
 
   return (
     <section className={`student-chart-card${compact ? " is-compact" : ""}`}>
@@ -55,14 +92,33 @@ export function StudentTrendChart({
         <ResponsiveContainer width="100%" height={compact ? 190 : 280}>
           <LineChart data={trendData}>
             <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
-            <XAxis dataKey="date" fontSize={11} />
-            <YAxis domain={[0, 5]} tickCount={6} fontSize={11} />
-            <Tooltip />
+            <XAxis dataKey="date" fontSize={11} padding={{ left: 10, right: 10 }} />
+            <YAxis domain={[0, 5]} tickCount={6} fontSize={11} padding={{ top: 8, bottom: 8 }} />
+            <Tooltip
+              labelFormatter={(label, payload) => {
+                const point = payload[0]?.payload as TrendPoint | undefined;
+                return point ? `${point.date} · ${point.sessionLabel} · ${point.sessionType === "CHECKPOINT" ? "检查点证据" : "普通课"}` : label;
+              }}
+              formatter={(value, name, item) => {
+                const point = item.payload as TrendPoint;
+                const dataKey = String(item.dataKey ?? name);
+                const isCheckpointPoint = dataKey === "检查点A";
+                const dimension = isCheckpointPoint || dataKey === "学习&测验"
+                  ? "A"
+                  : dataKey === "精神&纪律" ? "B" : dataKey === "课后任务" ? "C" : "D";
+                const descriptor = metricDescriptors(point.session)[dimension];
+                const label = isCheckpointPoint ? `检查点 · ${descriptor}` : descriptor;
+                const score = isCheckpointPoint ? point["检查点A"] : value as number | null;
+                const raw = isCheckpointPoint && point.rawScore != null && point.maxScore != null ? ` · 原始 ${point.rawScore} / ${point.maxScore}` : "";
+                return [`${formatTrendScore(score, point.session, dimension)}${raw}`, label];
+              }}
+            />
             <Legend wrapperStyle={{ fontSize: 12 }} />
-            <Line type="monotone" dataKey="学习&测验" stroke="var(--chart-a)" strokeWidth={2} dot={{ r: 3 }} />
-            <Line type="monotone" dataKey="精神&纪律" stroke="var(--chart-b)" strokeWidth={2} dot={{ r: 3 }} />
-            <Line type="monotone" dataKey="课后任务" stroke="var(--chart-c)" strokeWidth={2} dot={{ r: 3 }} />
-            <Line type="monotone" dataKey="考勤" stroke="var(--chart-d)" strokeWidth={2} dot={{ r: 3 }} strokeDasharray="5 5" />
+            <Line type="monotone" connectNulls={false} dataKey="学习&测验" name="普通课 · 学习&测验" stroke="var(--chart-a)" strokeWidth={2} dot={{ r: 3 }} />
+            <Line type="monotone" connectNulls={false} dataKey="精神&纪律" name="普通课 · 精神&纪律" stroke="var(--chart-b)" strokeWidth={2} dot={{ r: 3 }} />
+            <Line type="monotone" connectNulls={false} dataKey="课后任务" name="普通课 · 课后任务" stroke="var(--chart-c)" strokeWidth={2} dot={{ r: 3 }} />
+            <Line type="monotone" connectNulls={false} dataKey="考勤" name="普通课 · 考勤" stroke="var(--chart-d)" strokeWidth={2} dot={{ r: 3 }} strokeDasharray="5 5" />
+            <Line dataKey="检查点A" name="检查点 · A" stroke="var(--chart-a)" strokeWidth={0} connectNulls={false} dot={{ r: 5, className: "student-checkpoint-dot", fill: "var(--chart-a)" }} activeDot={{ r: 6 }} legendType="circle" />
           </LineChart>
         </ResponsiveContainer>
       ) : <div className="student-chart-empty">本学期暂无课次评价</div>}

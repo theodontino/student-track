@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { ApiError } from "@/lib/api-errors";
 import { archiveMetricBeforeUpdate } from "@/lib/archive";
 import { prisma } from "@/lib/prisma";
+import { recalculateScoreDForStudents } from "@/lib/scoreD";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { createDatabaseBackup, verifyDatabaseBackup } from "@/services/database-backup-service";
 
@@ -25,7 +26,7 @@ export async function getSessionFactsImpact(sessionId: string, db: PrismaClient 
     db.feedbackIntakeRun.count({ where: { sessionCode: session.code } }),
   ]);
   const intakeRunIds = (await db.feedbackIntakeRun.findMany({ where: { sessionCode: session.code }, select: { id: true } })).map((run) => run.id);
-  const draftCount = intakeRunIds.length
+  const intakeDraftCount = intakeRunIds.length
     ? await db.draftRecord.count({
         where: {
           OR: [
@@ -35,6 +36,8 @@ export async function getSessionFactsImpact(sessionId: string, db: PrismaClient 
         },
       })
     : 0;
+  const transcriptDraftCount = await db.draftRecord.count({ where: { sessionCode: session.code, kind: "classroom_transcript" } });
+  const draftCount = intakeDraftCount + transcriptDraftCount;
   return {
     session,
     metricCount,
@@ -43,6 +46,7 @@ export async function getSessionFactsImpact(sessionId: string, db: PrismaClient 
     teacherHandlingCount,
     intakeRunCount,
     draftCount,
+    transcriptDraftCount,
     preserved: {
       communications: await db.communication.count({ where: { sessionId } }),
       feedbackPlans: await db.feedbackPlan.count({
@@ -60,7 +64,9 @@ export async function clearSessionFacts(sessionId: string, db: PrismaClient = pr
   await verifyDatabaseBackup(backup.backupPath);
 
   await db.$transaction(async (tx) => {
-    const metrics = await tx.sessionMetric.findMany({ where: { sessionId }, select: { id: true } });
+    const metrics = await tx.sessionMetric.findMany({ where: { sessionId }, select: { id: true, studentId: true } });
+    const attendance = await tx.attendance.findMany({ where: { sessionId }, select: { studentId: true } });
+    const affectedStudentIds = [...new Set([...metrics, ...attendance].map((row) => row.studentId))];
     for (const metric of metrics) await archiveMetricBeforeUpdate(metric.id, "clear", tx);
 
     const intakeRunIds = (await tx.feedbackIntakeRun.findMany({
@@ -79,7 +85,14 @@ export async function clearSessionFacts(sessionId: string, db: PrismaClient = pr
     }
     await tx.sessionMetric.deleteMany({ where: { sessionId } });
     await tx.attendance.deleteMany({ where: { sessionId } });
+    await recalculateScoreDForStudents({
+      semesterId: impact.session.semesterId,
+      studentIds: affectedStudentIds,
+      updateExistingInSemester: true,
+    }, tx);
     await tx.event.deleteMany({ where: { sessionId } });
+    await tx.classSession.update({ where: { id: sessionId }, data: { transcriptFactsSnapshot: null } });
+    await tx.draftRecord.deleteMany({ where: { sessionCode: impact.session.code, kind: "classroom_transcript" } });
     await tx.feedbackIntakeRun.deleteMany({ where: { sessionCode: impact.session.code } });
     await tx.teachingSummaryCache.deleteMany({
       where: {

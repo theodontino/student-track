@@ -125,6 +125,84 @@ describe("semester-isolated alert dashboard", () => {
     ]));
   });
 
+  it("does not let a classroom-disabled node consume performance-risk coverage", async () => {
+    const disabledSession = await prisma.classSession.create({
+      data: {
+        code: "2099070901",
+        semesterId: currentSemesterId,
+        semesterNumber: 3,
+        date: "2099-07-09",
+        classId: currentClassId,
+        disabledMetrics: JSON.stringify(["A", "B", "C"]),
+      },
+    });
+    const eligibleSessions = await Promise.all([
+      prisma.classSession.create({
+        data: { code: "2099071101", semesterId: currentSemesterId, semesterNumber: 4, date: "2099-07-11", classId: currentClassId },
+      }),
+      prisma.classSession.create({
+        data: { code: "2099071201", semesterId: currentSemesterId, semesterNumber: 5, date: "2099-07-12", classId: currentClassId },
+      }),
+    ]);
+    try {
+      await prisma.sessionMetric.create({
+        data: {
+          sessionId: disabledSession.id,
+          studentId: currentStudentIds[0],
+          date: disabledSession.date,
+          scoreA: null,
+          scoreB: null,
+          scoreC: null,
+          scoreD: 5,
+          operator: "teacher",
+        },
+      });
+      for (const session of eligibleSessions) {
+        await prisma.sessionMetric.createMany({
+          data: currentStudentIds.map((studentId, index) => ({
+            sessionId: session.id,
+            studentId,
+            date: session.date,
+            scoreA: index === 0 ? 1 : 4,
+            scoreB: index === 0 ? 1 : 4,
+            scoreC: index === 0 ? 1 : 4,
+            scoreD: 5,
+            operator: "teacher" as const,
+          })),
+        });
+      }
+
+      const dashboard = await getAlertDashboard({
+        semesterId: currentSemesterId,
+        now: new Date("2099-07-15T12:00:00.000Z"),
+      });
+      const studentRisk = dashboard.studentRisks.find((risk) => risk.studentId === currentStudentIds[0]);
+      expect(studentRisk?.signals.map((signal) => signal.type)).toContain("early-relative-performance");
+    } finally {
+      await prisma.classSession.deleteMany({ where: { id: { in: [disabledSession.id, ...eligibleSessions.map((session) => session.id)] } } });
+    }
+  });
+
+  it("keeps enabled class dimensions when a record is unsuitable for composite risk", async () => {
+    const before = await getAlertDashboard({ semesterId: currentSemesterId, now: new Date("2099-07-20T12:00:00Z") });
+    const session = await prisma.classSession.create({ data: {
+      code: "2099071601", semesterId: currentSemesterId, classId: currentClassId,
+      semesterNumber: 6, date: "2099-07-16", disabledMetrics: '["B"]',
+    } });
+    try {
+      await prisma.sessionMetric.createMany({ data: currentStudentIds.map((studentId) => ({
+        studentId, sessionId: session.id, date: session.date,
+        scoreA: 4, scoreB: 1, scoreC: 4, operator: "teacher",
+      })) });
+      const dashboard = await getAlertDashboard({ semesterId: currentSemesterId, now: new Date("2099-07-20T12:00:00Z") });
+      expect(dashboard.classOverview.find((entry) => entry.classId === currentClassId)).toMatchObject({ avgA: 4, avgB: null, avgC: 4 });
+      expect(dashboard.studentRisks.find((risk) => risk.studentId === currentStudentIds[0])?.signals)
+        .toEqual(before.studentRisks.find((risk) => risk.studentId === currentStudentIds[0])?.signals);
+    } finally {
+      await prisma.classSession.delete({ where: { id: session.id } });
+    }
+  });
+
   it("uses an explicit past semester without current-student leakage", async () => {
     const dashboard = await getAlertDashboard({ semesterId: oldSemesterId, now: new Date("2099-07-15T12:00:00.000Z") });
     expect(dashboard.semester?.id).toBe(oldSemesterId);

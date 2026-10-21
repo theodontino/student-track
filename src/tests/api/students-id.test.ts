@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll } from "vitest";
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { NextRequest } from "next/server";
 
@@ -43,6 +44,34 @@ describe("/api/students/[id]", () => {
     expect(body.attendances).toHaveLength(2);
     expect(body.events.every((event: { session: { code: string } }) => event.session.code.startsWith("2026"))).toBe(true);
     expect(body.communications.every((communication: { session: { code: string } }) => communication.session.code.startsWith("2026"))).toBe(true);
+  });
+
+  it("returns checkpoint metadata with attendance evidence", async () => {
+    const { GET } = await import("@/app/api/students/[id]/route");
+    const checkpoint = await prisma.classSession.create({
+      data: {
+        code: `TEST-STUDENT-CHECKPOINT-${randomUUID().slice(0, 8)}`,
+        semesterId: "test-semester-1",
+        semesterNumber: 99,
+        date: "2026-06-30",
+        type: "CHECKPOINT",
+        displayLabel: "阶段检查点",
+        disabledMetrics: JSON.stringify(["B", "C", "D"]),
+      },
+    });
+    await prisma.attendance.create({ data: { sessionId: checkpoint.id, studentId: testStudent.id, present: true } });
+    try {
+      const response = await GET(
+        new NextRequest(`http://localhost:3000/api/students/${testStudent.id}?semesterSummary=true&semesterId=test-semester-1`),
+        { params: Promise.resolve({ id: testStudent.id }) },
+      );
+      expect(response.status).toBe(200);
+      const body = await response.json() as { attendances: Array<{ session: { code: string; type: string; displayLabel: string; lessonNumber: number | null } }> };
+      const evidence = body.attendances.find((attendance) => attendance.session.code === checkpoint.code);
+      expect(evidence).toMatchObject({ session: { type: "CHECKPOINT", displayLabel: "阶段检查点", lessonNumber: null } });
+    } finally {
+      await prisma.classSession.delete({ where: { id: checkpoint.id } });
+    }
   });
 
   it("GET returns 404 for an unknown semester in semester mode", async () => {

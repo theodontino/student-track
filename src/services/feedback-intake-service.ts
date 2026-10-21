@@ -20,6 +20,9 @@ import { prisma } from "@/lib/prisma";
 import { resolveStudentTrackRuntimePath } from "@/lib/runtime-paths";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { isStepClassroomExport } from "@/lib/step-classroom-format";
+import { isRegularSession } from "@/lib/session-semantics";
+import { ApiError } from "@/lib/api-errors";
+import { isExplicitNoneMaterialSnapshot } from "@/services/common-material-service";
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 200;
@@ -67,7 +70,7 @@ export interface FeedbackAttendanceConflict {
 
 interface ExistingScoreSnapshot {
   metricId: string;
-  scores: Record<ScoreDimension, number>;
+  scores: Record<ScoreDimension, number | null>;
 }
 
 type ExistingScoreSnapshots = Record<string, ExistingScoreSnapshot>;
@@ -388,6 +391,7 @@ async function loadSession(db: FeedbackIntakeDb, sessionCode: string) {
     include: { class: { select: { id: true, code: true, name: true } } },
   });
   if (!session?.classId || !session.class) throw new Error("课次不存在或未关联班级");
+  if (!isRegularSession(session)) throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
   const roster = await db.student.findMany({
     where: { enrollments: { some: { semesterId: session.semesterId, classId: session.classId, rosterStatus: "ACTIVE" } } },
     select: { id: true, name: true, studentId: true },
@@ -464,9 +468,13 @@ function selectedAssessmentDuplicateCandidate(
   return selected;
 }
 
-function lessonNumberMatches(value: string, semesterNumber: number) {
+function lessonNumberMatches(value: string, lessonNumber: number | null) {
+  // Older regular sessions may not have been backfilled with a stable
+  // lessonNumber. Date/class matching still applies, but do not revive the
+  // semester-local sequence as a fallback identity.
+  if (lessonNumber === null) return true;
   const digits = value.match(/\d+/)?.[0];
-  return Boolean(digits && Number(digits) === semesterNumber);
+  return Boolean(digits && Number(digits) === lessonNumber);
 }
 
 export function resolveIntakeStudentIdentity(
@@ -797,15 +805,19 @@ function mergeParsedResults(
       const incoming = dimensions[dimension];
       if (!incoming.length) continue;
       const snapshot = student.studentId ? existingScores[student.studentId] : undefined;
-      const candidates = snapshot
-        ? [{
-            id: `current:${snapshot.metricId}:${dimension}`,
-            sourceKind: "current_metric" as const,
-            sourceName: "当前已保存评分",
-            label: "当前已保存评分",
-            score: snapshot.scores[dimension],
-          }, ...incoming]
-        : incoming;
+      const existingScore = snapshot?.scores[dimension];
+      const currentCandidate: FeedbackScoreCandidate[] = [];
+      if (snapshot && typeof existingScore === "number") {
+        currentCandidate.push({
+          id: `current:${snapshot.metricId}:${dimension}`,
+          sourceKind: "current_metric" as const,
+          sourceName: "当前已保存评分",
+          label: "当前已保存评分",
+          score: existingScore,
+          sourceId: snapshot.metricId,
+        });
+      }
+      const candidates = [...currentCandidate, ...incoming];
       const distinctScores = new Set(candidates.map((candidate) => candidate.score));
       if (distinctScores.size === 1) {
         scores[dimension] = candidates[0]!.score;
@@ -1021,7 +1033,7 @@ async function inspectFeedbackIntakeInternal(
     if (dates.includes("")) sourceIssues.push({ ...issue("assistant_date_missing", "助教表缺少日期，无法自动匹配课次", sourceName), stage: "session" });
     for (const date of dates.filter(Boolean)) if (date !== session.date) sourceIssues.push({ ...issue("assistant_date_mismatch", `助教表日期 ${date} 与课次日期 ${session.date} 不一致`, sourceName), stage: "session" });
     if (lessonNumbers.includes("")) sourceIssues.push({ ...issue("assistant_lesson_missing", "助教表缺少课次，无法自动匹配当前课次", sourceName), stage: "session" });
-    for (const lessonNumber of lessonNumbers.filter(Boolean)) if (!lessonNumberMatches(lessonNumber, session.semesterNumber)) sourceIssues.push({ ...issue("assistant_lesson_mismatch", `助教表课次 ${lessonNumber} 与当前第 ${session.semesterNumber} 次课不一致`, sourceName), stage: "session" });
+    for (const lessonNumber of lessonNumbers.filter(Boolean)) if (!lessonNumberMatches(lessonNumber, session.lessonNumber)) sourceIssues.push({ ...issue("assistant_lesson_mismatch", `助教表课次 ${lessonNumber} 与当前授课编号 ${session.lessonNumber ?? "未设置"} 不一致`, sourceName), stage: "session" });
     const sessionIssues = sourceIssues.filter((item) => item.stage === "session");
     // An identity exception means this source is not a trustworthy full-class
     // roster. Keep its valid rows, but do not infer that every omitted ACTIVE
@@ -1207,6 +1219,11 @@ async function confirmedMaterialForSession(
   selection?: CommonMaterialSelection,
   legacyRevisionId?: string,
 ) {
+  const session = await db.classSession.findUnique({ where: { id: sessionId }, select: { commonMaterialSnapshot: true } });
+  const explicitNone = isExplicitNoneMaterialSnapshot(session?.commonMaterialSnapshot);
+  // A per-session opt-out is authoritative when no newer explicit shared
+  // revision was selected. It does not mutate the linked GroupLesson.
+  if (explicitNone && (!selection || selection.mode === "session_snapshot" || selection.mode === "none")) return null;
   const link = await db.groupLessonSession.findUnique({
     where: { sessionId },
     include: { groupLesson: { include: { revisions: { orderBy: { revision: "desc" }, take: 1 } } } },
@@ -1221,7 +1238,6 @@ async function confirmedMaterialForSession(
   if (selection?.mode === "none") return null;
   if (selection?.mode === "session_snapshot") {
     if (link) throw new Error("当前课次已关联共同课，请选择当前共同课修订或明确不使用");
-    const session = await db.classSession.findUnique({ where: { id: sessionId }, select: { commonMaterialSnapshot: true } });
     const parsedSession = session?.commonMaterialSnapshot ? parseJson(session.commonMaterialSnapshot, null) : null;
     const sessionMaterial = LessonFeedbackMaterialSchema.safeParse(parsedSession);
     return sessionMaterial.success ? sessionMaterial.data : null;
@@ -1543,8 +1559,9 @@ export async function confirmFeedbackIntakeScope(
     if (run.sessionCode !== input.sessionCode) throw new Error("材料运行与当前课次不一致");
     const session = await tx.classSession.findUnique({
       where: { code: input.sessionCode },
-      select: { classId: true, semesterId: true },
+      select: { id: true, classId: true, semesterId: true, type: true },
     });
+    if (session && !isRegularSession(session)) throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
     if (!session?.classId || session.classId !== input.classId) throw new Error("当前班级与课次不一致");
     const studentIds = [...new Set(input.studentIds.map((studentId) => studentId.trim()).filter(Boolean))];
     if (!studentIds.length) throw new Error("至少选择一名反馈对象");
@@ -1590,9 +1607,10 @@ export async function resolveFeedbackIntakeRun(id: string, input: { action: "app
   if (!run) throw new Error("反馈材料运行不存在");
   const targetSession = await db.classSession.findUnique({
     where: { code: run.sessionCode },
-    select: { id: true },
+    select: { id: true, type: true },
   });
   if (!targetSession) throw new Error("反馈材料目标课次不存在");
+  if (!isRegularSession(targetSession)) throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
   await assertSessionAvailable(targetSession.id, db);
   if (input.action === "confirm_scope") {
     if (!input.scope) throw new Error("缺少班级范围确认信息");
@@ -1601,8 +1619,9 @@ export async function resolveFeedbackIntakeRun(id: string, input: { action: "app
   if (input.action === "clear_scope") return clearFeedbackIntakeScope(id, db);
   if (input.action === "apply" || input.action === "confirm" || input.action === "resolve") return applyFeedbackIntakeRun(id, db, input.decisions ?? []);
   if (run.status !== "applied") throw new Error("请先完成事实确认，再创建 FeedbackPlan");
-  const session = await db.classSession.findUnique({ where: { code: run.sessionCode }, select: { id: true, semesterId: true, classId: true } });
+  const session = await db.classSession.findUnique({ where: { code: run.sessionCode }, select: { id: true, semesterId: true, classId: true, type: true } });
   if (!session?.classId) throw new Error("反馈材料目标课次不存在或未关联班级");
+  if (!isRegularSession(session)) throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
   const snapshot = parseJson<IntakeSnapshot>(run.appliedSummary, {});
   const confirmedLessonMaterial = await confirmedMaterialForSession(session.id, db, input.plan?.commonMaterial, input.plan?.commonLessonRevisionId);
   const planInput = {

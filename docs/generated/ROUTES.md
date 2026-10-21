@@ -50,10 +50,13 @@
 | `/api/semesters/[id]` | `DELETE`, `GET`, `PUT` |
 | `/api/semesters/[id]/session` | `DELETE`, `GET`, `POST` |
 | `/api/semesters` | `GET`, `POST` |
+| `/api/sessions/[id]/assessments` | `GET`, `POST`, `PUT` |
 | `/api/sessions/[id]/assistant-roster-template` | `GET` |
-| `/api/sessions/[id]/common-material` | `PUT` |
+| `/api/sessions/[id]/common-material` | `GET`, `PUT` |
+| `/api/sessions/[id]/configuration` | `PATCH` |
 | `/api/sessions/[id]/facts` | `DELETE`, `GET` |
 | `/api/sessions/[id]/group-progress` | `GET`, `PUT` |
+| `/api/sessions/[id]/transcript` | `GET`, `PATCH`, `POST` |
 | `/api/sessions` | `GET` |
 | `/api/settings/llm` | `DELETE`, `GET`, `PATCH`, `POST`, `PUT` |
 | `/api/step-bridge/host/control` | `GET`, `POST` |

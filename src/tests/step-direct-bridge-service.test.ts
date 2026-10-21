@@ -49,6 +49,7 @@ async function createFixture() {
       code: `209912${String(counter).padStart(4, "0")}`,
       semesterId: semester.id,
       semesterNumber: counter,
+      lessonNumber: counter,
       date: "2099-12-01",
       classId: klass.id,
     },
@@ -128,6 +129,14 @@ describe("STEP direct bridge contracts", () => {
 });
 
 describe("STEP direct bridge service", () => {
+  it("routes by stable lesson number after timeline reorder and excludes checkpoints", async () => {
+    await prisma.classSession.update({ where: { id: fixture.session.id }, data: { semesterNumber: 99 } });
+    expect((await getStepClassroomPresetPreview(fixture.session.id)).session.number).toBe(fixture.session.lessonNumber);
+    const receipt = await receiveStepClassroomResult(resultEnvelope(randomUUID(), 1, randomUUID()));
+    expect(receipt.status).toBe("received_pending_action");
+    await prisma.classSession.update({ where: { id: fixture.session.id }, data: { type: "CHECKPOINT", lessonNumber: null } });
+    await expect(getStepClassroomPresetPreview(fixture.session.id)).rejects.toThrow("正常课");
+  });
   it("previews, queues and confirms one real session preset", async () => {
     const preview = await getStepClassroomPresetPreview(fixture.session.id);
     expect(preview).toMatchObject({
@@ -409,7 +418,7 @@ describe("STEP direct bridge service", () => {
     const input = resultEnvelope(randomUUID(), 1, randomUUID());
     input.session.number += 1;
 
-    await expect(receiveStepClassroomResult(input)).rejects.toThrow(`找不到第 ${input.session.number} 次课`);
+    await expect(receiveStepClassroomResult(input)).rejects.toThrow(`找不到稳定授课编号 #${input.session.number}`);
     await expect(prisma.stepBridgeTransfer.count({ where: { sessionId: fixture.session.id } })).resolves.toBe(0);
     await expect(prisma.draftRecord.count({ where: { sessionCode: fixture.session.code } })).resolves.toBe(0);
   });

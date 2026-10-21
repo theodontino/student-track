@@ -1,7 +1,8 @@
 import { recordCommunicationPreferenceCandidate } from "@/services/communication-preference-service";
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { normalizeDimensionScore, normalizeScoreA, SCORE_RULES } from "@/config/rules";
+import { normalizeDimensionScore, normalizeScoreA } from "@/config/rules";
+import { metricEnabled, usesAttendance, type SessionSemantics } from "@/lib/session-semantics";
 import { normalizeAttentionSignalCandidates } from "@/lib/attention-labels";
 import { parseFeedbackCommunicationSummary } from "@/lib/feedback-communication";
 import {
@@ -23,6 +24,7 @@ import { restrictStepResultToTeacherObservations } from "@/services/step-classro
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { assertProductCapability } from "@/lib/product-capability-guard";
 import { STEP_BRIDGE_RECEIPT_V1 } from "@/lib/contracts/step-direct-bridge";
+import { reviewTranscriptDraft } from "@/services/classroom-transcript-service";
 
 type ReviewAction = "confirm" | "reject";
 type ReviewDb = PrismaClient | Prisma.TransactionClient;
@@ -151,12 +153,13 @@ function isFeedbackIntakeDraft(rawText: string): boolean {
 
 function resolvePartialScores(
   incoming: ParsedStudent["scores"],
-  existing?: { scoreA: number; scoreB: number; scoreC: number } | null,
+  existing?: { scoreA: number | null; scoreB: number | null; scoreC: number | null } | null,
+  session?: SessionSemantics | null,
 ) {
   return {
-    scoreA: incoming.A ?? existing?.scoreA ?? SCORE_RULES.default,
-    scoreB: incoming.B ?? existing?.scoreB ?? SCORE_RULES.default,
-    scoreC: incoming.C ?? existing?.scoreC ?? SCORE_RULES.default,
+    scoreA: (metricEnabled(session, "A") ? incoming.A : null) ?? existing?.scoreA ?? null,
+    scoreB: (metricEnabled(session, "B") ? incoming.B : null) ?? existing?.scoreB ?? null,
+    scoreC: (metricEnabled(session, "C") ? incoming.C : null) ?? existing?.scoreC ?? null,
   };
 }
 
@@ -193,6 +196,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
   const transactionBody = async (tx: Prisma.TransactionClient) => {
     const draft = await tx.draftRecord.findUnique({ where: { id: input.draftId } });
     if (!draft) throw new ServiceError("草稿不存在", 404);
+    if (draft.kind === "classroom_transcript") return reviewTranscriptDraft(input, draft, tx);
     const stepBridgeTransfer = await tx.stepBridgeTransfer.findUnique({
       where: { draftId: draft.id },
       select: {
@@ -247,7 +251,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
     const session = draft.sessionCode
       ? await tx.classSession.findUnique({
           where: { code: draft.sessionCode },
-          select: { id: true, date: true, semesterId: true, classId: true },
+          select: { id: true, date: true, semesterId: true, classId: true, type: true, disabledMetrics: true },
         })
       : null;
     if (draft.sessionCode && !session) {
@@ -283,6 +287,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
       };
     }
 
+    if (session?.type === "CHECKPOINT") throw new ServiceError("检查点不接受普通课堂草案，请使用检查点指标录入", 400);
     const isWccDraft = draft.id.startsWith("wcc-");
     if (isWccDraft && input.edits !== undefined) {
       throw new ServiceError("WCC 草案不支持编辑后确认，请保留原始证据", 400);
@@ -445,7 +450,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
     const warnings: string[] = [];
     if (stepRestrictedByAssistantRoster) warnings.push("本课次已有助教表；STEP 仅写入教师观察，未改动评分和考勤");
     const affectedStudentIds: string[] = [];
-    const logs: Array<{ studentId: string; studentName: string; scores: { A: number; B: number; C: number } }> = [];
+    const logs: Array<{ studentId: string; studentName: string; scores: { A: number | null; B: number | null; C: number | null } }> = [];
     let confirmedCommunicationId: string | null = null;
 
     if (session && stepBridgeTransfer?.stepSessionId) {
@@ -486,7 +491,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
           const existing = await tx.sessionMetric.findUnique({
             where: { studentId_sessionId: { studentId: student.id, sessionId: session.id } },
           });
-          const resolved = resolvePartialScores(parsedStudent.scores, existing);
+          const resolved = resolvePartialScores(parsedStudent.scores, existing, session);
           const metricChanged = !existing
             || existing.scoreA !== resolved.scoreA
             || existing.scoreB !== resolved.scoreB
@@ -551,7 +556,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
         }
       }
 
-      if (session && typeof parsedStudent.present === "boolean") {
+      if (session && usesAttendance(session) && typeof parsedStudent.present === "boolean") {
         await tx.attendance.upsert({
           where: { sessionId_studentId: { sessionId: session.id, studentId: student.id } },
           create: { sessionId: session.id, studentId: student.id, present: parsedStudent.present },
@@ -693,6 +698,7 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
         targetSessionId: session.id,
         targetDate: session.date,
         createMissingForTargetSession: false,
+        updateExistingInSemester: true,
       }, tx);
       await invalidateFeedbackPlans({
         classId: session.classId ?? undefined,

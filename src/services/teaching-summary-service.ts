@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PrismaClient } from "@/generated/prisma/client";
 import {
+  CHECKPOINT_EVIDENCE_COMPARABILITY_NOTE,
   TeachingInterpretationSchema,
   type ResolvedTeachingInterpretation,
   type TeachingEvidenceItem,
@@ -24,6 +25,18 @@ import {
   replaceFeedbackDatesWithRelativeLabels,
 } from "@/lib/feedback-time";
 import { prisma } from "@/lib/prisma";
+import { readTranscriptFacts } from "@/lib/classroom-transcript";
+import {
+  averagePresent,
+  effectiveScores,
+  isRegularSession,
+  metricEnabled,
+  sessionConfigSnapshot,
+  sessionDisplayLabel,
+  usesAttendance,
+  type NullableScores,
+  type SessionType,
+} from "@/lib/session-semantics";
 import { withLLMCacheOperation } from "@/services/llm-cache-service";
 import {
   listTeacherObservations,
@@ -125,7 +138,8 @@ function round(value: number, digits = 1) {
   return Math.round(value * factor) / factor;
 }
 
-function composite(metric: { scoreA: number; scoreB: number; scoreC: number }) {
+function composite(metric: { scoreA: number | null; scoreB: number | null; scoreC: number | null }) {
+  if (metric.scoreA === null || metric.scoreB === null || metric.scoreC === null) return null;
   return round((metric.scoreA + metric.scoreB + metric.scoreC) / 3, 2);
 }
 
@@ -200,6 +214,9 @@ export async function buildTeachingSummaryContext(
   const sessions = resolved.sessions;
   const sessionIds = sessions.map((session) => session.id);
   const sessionCodes = sessions.map((session) => session.code);
+  const sessionById = new Map(sessions.map((session) => [session.id, session]));
+  const regularSessions = sessions.filter((session) => isRegularSession(session));
+  const regularSessionIds = new Set(regularSessions.map((session) => session.id));
   const classIds = sessions.flatMap((session) => session.classId ? [session.classId] : []);
   const hasSchoolSession = sessions.some((session) => !session.classId);
 
@@ -213,7 +230,7 @@ export async function buildTeachingSummaryContext(
     }),
     db.draftRecord.findMany({
       where: { sessionCode: { in: sessionCodes }, status: "pending" },
-      select: { id: true, sessionCode: true, studentId: true },
+      select: { id: true, sessionCode: true, studentId: true, kind: true },
     }),
     db.feedbackPlan.findMany({
       where: {
@@ -247,6 +264,20 @@ export async function buildTeachingSummaryContext(
     }),
   ]);
 
+  const effectiveMetric = <T extends { scoreA: number | null; scoreB: number | null; scoreC: number | null; scoreD: number | null; sessionId: string | null }>(metric: T) => ({
+    ...metric,
+    ...effectiveScores({
+      scoreA: metric.scoreA,
+      scoreB: metric.scoreB,
+      scoreC: metric.scoreC,
+      scoreD: metric.scoreD,
+    }, sessionById.get(metric.sessionId ?? "")),
+  });
+  const currentMetrics = metrics.map(effectiveMetric);
+  const currentAttendances = attendances.filter((attendance) => usesAttendance(sessionById.get(attendance.sessionId)));
+  const ordinaryMetrics = currentMetrics.filter((metric) => regularSessionIds.has(metric.sessionId ?? ""));
+  const ordinaryAttendances = currentAttendances.filter((attendance) => regularSessionIds.has(attendance.sessionId));
+
   const participantIds = new Set<string>(roster.map((student) => student.id));
   for (const row of [...metrics, ...attendances, ...events, ...selectedCommunications]) participantIds.add(row.studentId);
   const missingIds = [...participantIds].filter((id) => !roster.some((student) => student.id === id));
@@ -269,6 +300,7 @@ export async function buildTeachingSummaryContext(
     classId: student.enrollments[0]?.classId ?? null,
     class: student.enrollments[0]?.class ?? { id: "", code: "", name: null },
   })).sort((left, right) => left.name.localeCompare(right.name, "zh-CN"));
+  const studentById = new Map(students.map((student) => [student.id, student]));
 
   const sessionStudentIds = new Map<string, Set<string>>();
   for (const session of sessions) {
@@ -289,9 +321,35 @@ export async function buildTeachingSummaryContext(
             OR: [{ classId: null }, { class: { deletedAt: null } }],
           },
         },
-        include: { session: { select: { id: true, code: true, date: true, semesterNumber: true } } },
+        include: {
+          session: {
+            select: {
+              id: true,
+              code: true,
+              date: true,
+              semesterNumber: true,
+              type: true,
+              lessonNumber: true,
+              displayLabel: true,
+              disabledMetrics: true,
+              metricDescriptors: true,
+            },
+          },
+        },
       })
     : [];
+
+  const ordinaryHistoricalMetrics = historicalMetrics
+    .filter((metric) => metric.session && isRegularSession(metric.session))
+    .map((metric) => ({
+      ...metric,
+      ...effectiveScores({
+        scoreA: metric.scoreA,
+        scoreB: metric.scoreB,
+        scoreC: metric.scoreC,
+        scoreD: metric.scoreD,
+      }, metric.session),
+    }));
 
   const recentCommunicationRows = request.includeCommunications && participantIds.size
     ? await db.communication.findMany({
@@ -341,65 +399,107 @@ export async function buildTeachingSummaryContext(
   }
   const communicationInputTruncated = recentCommunicationRows.length === 500
     || eligibleCommunications.length > communicationInputs.length;
+  const ordinaryCommunicationInputs = communicationInputs.filter((communication) => {
+    const session = sessionById.get(communication.sessionId);
+    // Historical communication rows fetched outside the requested scope do
+    // not carry the local session map; they remain ordinary for compatibility.
+    return !session || isRegularSession(session);
+  });
 
-  const metricsBySession = new Map<string, typeof metrics>();
+  const metricsBySession = new Map<string, typeof currentMetrics>();
   const attendancesBySession = new Map<string, typeof attendances>();
   const eventsBySession = new Map<string, typeof events>();
   const communicationsBySession = new Map<string, typeof selectedCommunications>();
-  for (const metric of metrics) if (metric.sessionId) metricsBySession.set(metric.sessionId, [...(metricsBySession.get(metric.sessionId) ?? []), metric]);
+  for (const metric of currentMetrics) if (metric.sessionId) metricsBySession.set(metric.sessionId, [...(metricsBySession.get(metric.sessionId) ?? []), metric]);
   for (const attendance of attendances) attendancesBySession.set(attendance.sessionId, [...(attendancesBySession.get(attendance.sessionId) ?? []), attendance]);
   for (const event of events) eventsBySession.set(event.sessionId, [...(eventsBySession.get(event.sessionId) ?? []), event]);
   for (const communication of selectedCommunications) communicationsBySession.set(communication.sessionId, [...(communicationsBySession.get(communication.sessionId) ?? []), communication]);
   const feedbackSessionIds = new Set(feedbackPlans.flatMap((plan) => [plan.sessionId, plan.rangeEndSessionId].filter((id): id is string => Boolean(id))));
 
   const sessionFacts = sessions.map((session) => {
-    const sessionMetrics = metricsBySession.get(session.id) ?? [];
-    const sessionAttendances = attendancesBySession.get(session.id) ?? [];
+    const isCheckpoint = !isRegularSession(session);
+    const config = sessionConfigSnapshot(session);
+    const evidenceMetrics = metricsBySession.get(session.id) ?? [];
+    const evidenceAttendances = attendancesBySession.get(session.id) ?? [];
+    const sessionMetrics = isCheckpoint ? [] : evidenceMetrics;
+    const sessionAttendances = isCheckpoint || !usesAttendance(session) ? [] : evidenceAttendances;
     const sessionEvents = eventsBySession.get(session.id) ?? [];
     const sessionCommunications = communicationsBySession.get(session.id) ?? [];
     const studentCount = sessionStudentIds.get(session.id)?.size ?? 0;
-    const average = (key: "scoreA" | "scoreB" | "scoreC" | "scoreD") => (
-      sessionMetrics.length
-        ? round(sessionMetrics.reduce((sum, metric) => sum + metric[key], 0) / sessionMetrics.length)
-        : null
-    );
+    const enabledClassroomDimensions = (["A", "B", "C"] as const).filter((dimension) => metricEnabled(session, dimension));
+    const metricRecordedCount = sessionMetrics.filter((metric) => (
+      enabledClassroomDimensions.length > 0
+      && enabledClassroomDimensions.every((dimension) => metric[`score${dimension}`] !== null)
+    )).length;
+    const average = (key: keyof NullableScores) => {
+      const value = averagePresent(sessionMetrics.map((metric) => metric[key]));
+      return value === null ? null : round(value);
+    };
+    const checkpointMetricEvidence = isCheckpoint ? evidenceMetrics.map((metric) => {
+      const student = studentById.get(metric.studentId);
+      return {
+        metricId: metric.id,
+        studentId: metric.studentId,
+        studentName: student?.name ?? metric.studentId,
+        studentHref: `/students/${encodeURIComponent(metric.studentId)}?semesterId=${encodeURIComponent(resolved.semester.id)}`,
+        rawScore: metric.rawScore ?? null,
+        maxScore: metric.maxScore ?? null,
+        assessmentStatus: metric.assessmentStatus ?? null,
+        conversionRuleVersion: metric.conversionRuleVersion ?? null,
+        derivedScoreA: metric.scoreA,
+        descriptorA: config.metricDescriptors.A,
+      };
+    }) : [];
     return {
       id: session.id,
       code: session.code,
       date: session.date,
       semesterNumber: session.semesterNumber,
+      type: session.type as SessionType,
+      lessonNumber: session.lessonNumber ?? null,
+      displayLabel: sessionDisplayLabel(session),
+      isCheckpoint,
+      config,
       classId: session.classId,
       className: session.class?.name ?? session.class?.code ?? "全校",
       studentCount,
-      metricRecordedCount: sessionMetrics.length,
+      metricRecordedCount,
       attendanceRecordedCount: sessionAttendances.length,
       presentCount: sessionAttendances.filter((attendance) => attendance.present).length,
       absentCount: sessionAttendances.filter((attendance) => !attendance.present).length,
-      eventCount: sessionEvents.length,
-      communicationCount: sessionCommunications.length,
+      eventCount: isCheckpoint ? 0 : sessionEvents.length,
+      communicationCount: isCheckpoint ? 0 : sessionCommunications.length,
+      evidenceMetricRecordedCount: evidenceMetrics.length,
+      evidenceAttendanceRecordedCount: evidenceAttendances.length,
+      evidenceEventCount: isCheckpoint ? sessionEvents.length : 0,
+      evidenceCommunicationCount: isCheckpoint ? sessionCommunications.length : 0,
+      checkpointMetricEvidence,
+      transcriptLessonFacts: isCheckpoint ? [] : (readTranscriptFacts(session.transcriptFactsSnapshot)?.lessonFacts ?? []).map(({ kind, text }) => ({ kind, text })),
       averages: { A: average("scoreA"), B: average("scoreB"), C: average("scoreC"), D: average("scoreD") },
-      pendingDraftCount: pendingDrafts.filter((draft) => draft.sessionCode === session.code).length,
-      feedbackHistoryFound: feedbackSessionIds.has(session.id),
+      pendingDraftCount: isCheckpoint ? 0 : pendingDrafts.filter((draft) => draft.sessionCode === session.code).length,
+      feedbackHistoryFound: !isCheckpoint && feedbackSessionIds.has(session.id),
       href: sessionHref(session),
     };
   });
 
-  const selectedMetricByStudent = new Map<string, typeof metrics[number]>();
-  for (const metric of metrics) {
+  const selectedMetricByStudent = new Map<string, typeof currentMetrics[number]>();
+  for (const metric of ordinaryMetrics) {
     if (!metric.sessionId) continue;
     const current = selectedMetricByStudent.get(metric.studentId);
-    const currentSession = current?.sessionId ? sessions.find((session) => session.id === current.sessionId) : null;
-    const nextSession = sessions.find((session) => session.id === metric.sessionId);
+    const currentSession = current?.sessionId ? sessionById.get(current.sessionId) : null;
+    const nextSession = sessionById.get(metric.sessionId);
     if (!current || (nextSession?.semesterNumber ?? 0) >= (currentSession?.semesterNumber ?? 0)) {
       selectedMetricByStudent.set(metric.studentId, metric);
     }
   }
-  const historyByStudent = new Map<string, typeof historicalMetrics>();
-  for (const metric of historicalMetrics) historyByStudent.set(metric.studentId, [...(historyByStudent.get(metric.studentId) ?? []), metric]);
-  const selectedSessionIds = new Set(sessionIds);
+  const historyByStudent = new Map<string, typeof ordinaryHistoricalMetrics>();
+  for (const metric of ordinaryHistoricalMetrics) historyByStudent.set(metric.studentId, [...(historyByStudent.get(metric.studentId) ?? []), metric]);
+  const selectedSessionIds = regularSessionIds;
   const studentFacts: TeachingStudentFact[] = students.flatMap((student) => {
     const participated = sessions.filter((session) => sessionStudentIds.get(session.id)?.has(student.id));
     if (!participated.length) return [];
+    const regularParticipated = participated.filter((session) => isRegularSession(session));
+    const checkpointParticipated = participated.filter((session) => !isRegularSession(session));
     const selectedMetric = selectedMetricByStudent.get(student.id);
     const history = [...(historyByStudent.get(student.id) ?? [])]
       .filter((metric): metric is typeof metric & { session: NonNullable<typeof metric.session> } => Boolean(metric.session))
@@ -414,23 +514,39 @@ export async function buildTeachingSummaryContext(
       id: student.id,
       name: student.name,
       className: student.class.name ?? student.class.code,
-      sessionCodes: participated.map((session) => session.code),
+      sessionCodes: regularParticipated.map((session) => session.code),
+      checkpointSessionCodes: checkpointParticipated.map((session) => session.code),
+      checkpointEvidenceCount: [
+        ...metrics.filter((metric) => metric.studentId === student.id && metric.sessionId && !regularSessionIds.has(metric.sessionId)),
+        ...attendances.filter((attendance) => attendance.studentId === student.id && !regularSessionIds.has(attendance.sessionId)),
+        ...events.filter((event) => event.studentId === student.id && !regularSessionIds.has(event.sessionId)),
+        ...selectedCommunications.filter((communication) => communication.studentId === student.id && !regularSessionIds.has(communication.sessionId)),
+      ].length,
       selectedComposite,
       previousComposite,
       change: selectedComposite !== null && previousComposite !== null ? round(selectedComposite - previousComposite) : null,
-      eventCount: events.filter((event) => event.studentId === student.id).length,
-      communicationCount: communicationInputs.filter((communication) => communication.studentId === student.id).length,
+      eventCount: events.filter((event) => event.studentId === student.id && regularSessionIds.has(event.sessionId)).length,
+      transcriptEvents: events.filter((event) => event.studentId === student.id && event.transcriptDraftId && regularSessionIds.has(event.sessionId))
+        .map((event) => ({ sessionId: event.sessionId, type: event.type, description: event.description })),
+      communicationCount: ordinaryCommunicationInputs.filter((communication) => communication.studentId === student.id).length,
       href: `/students/${encodeURIComponent(student.id)}?semesterId=${encodeURIComponent(resolved.semester.id)}`,
     }];
   });
 
   const pendingItems: TeachingSummaryFacts["pendingItems"] = [];
   for (const session of sessionFacts) {
-    const missingMetrics = Math.max(0, session.studentCount - session.metricRecordedCount);
+    if (session.isCheckpoint) continue;
+    const sessionDefinition = sessionById.get(session.id);
+    const hasEnabledClassroomDimension = (["A", "B", "C"] as const).some((dimension) => metricEnabled(sessionDefinition, dimension));
+    const missingMetrics = hasEnabledClassroomDimension
+      ? Math.max(0, session.studentCount - session.metricRecordedCount)
+      : 0;
     const missingAttendance = Math.max(0, session.studentCount - session.attendanceRecordedCount);
     if (missingMetrics) pendingItems.push({ type: "missing-metrics", label: "评分未完整记录", count: missingMetrics, sessionCode: session.code, href: session.href });
     if (missingAttendance) pendingItems.push({ type: "missing-attendance", label: "考勤未完整记录", count: missingAttendance, sessionCode: session.code, href: session.href });
-    if (session.pendingDraftCount) pendingItems.push({ type: "pending-drafts", label: "存在待复核草案", count: session.pendingDraftCount, sessionCode: session.code, href: "/review" });
+    const transcriptDraftCount = pendingDrafts.filter((draft) => draft.sessionCode === session.code && draft.kind === "classroom_transcript").length;
+    if (session.pendingDraftCount > transcriptDraftCount) pendingItems.push({ type: "pending-drafts", label: "存在待复核草案", count: session.pendingDraftCount - transcriptDraftCount, sessionCode: session.code, href: "/review" });
+    if (transcriptDraftCount) pendingItems.push({ type: "pending-drafts", label: "逐字稿待处理", count: transcriptDraftCount, sessionCode: session.code, href: `/feedback?semesterId=${encodeURIComponent(resolved.semester.id)}&sessionCode=${encodeURIComponent(session.code)}&view=intake` });
     if (!session.feedbackHistoryFound) pendingItems.push({ type: "feedback-history-missing", label: "未发现反馈计划", count: 1, sessionCode: session.code, href: `/feedback?semesterId=${encodeURIComponent(resolved.semester.id)}&sessionCode=${encodeURIComponent(session.code)}` });
   }
 
@@ -441,16 +557,23 @@ export async function buildTeachingSummaryContext(
     date: resolved.date,
     totals: {
       sessionCount: sessionFacts.length,
-      classCount: new Set(sessionFacts.map((session) => session.classId ?? "__school__")).size,
-      coveredStudentCount: studentFacts.length,
-      metricRecordedCount: metrics.length,
-      attendanceRecordedCount: attendances.length,
-      presentCount: attendances.filter((attendance) => attendance.present).length,
-      absentCount: attendances.filter((attendance) => !attendance.present).length,
-      eventCount: events.length,
-      pendingDraftCount: pendingDrafts.length,
-      missingFeedbackHistoryCount: sessionFacts.filter((session) => !session.feedbackHistoryFound).length,
-      communicationCount: communicationInputs.length,
+      regularSessionCount: regularSessions.length,
+      checkpointSessionCount: sessionFacts.length - regularSessions.length,
+      classCount: new Set(regularSessions.map((session) => session.classId ?? "__school__")).size,
+      coveredStudentCount: studentFacts.filter((student) => student.sessionCodes.length > 0).length,
+      metricRecordedCount: sessionFacts
+        .filter((session) => !session.isCheckpoint)
+        .reduce((sum, session) => sum + session.metricRecordedCount, 0),
+      attendanceRecordedCount: ordinaryAttendances.length,
+      presentCount: ordinaryAttendances.filter((attendance) => attendance.present).length,
+      absentCount: ordinaryAttendances.filter((attendance) => !attendance.present).length,
+      eventCount: events.filter((event) => regularSessionIds.has(event.sessionId)).length,
+      pendingDraftCount: pendingDrafts.filter((draft) => {
+        const session = sessions.find((item) => item.code === draft.sessionCode);
+        return session ? isRegularSession(session) : true;
+      }).length,
+      missingFeedbackHistoryCount: sessionFacts.filter((session) => !session.isCheckpoint && !session.feedbackHistoryFound).length,
+      communicationCount: ordinaryCommunicationInputs.length,
       communicationInputTruncated,
     },
     sessions: sessionFacts,
@@ -483,12 +606,34 @@ export async function buildTeachingSummaryContext(
       totals: facts.totals,
       sessions: facts.sessions.map((session) => ({
         ref: sessionRefById.get(session.id),
+        type: session.type,
+        displayLabel: session.displayLabel,
+        isCheckpoint: session.isCheckpoint,
+        config: session.config,
         className: session.className,
         studentCount: session.studentCount,
-        metrics: session.averages,
-        presentCount: session.presentCount,
-        absentCount: session.absentCount,
-        eventCount: session.eventCount,
+        metrics: session.isCheckpoint ? null : session.averages,
+        presentCount: session.isCheckpoint ? null : session.presentCount,
+        absentCount: session.isCheckpoint ? null : session.absentCount,
+        eventCount: session.isCheckpoint ? null : session.eventCount,
+        actualLessonFacts: session.transcriptLessonFacts ?? [],
+        checkpointEvidence: session.isCheckpoint ? {
+          metrics: session.evidenceMetricRecordedCount,
+          attendance: session.evidenceAttendanceRecordedCount,
+          events: session.evidenceEventCount,
+          communications: session.evidenceCommunicationCount,
+          metricDetails: session.checkpointMetricEvidence.map((metric) => ({
+            metricRef: metric.metricId,
+            studentRef: studentRefById.get(metric.studentId),
+            rawScore: metric.rawScore,
+            maxScore: metric.maxScore,
+            assessmentStatus: metric.assessmentStatus,
+            conversionRuleVersion: metric.conversionRuleVersion,
+            derivedScoreA: metric.derivedScoreA,
+            descriptorA: metric.descriptorA,
+          })),
+          comparabilityNote: CHECKPOINT_EVIDENCE_COMPARABILITY_NOTE,
+        } : null,
         pendingDraftCount: session.pendingDraftCount,
         feedbackHistoryFound: session.feedbackHistoryFound,
       })),
@@ -499,6 +644,10 @@ export async function buildTeachingSummaryContext(
         previousComposite: student.previousComposite,
         change: student.change,
         eventCount: student.eventCount,
+        transcriptEvents: (student.transcriptEvents ?? [])
+          .map((event) => ({ sessionRef: sessionRefById.get(event.sessionId), type: event.type, description: event.description })),
+        checkpointSessionCodes: student.checkpointSessionCodes,
+        checkpointEvidenceCount: student.checkpointEvidenceCount,
       })),
       pendingItems: facts.pendingItems.map((item) => {
         const { href, ...withoutHref } = item;
@@ -752,6 +901,8 @@ export async function generateTeachingSummary(
   const prompt = `你是教师内部教学分析助手。只能依据输入中的确定性事实和已确认沟通摘要工作。
 本次分析的目标日期作为“今天”的时间锚点。沟通和课堂历史中的时间由程序按实际发生时间换成今天、昨天、前天或更早；不要把历史证据归入今天，也不要在分析文字中附带精确日期。需要表达先后时使用相对时间。
 所有数字必须照抄，不得自行计算或补写。每条分析必须引用提供的 S/X/C 短编号。
+type=CHECKPOINT 的课次只是独立检查点证据，不能计入普通课次、班级均值、学生表现比较、缺失反馈提醒或风险判断；如需提及，只能明确标注为检查点证据。只有 type=REGULAR 的课次参与普通统计。
+检查点的原始分、满分、状态、换算规则和派生 A 只可作为该次检查点的受控证据；不同学校、试卷或换算规则不可直接比较，不得平均、排名、补成课堂分数、推导风险或续班/CRM 结论。null 表示未记录，不是 0。
 一般观察不是警告。只有沟通内容与课堂事实有明确呼应、冲突、重复关切、关注升级或未兑现教师承诺时，才输出 observationCandidates。
 没有证据时返回空数组。不要输出家长话术，不要评价人格。
 

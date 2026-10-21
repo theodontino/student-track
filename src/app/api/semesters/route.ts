@@ -13,7 +13,8 @@ export async function GET() {
     return NextResponse.json(
       semesters.map((sem) => ({
         ...sem,
-        sessionCount: sem.sessions.length,
+        sessionCount: sem.sessions.filter((session) => session.type === "REGULAR").length,
+        checkpointCount: sem.sessions.filter((session) => session.type === "CHECKPOINT").length,
         sessions: undefined,
       }))
     );

@@ -261,6 +261,15 @@ function contentBriefWriterPayload(prompt: string) {
 }
 
 function completionContent(prompt: string) {
+  if (prompt.includes("你在整理课堂逐字稿")) {
+    return JSON.stringify({
+      lessonFacts: [
+        { kind: "content", text: "讲解关系式法", quote: "今天讲解关系式法。" },
+        { kind: "homework", text: "完成练习一", quote: "课后完成练习一。" },
+      ],
+      studentEvents: [{ kind: "intervention", studentName: "张三", text: "回答物质的量关系后，教师要求补充单位", quote: "张三回答了物质的量的关系，老师请他补充单位。" }],
+    });
+  }
   const step = stepPayload(prompt);
   if (step) return JSON.stringify(step);
   if (prompt.includes("课程材料整理助手")) {

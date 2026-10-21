@@ -255,6 +255,58 @@ describe("feedback plan service", () => {
     })]);
   });
 
+  it("freezes session labels and metric semantics in new plan evidence", async () => {
+    const semester = await prisma.semester.create({ data: { name: semesterName, startDate: "2099-01-01", endDate: "2099-12-31" } });
+    const classRecord = await prisma.class.create({ data: { semesterId: semester.id, code: classCode, name: "课次配置冻结班" } });
+    const student = await prisma.student.create({ data: { name: "课次配置学生", studentId: studentNumber, gender: "男", enrollments: { create: { semesterId: semester.id, classId: classRecord.id } } } });
+    const session = await prisma.classSession.create({
+      data: {
+        code: sessionCode,
+        semesterId: semester.id,
+        semesterNumber: 1,
+        lessonNumber: 1,
+        date: "2099-01-01",
+        classId: classRecord.id,
+        displayLabel: "第一次月测",
+        disabledMetrics: JSON.stringify(["C", "D"]),
+        metricDescriptors: JSON.stringify({ A: "出门测", B: "课堂状态", C: "作业完成", D: "出勤" }),
+      },
+    });
+    await prisma.sessionMetric.create({ data: { studentId: student.id, sessionId: session.id, date: session.date, scoreA: 4, scoreB: 3, scoreC: 5, scoreD: 5, operator: "teacher" } });
+    await prisma.event.create({ data: { studentId: student.id, sessionId: session.id, type: "课堂表现", description: "已确认的配置冻结事实", rawText: "合成测试" } });
+
+    const plan = await createFeedbackPlan({ type: "event_micro", outputRequirement: "测试事件反馈", semesterId: semester.id, classId: classRecord.id, sessionId: session.id, studentIds: [student.id] });
+    const initialSnapshot = JSON.parse(plan.inputSnapshot) as {
+      factSnapshot: { items: Array<{ context: { session: { displayLabel: string; disabledMetrics: string[]; metricDescriptors: Record<string, string> } } }> };
+    };
+    const initialEvidence = JSON.parse(plan.items[0]!.evidenceSnapshot) as { teachingEvidence: Array<{ content: string }> };
+    expect(initialSnapshot.factSnapshot.items[0]?.context.session).toMatchObject({
+      displayLabel: "第一次月测",
+      disabledMetrics: ["C", "D"],
+      metricDescriptors: { A: "出门测", B: "课堂状态" },
+    });
+    expect(initialEvidence.teachingEvidence.map((entry) => entry.content)).toEqual(expect.arrayContaining([
+      "本次出门测 4 分",
+      "本次课堂状态 3 分",
+    ]));
+    expect(initialEvidence.teachingEvidence.map((entry) => entry.content).join(" ")).not.toContain("作业完成");
+
+    await prisma.classSession.update({
+      where: { id: session.id },
+      data: {
+        displayLabel: "第二次月测",
+        disabledMetrics: JSON.stringify([]),
+        metricDescriptors: JSON.stringify({ A: "新测验", B: "新状态", C: "新作业", D: "新出勤" }),
+      },
+    });
+    const reread = await getFeedbackPlan(plan.id);
+    const rereadSnapshot = JSON.parse(reread!.inputSnapshot) as typeof initialSnapshot;
+    const rereadEvidence = JSON.parse(reread!.items[0]!.evidenceSnapshot) as typeof initialEvidence;
+    expect(rereadSnapshot.factSnapshot.items[0]?.context.session).toMatchObject({ displayLabel: "第一次月测", metricDescriptors: { A: "出门测" } });
+    expect(rereadEvidence.teachingEvidence.map((entry) => entry.content)).toContain("本次出门测 4 分");
+    expect(rereadEvidence.teachingEvidence.map((entry) => entry.content).join(" ")).not.toContain("新测验");
+  });
+
   it("autosaves a mutable draft from frozen facts and freezes configuration after generation starts", async () => {
     const semester = await prisma.semester.create({ data: { name: semesterName, startDate: "2099-01-01", endDate: "2099-12-31" } });
     const classRecord = await prisma.class.create({ data: { semesterId: semester.id, code: classCode, name: "草稿保存测试班" } });

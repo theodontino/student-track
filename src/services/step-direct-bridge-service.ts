@@ -18,6 +18,7 @@ import {
   StepClassroomImportError,
 } from "@/services/step-classroom-import-service";
 import { ServiceError } from "@/services/service-error";
+import { isExplicitNoneMaterialSnapshot } from "@/services/common-material-service";
 
 type BridgeTx = Prisma.TransactionClient;
 
@@ -54,7 +55,9 @@ async function loadPresetContent(db: PrismaClient | BridgeTx, sessionId: string)
       id: true,
       code: true,
       date: true,
-      semesterNumber: true,
+      lessonNumber: true,
+      type: true,
+      displayLabel: true,
       semesterId: true,
       classId: true,
       commonMaterialSnapshot: true,
@@ -78,6 +81,7 @@ async function loadPresetContent(db: PrismaClient | BridgeTx, sessionId: string)
     },
   });
   if (!session) throw new ServiceError("课次不存在", 404);
+  if (session.type !== "REGULAR" || session.lessonNumber === null) throw new ServiceError("只有具有稳定授课编号的正常课可以发送到 STEP", 409);
   if (!session.classId || !session.class) throw new ServiceError("全校课次不能发送到 STEP", 409);
 
   const students = await db.student.findMany({
@@ -97,11 +101,14 @@ async function loadPresetContent(db: PrismaClient | BridgeTx, sessionId: string)
   if (students.length > 60) throw new ServiceError("STEP 单个课堂最多支持 60 名学生", 409);
 
   const groupLesson = session.groupLessonSession?.groupLesson;
-  const material = parseMaterial(
+  // An explicit per-session opt-out wins over the shared lesson for this
+  // export only. It does not mutate the shared revision or other classes.
+  const optedOut = isExplicitNoneMaterialSnapshot(session.commonMaterialSnapshot);
+  const material = optedOut ? null : parseMaterial(
     groupLesson?.revisions[0]?.materialSnapshot
       ?? (session.commonMaterialConfirmedAt ? session.commonMaterialSnapshot : null),
   );
-  const title = material?.lessonTitle.trim()
+  const title = session.displayLabel?.trim() || material?.lessonTitle.trim()
     || groupLesson?.title.trim()
     || `${session.class.name ?? session.class.code} ${session.date}`;
 
@@ -110,7 +117,7 @@ async function loadPresetContent(db: PrismaClient | BridgeTx, sessionId: string)
     session: {
       id: session.id,
       code: session.code,
-      number: session.semesterNumber,
+      number: session.lessonNumber,
       date: session.date,
       title,
     },
@@ -289,12 +296,13 @@ async function validateResultTarget(tx: BridgeTx, input: StepClassroomResultV1) 
     where: {
       semesterId: input.semester.id,
       classId: input.class.id,
-      semesterNumber: input.session.number,
+      lessonNumber: input.session.number,
+      type: "REGULAR",
     },
     select: {
       id: true,
       code: true,
-      semesterNumber: true,
+      lessonNumber: true,
       semesterId: true,
       classId: true,
       semester: { select: { id: true } },
@@ -302,19 +310,19 @@ async function validateResultTarget(tx: BridgeTx, input: StepClassroomResultV1) 
     },
   });
   if (matches.length === 0) {
-    throw new ServiceError(`当前班级找不到第 ${input.session.number} 次课，请从 Student Track 重新发送该课次`, 409);
+    throw new ServiceError(`当前班级找不到稳定授课编号 #${input.session.number}，请从 Student Track 重新发送该课次`, 409);
   }
   if (matches.length > 1) {
-    throw new ServiceError(`当前班级第 ${input.session.number} 次课不唯一，不能自动绑定`, 409);
+    throw new ServiceError(`当前班级稳定授课编号 #${input.session.number} 不唯一，不能自动绑定`, 409);
   }
   const session = matches[0];
   if (
     session.id !== input.session.id
     || session.code !== input.session.code
     || session.semester.id !== input.semester.id
-    || session.semesterNumber !== input.session.number
+    || session.lessonNumber !== input.session.number
   ) {
-    throw new ServiceError(`第 ${input.session.number} 次课已变化，请从 Student Track 重新发送后再同步`, 409);
+    throw new ServiceError(`稳定授课编号 #${input.session.number} 的绑定已变化，请从 Student Track 重新发送后再同步`, 409);
   }
   if (!session.class || session.classId !== input.class.id || session.class.code !== input.class.code) {
     throw new ServiceError("STEP 绑定的班级与目标课次不一致", 409);
@@ -537,6 +545,8 @@ export async function getStepBridgeInboxSummary(db: PrismaClient = defaultPrisma
         code: true,
         semesterId: true,
         semesterNumber: true,
+        lessonNumber: true,
+        displayLabel: true,
         classId: true,
         class: { select: { code: true, name: true } },
       },

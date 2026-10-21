@@ -232,7 +232,7 @@ export async function adoptGenerationByOperationKey(operationKey: string, db: Pr
 
 async function completedSessionsForClass(classId: string, db: PrismaClient) {
   const sessions = await db.classSession.findMany({
-    where: { classId, date: { lte: isoDay() } },
+    where: { classId, type: "REGULAR", date: { lte: isoDay() } },
     orderBy: [{ date: "asc" }, { semesterNumber: "asc" }, { code: "asc" }],
     select: {
       id: true, code: true, date: true, semesterId: true, semesterNumber: true,
@@ -451,7 +451,7 @@ export async function generateLongTermMemoryDraftsForClass(classId: string, db: 
   await assertClassAvailable(classId, db);
   await clearExpiredCompactionRollbacks(db);
   const cutoff = new Date(Date.now() - LONG_TERM_AFTER_DAYS * 86400000).toISOString().slice(0, 10);
-  const sessions = await db.classSession.findMany({ where: { classId, date: { lte: cutoff } }, select: { id: true, semesterId: true, code: true } });
+  const sessions = await db.classSession.findMany({ where: { classId, type: "REGULAR", date: { lte: cutoff } }, select: { id: true, semesterId: true, code: true } });
   const sessionIds = sessions.map((session) => session.id);
   if (!sessionIds.length) return { drafts: 0, skipped: true, reason: "no_eligible_sessions", runId: null as string | null, skippedScopes: 0 };
   const records = await db.generationRecord.findMany({
@@ -625,7 +625,7 @@ export async function listGenerationHistory(input: { studentId?: string; classId
       db.class.findMany({ where: { deletedAt: null, semester: { deletedAt: null } }, select: { id: true } }),
       db.semester.findMany({ where: { deletedAt: null }, select: { id: true } }),
       db.classSession.findMany({
-        where: { semester: { deletedAt: null }, OR: [{ classId: null }, { class: { deletedAt: null } }] },
+        where: { semester: { deletedAt: null }, type: "REGULAR", OR: [{ classId: null }, { class: { deletedAt: null } }] },
         select: { id: true },
       }),
     ]);

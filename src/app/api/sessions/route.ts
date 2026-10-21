@@ -21,6 +21,7 @@ export async function GET(request: NextRequest) {
     where.OR = [{ classId: null }, { class: { deletedAt: null } }];
     if (effectiveSemesterId) where.semesterId = effectiveSemesterId;
     if (date) where.date = date;
+    if (searchParams.get("purpose") === "classroom") where.type = "REGULAR";
     if (classId) {
       if (!effectiveSemesterId) return NextResponse.json({ error: "使用 classId 时必须提供 semesterId" }, { status: 400 });
       await assertClassInSemester(prisma, classId, effectiveSemesterId);

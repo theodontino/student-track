@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { includeIndependentFeedbackStudent, TaskConfirmationStage } from "@/features/feedback/TaskConfirmationStage";
-import { TaskPreparationStage } from "@/features/feedback/TaskPreparationStage";
+import { TaskPreparationStage, type TaskPreparationStageProps } from "@/features/feedback/TaskPreparationStage";
 import {
   feedbackGenerationStageLabel,
   feedbackPlanAuditIssueGuidance,
@@ -25,6 +25,13 @@ import {
   feedbackStudioPlanTarget,
   shouldRefreshFeedbackTaskBatch,
 } from "@/features/feedback/FeedbackTaskStudioStage";
+import {
+  addFeedbackBatchSelection,
+  feedbackBatchApprovalReason,
+  feedbackBatchExportReason,
+  feedbackBatchSelectionReason,
+  toggleFeedbackBatchSelection,
+} from "@/features/feedback/feedback-batch-selection";
 import { droppedMaterialFiles, MaterialIntakeCard, MaterialIssueDecision, materialIssueChoices, shouldAcceptMaterialFiles } from "@/features/feedback/MaterialIntakeCard";
 import {
   accumulateFeedbackGroupUnassigned,
@@ -37,6 +44,7 @@ import {
   feedbackIntakeConfirmationOutcome,
   feedbackTaskGroupDraftForFollowUp,
   feedbackGroupMaterialSourceStatus,
+  feedbackTaskCommonMaterialAction,
   mergeGroupUnassignedSources,
   mergeLoadedGroupRosterEntries,
   feedbackTaskOperationScopeToken,
@@ -93,6 +101,30 @@ function groupDraft() {
   };
 }
 
+function preparationStageMarkup(overrides: Partial<TaskPreparationStageProps> = {}) {
+  const props: TaskPreparationStageProps = {
+    draft: groupDraft(),
+    entry: entries[0],
+    run: null,
+    studentTotal: 2,
+    busy: false,
+    commonMaterialLabel: "当前课次没有公共材料",
+    commonMaterialPreview: "",
+    commonMaterialOptions: [{ value: "none", label: "本次不使用公共材料" }],
+    commonMaterialChoice: "none",
+    commonMaterialAction: "group",
+    commonMaterialHelp: "",
+    onFiles: () => undefined,
+    onScan: () => undefined,
+    onUseExistingFacts: () => undefined,
+    onCommonMaterialChoice: () => undefined,
+    onContinue: () => undefined,
+    manualFactsHref: "/feedback/tools?tool=manual",
+    ...overrides,
+  };
+  return renderToStaticMarkup(<TaskPreparationStage {...props} />);
+}
+
 describe("feedback task group workspace state", () => {
   it("explains that an invalid restricted Writer draft is retained but blocked", () => {
     expect(feedbackPlanAuditIssueGuidance("restricted_writer_output_invalid")).toMatchObject({
@@ -136,6 +168,36 @@ describe("feedback task group workspace state", () => {
     expect(feedbackQueueExportReason({ ...ready, status: "needs_review" }, "plan-a", "plan-a")).toContain("先批准");
     expect(feedbackQueueExportReason({ ...ready, finalText: "" }, "plan-a", "plan-a")).toContain("最终正文");
     expect(feedbackQueueExportReason(ready, "plan-b", "plan-a")).toContain("所属计划");
+  });
+
+  it("allows selecting review and completed items while splitting approval and export eligibility", () => {
+    const review = { status: "needs_review", finalText: "合成最终正文", studentId: "student-a", student: { id: "student-a" }, audit: { status: "pass" } };
+    const approved = { ...review, status: "approved" };
+    const exported = { ...review, status: "exported" };
+    const blocked = { ...review, audit: { status: "blocked" } };
+
+    expect(feedbackBatchSelectionReason(review, "plan-a", "plan-a")).toBe("");
+    expect(feedbackBatchApprovalReason(review)).toBe("");
+    expect(feedbackBatchExportReason(review)).toContain("先批准");
+    expect(feedbackBatchSelectionReason(approved, "plan-a", "plan-a")).toBe("");
+    expect(feedbackBatchApprovalReason(approved)).toContain("已批准");
+    expect(feedbackBatchExportReason(approved)).toBe("");
+    expect(feedbackBatchExportReason(exported)).toBe("");
+    expect(feedbackBatchSelectionReason(blocked, "plan-a", "plan-a")).toBe("");
+    expect(feedbackBatchApprovalReason(blocked)).toContain("核验阻断");
+  });
+
+  it("explains disabled selections and keeps hidden selections when selecting the current filter", () => {
+    const ready = { status: "needs_review", finalText: "合成最终正文", studentId: "student-a", student: { id: "student-a" } };
+
+    expect(feedbackBatchSelectionReason({ ...ready, status: "generating" }, "plan-a", "plan-a", "生成中")).toContain("生成中");
+    expect(feedbackBatchSelectionReason({ ...ready, finalText: "  " }, "plan-a", "plan-a")).toContain("最终正文");
+    expect(feedbackBatchSelectionReason(ready, "plan-b", "plan-a")).toContain("所属计划");
+    expect(addFeedbackBatchSelection(["hidden-item", "visible-item"], ["visible-item", "another-visible-item"])).toEqual([
+      "hidden-item", "visible-item", "another-visible-item",
+    ]);
+    expect(toggleFeedbackBatchSelection(["first", "second"], "first", false)).toEqual(["second"]);
+    expect(toggleFeedbackBatchSelection(["first"], "second", true)).toEqual(["first", "second"]);
   });
 
   it("parses queue URL state after hydration instead of during the server render", () => {
@@ -272,6 +334,62 @@ describe("feedback task group workspace state", () => {
     expect(markup).toContain("下载助教评分表");
     expect(markup).toContain("/api/sessions/session-a/assistant-roster-template");
     expect(markup).not.toContain("最新材料正文");
+  });
+
+  it("lets a non-lead class with no confirmed revision choose semester material", () => {
+    const action = feedbackTaskCommonMaterialAction({ status: "linked", isLeadClass: false });
+    const markup = preparationStageMarkup({
+      commonMaterialAction: action,
+      commonMaterialLibraryStatus: "loaded",
+      commonMaterialLibraryEntryCount: 21,
+      commonMaterialOptions: [
+        { value: "none", label: "本次不使用公共材料" },
+        { value: "library:1", label: "第 1 课" },
+      ],
+      commonMaterialChoice: "library:1",
+    });
+
+    expect(action).toBe("group");
+    expect(markup).toContain("第 1 课");
+    expect(markup).toContain("本讲新的共享修订");
+    expect(markup).not.toContain("使用当前课次已确认公共材料");
+  });
+
+  it("resolves an already confirmed current revision as the default material", () => {
+    const confirmedMaterial = { mode: "linked_revision" as const, revisionId: "revision-confirmed" };
+    expect(resolveFeedbackTaskMaterialChoice(
+      { materialSelection: confirmedMaterial, pendingMaterialLessonNumber: null },
+      confirmedMaterial,
+    )).toEqual({ value: "current" });
+  });
+
+  it("shows a retry when the semester library read fails without calling it empty", () => {
+    const loadingMarkup = preparationStageMarkup({ commonMaterialLibraryStatus: "loading" });
+    const markup = preparationStageMarkup({
+      commonMaterialLibraryStatus: "error",
+      commonMaterialLibraryError: "读取超时",
+      onRetryCommonMaterialLibrary: () => undefined,
+      semesterMaterialsHref: "/semesters/semester-a",
+    });
+
+    expect(loadingMarkup).toContain("正在读取学期公共材料");
+    expect(loadingMarkup).not.toContain("当前学期公共材料库没有可选择的课程材料");
+    expect(markup).toContain("读取学期公共材料失败：读取超时");
+    expect(markup).toContain("重试读取学期公共材料");
+    expect(markup).not.toContain("当前学期公共材料库没有可选择的课程材料");
+    expect(markup).not.toContain("href=\"/semesters/semester-a\"");
+  });
+
+  it("shows library management only after a successful read confirms the library is empty", () => {
+    const markup = preparationStageMarkup({
+      commonMaterialLibraryStatus: "loaded",
+      commonMaterialLibraryEntryCount: 0,
+      semesterMaterialsHref: "/semesters/semester-a",
+    });
+
+    expect(markup).toContain("当前学期公共材料库没有可选择的课程材料");
+    expect(markup).toContain("href=\"/semesters/semester-a\"");
+    expect(markup).not.toContain("重试读取学期公共材料");
   });
 
   it("keeps the same request key while restoring the same draft", () => {

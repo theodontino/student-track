@@ -23,6 +23,18 @@ enum DraftRecordKind {
   standard
   replacement
   correction
+  classroom_transcript
+}
+
+enum ClassSessionType {
+  REGULAR
+  CHECKPOINT
+}
+
+enum AssessmentStatus {
+  RECORDED
+  NOT_COLLECTED
+  ABSENT
 }
 
 // 0. 学期班级（每个学期使用独立班级实体；同编号可跨学期复用）
@@ -32,6 +44,7 @@ model Class {
   code       String   // 班级编号，如 "G3-01"；同一学期内唯一
   name       String?  // 班级名称，如 "高三(1)班"，可空
   deletedAt  DateTime?
+  nextLessonNumber Int @default(1)
 
   semester      Semester                @relation(fields: [semesterId], references: [id], onDelete: Restrict)
   enrollments   StudentClassEnrollment[]
@@ -116,10 +129,14 @@ model SessionMetric {
   id        String   @id @default(cuid())
   studentId String
   date      String   // YYYY-MM-DD，冗余字段（sessionId 可空时仍需直接绑定日期）
-  scoreA    Float    // 0-5，允许一位小数
-  scoreB    Int      // 0-5
-  scoreC    Int      // 0-5
-  scoreD    Int      @default(3) // 0-5，考勤自动计算
+  scoreA    Float?   // null = 未录入；0 是实际零分
+  scoreB    Int?
+  scoreC    Int?
+  scoreD    Int?     // 由适用课次的明确考勤计算
+  rawScore Float?
+  maxScore Float?
+  assessmentStatus AssessmentStatus?
+  conversionRuleVersion String?
   operator  Operator // v0.12: Prisma enum
   sessionId String?  // 关联课次（可空，NL输入等无课次场景为null）
   createdAt DateTime @default(now())
@@ -136,10 +153,15 @@ model SessionMetricHistory {
   metricId    String   // 原 SessionMetric.id
   studentId   String
   date        String
-  scoreA      Float
-  scoreB      Int
-  scoreC      Int
-  scoreD      Int
+  scoreA      Float?
+  scoreB      Int?
+  scoreC      Int?
+  scoreD      Int?
+  rawScore Float?
+  maxScore Float?
+  assessmentStatus AssessmentStatus?
+  conversionRuleVersion String?
+  sessionConfigSnapshot String?
   operator    Operator // v0.12: Prisma enum
   sessionId   String?
   archivedAt  DateTime @default(now())
@@ -159,6 +181,8 @@ model Event {
   rawText     String   // 原始输入文本片段
   stepBridgeSessionId String?
   stepBridgeRevision  Int?
+  transcriptDraftId String?
+  transcriptCandidateId String?
   createdAt   DateTime @default(now())
 
   student Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
@@ -166,6 +190,7 @@ model Event {
 
   @@unique([studentId, sessionId, description])
   @@index([sessionId, stepBridgeSessionId])
+  @@unique([transcriptDraftId, transcriptCandidateId])
 }
 
 // 4. 家校沟通记录（绑定课次）
@@ -349,6 +374,7 @@ model Semester {
   endDate   String   // YYYY-MM-DD
   createdAt DateTime @default(now())
   deletedAt DateTime?
+  nextSchoolLessonNumber Int @default(1)
   feedbackScriptLibraryName      String?
   feedbackScriptLibraryJson      String?
   feedbackScriptLibraryUpdatedAt DateTime?
@@ -371,11 +397,18 @@ model ClassSession {
   creationRequestSnapshot String?          // 规范化请求快照；防止同一键被复用于不同课次
   semesterId     String
   semesterNumber Int                       // 学期内序号（1,2,3...），增删后应用层重排
+  type ClassSessionType @default(REGULAR)
+  lessonNumber Int?                        // 稳定授课编号；CHECKPOINT 不占号
+  displayLabel String?
+  disabledMetrics String @default("[]")    // 固定 ABCD 的 JSON 集合
+  metricDescriptors String @default("{}")  // 固定 ABCD 的说明覆盖，空对象沿用默认
   date           String                    // YYYY-MM-DD，冗余，从 code 推导方便索引
   classId        String?                   // 班级 FK；null = 全校
   // 独立课次明确确认的学期公共材料；关联共同课后仍以 GroupLessonRevision 为准。
   commonMaterialSnapshot   String?
   commonMaterialConfirmedAt DateTime?
+  // 当前课次已确认的实际教学事实；与公共备课材料分开，原稿和修订留在 DraftRecord。
+  transcriptFactsSnapshot String?
   createdAt      DateTime @default(now())
 
   semester    Semester         @relation(fields: [semesterId], references: [id], onDelete: Cascade)
@@ -392,6 +425,21 @@ model ClassSession {
   groupLessonSession GroupLessonSession?
   feedbackIntakeRuns FeedbackIntakeRun[]
   stepBridgeTransfers StepBridgeTransfer[]
+  configHistory ClassSessionConfigHistory[]
+
+  @@unique([semesterId, classId, lessonNumber])
+  @@index([semesterId, type, date])
+}
+
+// 配置修改的历史解释；不改变已冻结计划。
+model ClassSessionConfigHistory {
+  id String @id @default(cuid())
+  sessionId String
+  beforeSnapshot String
+  afterSnapshot String
+  createdAt DateTime @default(now())
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  @@index([sessionId, createdAt])
 }
 
 // 7a. STEP 实验性附近直连传输账本。

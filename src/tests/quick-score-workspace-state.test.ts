@@ -31,9 +31,17 @@ describe("quick-score workspace state", () => {
     expect(rebaseQuickScoreCards([latest], [{ ...baseline, scoreB: 5 }], { [card.studentId]: baseline })).toEqual([{ ...latest, scoreB: 5 }]);
   });
 
+  it("does not submit or restore manual A over a raw assessment result", () => {
+    const latest = { ...card, scoreA: 3.5, assessmentStatus: "RECORDED" };
+    expect(quickScoreChanges({ ...latest, scoreA: 5, scoreB: 2 }, latest)).toEqual({ scoreB: 2 });
+    expect(rebaseQuickScoreCards([latest], [{ ...card, scoreA: 5, scoreB: 2 }], { [card.studentId]: card })).toEqual([{ ...latest, scoreB: 2 }]);
+    expect(quickScoreChanges({ ...latest, assessmentStatus: "ABSENT", scoreA: 0 }, latest)).toEqual({});
+  });
+
   it("accepts the compatible card format", () => {
     expect(isCardScore(card)).toBe(true);
     expect(isCardScore({ ...card, present: "true" })).toBe(false);
+    expect(isCardScore({ ...card, scoreA: null, scoreB: null, scoreC: null, present: null })).toBe(true);
   });
 
   it("requires teaching context, date, and valid cards", () => {
@@ -44,7 +52,20 @@ describe("quick-score workspace state", () => {
     };
     expect(isQuickScoreSessionState(state)).toBe(true);
     expect(isQuickScoreSessionState({ ...state, originalScores: { [card.studentId]: card }, legacyCards: [card] })).toBe(true);
-    expect(isQuickScoreSessionState({ ...state, originalScores: { [card.studentId]: { ...card, scoreA: null } } })).toBe(false);
-    expect(isQuickScoreSessionState({ ...state, cards: [{ ...card, scoreA: null }] })).toBe(false);
+    expect(isQuickScoreSessionState({ ...state, originalScores: { [card.studentId]: { ...card, scoreA: null } } })).toBe(true);
+    expect(isQuickScoreSessionState({ ...state, cards: [{ ...card, scoreA: null }] })).toBe(true);
+  });
+
+  it("keeps null as unrecorded, submits an explicit score clear, and preserves zero", () => {
+    const blank = { ...card, scoreA: null, scoreB: null, scoreC: null, present: null };
+    const originals = new Map([[card.studentId, { ...card, scoreA: 4, present: true }]]);
+    expect(quickScorePayload([blank], originals, "2099-01-01", "test-session")).toEqual({
+      scores: [{ studentId: card.studentId, date: "2099-01-01", scoreA: null, scoreB: null, scoreC: null }],
+      attendances: [],
+      sessionCode: "test-session",
+    });
+    expect(quickScorePayload([{ ...blank, scoreA: 0 }], new Map([[card.studentId, blank]]), "2099-01-01", "test-session").scores).toEqual([
+      { studentId: card.studentId, date: "2099-01-01", scoreA: 0 },
+    ]);
   });
 });

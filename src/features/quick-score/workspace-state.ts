@@ -7,10 +7,11 @@ export function isCardScore(value: unknown): value is CardScore {
   const card = value as Partial<CardScore>;
   return typeof card.studentId === "string"
     && typeof card.studentName === "string"
-    && typeof card.scoreA === "number"
-    && typeof card.scoreB === "number"
-    && typeof card.scoreC === "number"
-    && typeof card.present === "boolean"
+    && (card.editable === undefined || typeof card.editable === "boolean")
+    && (typeof card.scoreA === "number" || card.scoreA === null)
+    && (typeof card.scoreB === "number" || card.scoreB === null)
+    && (typeof card.scoreC === "number" || card.scoreC === null)
+    && (typeof card.present === "boolean" || card.present === null)
     && typeof card.note === "string";
 }
 
@@ -25,8 +26,10 @@ export function isQuickScoreSessionState(value: unknown): value is QuickScoreSes
       state.originalScores !== null && typeof state.originalScores === "object"
       && !Array.isArray(state.originalScores)
       && Object.values(state.originalScores).every((score) => score && typeof score === "object"
-        && typeof score.scoreA === "number" && typeof score.scoreB === "number"
-        && typeof score.scoreC === "number" && typeof score.present === "boolean")
+        && (typeof score.scoreA === "number" || score.scoreA === null)
+        && (typeof score.scoreB === "number" || score.scoreB === null)
+        && (typeof score.scoreC === "number" || score.scoreC === null)
+        && (typeof score.present === "boolean" || score.present === null))
     ))
     && (state.legacyCards === undefined || (Array.isArray(state.legacyCards) && state.legacyCards.every(isCardScore)));
 }

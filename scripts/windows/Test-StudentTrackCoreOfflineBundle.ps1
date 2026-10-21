@@ -171,6 +171,42 @@ function Test-BundledPdfParser([string]$SessionCode) {
     }
 }
 
+function Assert-CheckpointAssessmentState(
+    [string]$SemesterId,
+    [string]$ClassId,
+    [string]$SessionId,
+    [string]$SessionCode,
+    [string]$RecordedStudentId,
+    [string]$AbsentStudentId,
+    [string]$Stage
+) {
+    $assessments = Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:3000/api/sessions/$SessionId/assessments"
+    if ($assessments.session.lessonNumber -ne $null) {
+        throw "CHECKPOINT $Stage 的 lessonNumber 不是 null。"
+    }
+    $recorded = @($assessments.roster | Where-Object { $_.id -eq $RecordedStudentId })[0]
+    $absent = @($assessments.roster | Where-Object { $_.id -eq $AbsentStudentId })[0]
+    if ($null -eq $recorded -or $recorded.assessmentStatus -ne "RECORDED" -or $recorded.rawScore -ne 0 -or $recorded.maxScore -ne 100 -or $recorded.scoreA -ne 0) {
+        throw "CHECKPOINT $Stage 未保留合成学生的原始零分/100 或 A=0。"
+    }
+    if ($null -eq $absent -or $absent.assessmentStatus -ne "ABSENT" -or $absent.rawScore -ne $null -or $absent.maxScore -ne $null -or $absent.scoreA -ne $null) {
+        throw "CHECKPOINT $Stage 未保留合成缺考记录的 A/rawScore null。"
+    }
+
+    $quickScore = Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:3000/api/quick-score?semesterId=$SemesterId&classId=$ClassId&sessionCode=$SessionCode"
+    if ($null -eq $quickScore.session -or $quickScore.session.lessonNumber -ne $null) {
+        throw "quick-score $Stage 的 CHECKPOINT lessonNumber 不是 null。"
+    }
+    $recordedQuickScore = @($quickScore.scores | Where-Object { $_.studentId -eq $RecordedStudentId })[0]
+    $absentQuickScore = @($quickScore.scores | Where-Object { $_.studentId -eq $AbsentStudentId })[0]
+    if ($null -eq $recordedQuickScore -or $recordedQuickScore.assessmentStatus -ne "RECORDED" -or $recordedQuickScore.rawScore -ne 0 -or $recordedQuickScore.maxScore -ne 100 -or $recordedQuickScore.scoreA -ne 0 -or $recordedQuickScore.scoreB -ne $null -or $recordedQuickScore.scoreC -ne $null -or $recordedQuickScore.scoreD -ne $null -or $recordedQuickScore.present -ne $null) {
+        throw "quick-score $Stage 未保留零分的 A=0、BCD=null 或 present=null。"
+    }
+    if ($null -eq $absentQuickScore -or $absentQuickScore.assessmentStatus -ne "ABSENT" -or $absentQuickScore.rawScore -ne $null -or $absentQuickScore.maxScore -ne $null -or $absentQuickScore.scoreA -ne $null -or $absentQuickScore.present -ne $null) {
+        throw "quick-score $Stage 未保留缺考的 A/rawScore/present null。"
+    }
+}
+
 $server = $null
 try {
     $server = Start-CoreServer
@@ -211,12 +247,39 @@ try {
     if (-not $transferred.changed -or $transferred.currentClass.id -ne $transferClass.id) {
         throw "离线 Core 未完成合成学生转班。"
     }
+    $absentStudentBody = @{ name = "Offline Absent Synthetic Student"; studentId = "OFFLINE-CHECKPOINT-ABSENT"; gender = "未知"; semesterId = $createdId; classId = $transferClass.id } | ConvertTo-Json
+    $absentStudent = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/students" -ContentType "application/json" -Body $absentStudentBody
+    if (-not $absentStudent.id) {
+        throw "离线 Core 生产服务未创建检查点缺考合成学生。"
+    }
     $sessionBody = @{ classId = $createdClass.id; date = "2099-02-01"; requestKey = "offline-core-pdf-session-1" } | ConvertTo-Json
     $createdSession = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/semesters/$createdId/session" -ContentType "application/json" -Body $sessionBody
     if (-not $createdSession.code) {
         throw "离线 Core 生产服务未创建 PDF 验收课次。"
     }
     Test-BundledPdfParser $createdSession.code
+
+    $checkpointBody = @{
+        classId = $transferClass.id
+        date = "2099-02-02"
+        requestKey = "offline-core-checkpoint-session-1"
+        config = @{ type = "CHECKPOINT"; displayLabel = "Offline Synthetic Checkpoint" }
+    } | ConvertTo-Json -Depth 4
+    $checkpointSession = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/semesters/$createdId/session" -ContentType "application/json" -Body $checkpointBody
+    if (-not $checkpointSession.id -or -not $checkpointSession.code -or $checkpointSession.type -ne "CHECKPOINT" -or $checkpointSession.displayLabel -ne "Offline Synthetic Checkpoint" -or $checkpointSession.lessonNumber -ne $null) {
+        throw "离线 Core 生产服务未创建不占授课编号的 CHECKPOINT。"
+    }
+    $assessmentBody = @{
+        results = @(
+            @{ studentId = $createdStudent.id; assessmentStatus = "RECORDED"; rawScore = 0; maxScore = 100 },
+            @{ studentId = $absentStudent.id; assessmentStatus = "ABSENT"; rawScore = $null; maxScore = $null }
+        )
+    } | ConvertTo-Json -Depth 4
+    $savedAssessments = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/sessions/$($checkpointSession.id)/assessments" -ContentType "application/json" -Body $assessmentBody
+    if (-not $savedAssessments.success -or $savedAssessments.updated -ne 2) {
+        throw "离线 Core 生产服务未保存 CHECKPOINT 原始成绩和缺考记录。"
+    }
+    Assert-CheckpointAssessmentState $createdId $transferClass.id $checkpointSession.id $checkpointSession.code $createdStudent.id $absentStudent.id "写入后"
 
     Stop-CoreServer $server
     $server = $null
@@ -232,6 +295,7 @@ try {
     if ($null -eq $persistedStudent -or $persistedStudent.classId -ne $transferClass.id) {
         throw "离线 Core 重启后未保留合成学生的转班结果。"
     }
+    Assert-CheckpointAssessmentState $createdId $transferClass.id $checkpointSession.id $checkpointSession.code $createdStudent.id $absentStudent.id "重启后"
 
     $preservationMarker = Join-Path $installedRoot "data\uninstall-preservation-marker.txt"
     Set-Content -LiteralPath $preservationMarker -Value "preserved runtime marker" -NoNewline -Encoding utf8
@@ -266,6 +330,7 @@ try {
     if ($persistedAfterReinstall.id -ne $createdId) {
         throw "卸载并重新安装后未读到原学期。"
     }
+    Assert-CheckpointAssessmentState $createdId $transferClass.id $checkpointSession.id $checkpointSession.code $createdStudent.id $absentStudent.id "重装后"
 } finally {
     Stop-CoreServer $server
 }

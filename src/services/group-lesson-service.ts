@@ -295,8 +295,9 @@ export async function linkGroupLessonSession(lessonId: string, raw: GroupLessonS
     });
     if (!lesson) throw new ServiceError("共同课不存在", 404);
     await assertSemesterAvailable(lesson.group.semesterId, tx);
-    const session = await tx.classSession.findUnique({ where: { id: input.sessionId }, select: { id: true, semesterId: true, classId: true } });
+    const session = await tx.classSession.findUnique({ where: { id: input.sessionId }, select: { id: true, semesterId: true, classId: true, type: true } });
     if (!session) throw new ServiceError("课次不存在", 404);
+    if (session.type === "CHECKPOINT") throw new ServiceError("检查点不能关联共同课", 409);
     await assertSessionAvailable(session.id, tx);
     if (session.semesterId !== lesson.group.semesterId || !session.classId || !lesson.group.memberships.some((item) => item.classId === session.classId)) {
       throw new ServiceError("课次不属于该班级组", 409);
@@ -486,6 +487,7 @@ export async function setSessionGroupProgress(input: { sessionId: string; groupL
       select: {
         id: true,
         semesterId: true,
+        type: true,
         classId: true,
         class: { select: { classGroupMembership: { select: { groupId: true } } } },
         groupLessonSession: {
@@ -498,6 +500,7 @@ export async function setSessionGroupProgress(input: { sessionId: string; groupL
       },
     });
     if (!session?.classId) throw new ServiceError("课次不存在或未关联班级", 404);
+    if (session.type === "CHECKPOINT") throw new ServiceError("检查点不能关联共同课", 409);
     if (!input.groupLessonId) {
       const historicalGroupId = session.groupLessonSession?.groupLesson.groupId;
       const currentGroupId = session.class?.classGroupMembership?.groupId;

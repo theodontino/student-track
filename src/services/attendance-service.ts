@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { usesAttendance } from "@/lib/session-semantics";
 import { recalculateScoreDForStudents } from "@/lib/scoreD";
 import { ServiceError } from "@/services/service-error";
 import { invalidateFeedbackPlans } from "@/services/feedback-plan-invalidation-service";
@@ -16,9 +17,10 @@ export async function updateSessionAttendance(sessionId: string, updates: Attend
   return prisma.$transaction(async (tx) => {
     const session = await tx.classSession.findUnique({
       where: { id: sessionId },
-      select: { id: true, semesterId: true, classId: true, date: true },
+      select: { id: true, semesterId: true, classId: true, date: true, type: true, disabledMetrics: true },
     });
     if (!session) throw new ServiceError("课次不存在", 404);
+    if (!usesAttendance(session)) throw new ServiceError("该节点不使用考勤", 400);
     await assertSessionAvailable(session.id, tx);
 
     const studentIds = Array.from(new Set(updates.map((update) => update.studentId)));
@@ -61,6 +63,7 @@ export async function updateSessionAttendance(sessionId: string, updates: Attend
       targetSessionId: session.id,
       targetDate: session.date,
       createMissingForTargetSession: true,
+      updateExistingInSemester: true,
     }, tx);
     await invalidateFeedbackPlans({
       classId: session.classId ?? undefined,

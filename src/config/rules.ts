@@ -43,15 +43,17 @@ export const ALERT_RULES = {
 } as const;
 
 /** Converts an external score to an integer inside the configured score range. */
-export function normalizeDimensionScore(value: unknown, fallback = SCORE_RULES.default) {
-  const numeric = Number(value ?? fallback);
+export function normalizeDimensionScore(value: unknown) {
+  if (value === null || value === undefined || typeof value === "boolean" || (typeof value === "string" && !value.trim())) return null;
+  const numeric = Number(value);
   if (!Number.isFinite(numeric)) return null;
   return Math.round(Math.max(SCORE_RULES.minimum, Math.min(SCORE_RULES.maximum, numeric)));
 }
 
 /** Keeps the learning/assessment dimension within 0-5 at one decimal place. */
-export function normalizeScoreA(value: unknown, fallback = SCORE_RULES.default) {
-  const numeric = Number(value ?? fallback);
+export function normalizeScoreA(value: unknown) {
+  if (value === null || value === undefined || typeof value === "boolean" || (typeof value === "string" && !value.trim())) return null;
+  const numeric = Number(value);
   if (!Number.isFinite(numeric)) return null;
   const bounded = Math.max(SCORE_RULES.minimum, Math.min(SCORE_RULES.maximum, numeric));
   const scale = 10 ** ASSESSMENT_SCORE_A_RULES.decimalPlaces;
@@ -64,9 +66,9 @@ export function calculateAssessmentScoreA(correctRate: number) {
   return normalizeScoreA(correctRate / ASSESSMENT_SCORE_A_RULES.correctRateDivisor);
 }
 
-/** Calculates D from attendance; a semester without sessions uses the neutral default. */
+/** No applicable attendance is missing data, not a neutral grade. */
 export function calculateAttendanceScore(presentCount: number, totalSessions: number) {
-  if (totalSessions <= 0) return SCORE_RULES.default;
+  if (totalSessions <= 0) return null;
   return Math.round((ATTENDANCE_SCORE_RULES.maximum * presentCount) / totalSessions);
 }
 

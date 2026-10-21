@@ -255,4 +255,109 @@ describe("buildFeedbackContext", () => {
     expect(student?.promptContext).toContain("同期班级A均值");
     expect(student?.promptContext).not.toContain("前两次");
   });
+
+  it("does not let missing or disabled metrics consume the recent window", async () => {
+    const regulars = await Promise.all(Array.from({ length: 5 }, (_, index) => prisma.classSession.create({
+      data: {
+        code: `CTX-METRIC-${index + 1}-${randomUUID().slice(0, 6)}`,
+        semesterId,
+        semesterNumber: index + 10,
+        lessonNumber: index + 10,
+        date: `2099-02-${String(index + 1).padStart(2, "0")}`,
+        classId,
+      },
+    })));
+    const bOnly = await prisma.classSession.create({
+      data: { code: `CTX-B-ONLY-${randomUUID().slice(0, 6)}`, semesterId, semesterNumber: 20, lessonNumber: 20, date: "2099-03-05", classId },
+    });
+    await prisma.classSession.create({
+      data: { code: `CTX-MISSING-${randomUUID().slice(0, 6)}`, semesterId, semesterNumber: 21, lessonNumber: 21, date: "2099-03-06", classId },
+    });
+    const disabledA = await prisma.classSession.create({
+      data: {
+        code: `CTX-DISABLED-A-${randomUUID().slice(0, 6)}`,
+        semesterId,
+        semesterNumber: 22,
+        lessonNumber: 22,
+        date: "2099-03-07",
+        classId,
+        disabledMetrics: JSON.stringify(["A"]),
+      },
+    });
+    await prisma.sessionMetric.createMany({
+      data: [
+        ...regulars.map((item, index) => ({ studentId: studentIds[0]!, sessionId: item.id, date: item.date, scoreA: index + 1, scoreB: null, scoreC: null, scoreD: null, operator: "teacher" as const })),
+        { studentId: studentIds[0]!, sessionId: bOnly.id, date: bOnly.date, scoreA: null, scoreB: 5, scoreC: null, scoreD: null, operator: "teacher" as const },
+        { studentId: studentIds[0]!, sessionId: disabledA.id, date: disabledA.date, scoreA: 5, scoreB: null, scoreC: null, scoreD: null, operator: "teacher" as const },
+      ],
+    });
+
+    const result = await buildFeedbackContext(prisma, currentSessionCode);
+    const student = result.students.find((item) => item.id === studentIds[0]);
+    const recentDates = student?.rawMetrics.recent.map((metric) => metric.date) ?? [];
+    expect(recentDates).toContain("2099-02-04");
+    expect(recentDates).toContain(bOnly.date);
+    expect(recentDates).not.toContain(disabledA.date);
+    expect(student?.rawMetrics.performanceBaseline.recentAverageA).toBe(4);
+  });
+
+  it("counts only students with effective A scores in class comparisons", async () => {
+    const peers = await Promise.all([1, 2].map((index) => prisma.student.create({
+      data: {
+        name: `A均值学生${index}-${randomUUID().slice(0, 6)}`,
+        studentId: `CTX-A-MEAN-${index}-${randomUUID().slice(0, 6)}`,
+        gender: "男",
+        enrollments: { create: { semesterId, classId } },
+      },
+    })));
+    studentIds.push(...peers.map((peer) => peer.id));
+    await prisma.sessionMetric.createMany({
+      data: [
+        { studentId: peers[0]!.id, sessionId: currentSessionId, date: "2099-03-08", scoreA: 4, scoreB: null, scoreC: null, scoreD: null, operator: "teacher" as const },
+        { studentId: peers[1]!.id, sessionId: currentSessionId, date: "2099-03-08", scoreA: null, scoreB: 5, scoreC: null, scoreD: null, operator: "teacher" as const },
+      ],
+    });
+
+    const result = await buildFeedbackContext(prisma, currentSessionCode);
+    const student = result.students.find((item) => item.id === studentIds[0]);
+    expect(student?.rawMetrics.performanceBaseline.classComparisonCount).toBe(0);
+    expect(student?.rawMetrics.performanceBaseline.classAverageDifference).toBeNull();
+  });
+
+  it("excludes checkpoint sessions before the recent window and rejects checkpoint targets", async () => {
+    const regulars = await Promise.all(Array.from({ length: 5 }, (_, index) => prisma.classSession.create({
+      data: {
+        code: `CTX-REGULAR-${index + 1}-${randomUUID().slice(0, 6)}`,
+        semesterId,
+        semesterNumber: index + 10,
+        lessonNumber: index + 10,
+        date: `2099-02-${String(index + 1).padStart(2, "0")}`,
+        classId,
+      },
+    })));
+    const checkpoint = await prisma.classSession.create({
+      data: {
+        code: `CTX-CHECKPOINT-${randomUUID().slice(0, 6)}`,
+        semesterId,
+        semesterNumber: 99,
+        date: "2099-03-07",
+        classId,
+        type: "CHECKPOINT",
+        displayLabel: "合成检查点",
+      },
+    });
+    await prisma.sessionMetric.createMany({
+      data: [
+        ...regulars.map((item, index) => ({ studentId: studentIds[0]!, sessionId: item.id, date: item.date, scoreA: index + 1, scoreB: null, scoreC: null, scoreD: null, operator: "teacher" as const })),
+        { studentId: studentIds[0]!, sessionId: checkpoint.id, date: checkpoint.date, scoreA: 1, scoreB: 5, scoreC: 5, scoreD: 5, operator: "teacher" as const },
+      ],
+    });
+
+    const result = await buildFeedbackContext(prisma, currentSessionCode);
+    const student = result.students.find((item) => item.id === studentIds[0]);
+    const recentDates = student?.rawMetrics.recent.map((metric) => metric.date) ?? [];
+    expect(recentDates).not.toContain(checkpoint.date);
+    expect(recentDates).toContain(regulars[2]!.date);
+    await expect(buildFeedbackContext(prisma, checkpoint.code)).rejects.toMatchObject({ code: "invalid_request", status: 400 });
+  });
 });
