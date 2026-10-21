@@ -28,6 +28,13 @@ import { LLMRoleAssignmentsPanel } from "@/features/system/LLMRoleAssignmentsPan
 import { useLLMConfiguration } from "@/features/system/useLLMConfiguration";
 import { StudentTrendChart, type StudentTrendMetric } from "@/features/students/StudentTrendChart";
 import { FeedbackPlanGenerationConfigDialog, independentConfigFromCommon } from "./FeedbackPlanGenerationConfigDialog";
+import {
+  addFeedbackBatchSelection,
+  feedbackBatchApprovalReason,
+  feedbackBatchExportReason,
+  feedbackBatchSelectionReason,
+  toggleFeedbackBatchSelection,
+} from "./feedback-batch-selection";
 
 export type FeedbackPlanWorkspace = {
   activeStep: string;
@@ -513,12 +520,6 @@ function canRegenerate(item: PlanItem) {
   return item.status === "evidence_ready";
 }
 
-function canSelectFeedbackForExport(item: PlanItem) {
-  return ["approved", "exported"].includes(item.status)
-    && Boolean(item.finalText?.trim())
-    && (!item.studentId || Boolean(item.student));
-}
-
 async function persistFeedbackItemDraft(planId: string, item: PlanItem, draft: FeedbackItemDraft) {
   const response = await fetch(`/api/report/feedback-plans/${planId}`, {
     method: "PATCH", headers: { "Content-Type": "application/json" },
@@ -548,14 +549,14 @@ export interface FeedbackPlanPanelProps {
   batchControl?: FeedbackPlanBatchControl;
   focusItemId?: string;
   externalNavigator?: boolean;
-  exportSelection?: {
+  batchSelection?: {
     selectedItemIds: string[];
     setSelectedItemIds: Dispatch<SetStateAction<string[]>>;
   };
   onNextItem?: (currentItemId: string) => void;
 }
 
-export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchControl, focusItemId, externalNavigator = false, exportSelection, onNextItem }: FeedbackPlanPanelProps) {
+export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchControl, focusItemId, externalNavigator = false, batchSelection, onNextItem }: FeedbackPlanPanelProps) {
   const showPanel = workspace.activeStep === "review" || workspace.activeStep === "generate" || workspace.activeStep === "export";
   const requestedPlanId = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("planId");
   const [type, setType] = useState<FeedbackPlanType>("event_micro");
@@ -578,10 +579,11 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
   const [independentItemTarget, setIndependentItemTarget] = useState<{ item: PlanItem; studentName: string } | null>(null);
   const [inactiveCandidates, setInactiveCandidates] = useState<RosterCandidate[]>([]);
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
-  const [localExportSelectedItemIds, setLocalExportSelectedItemIds] = useState<string[]>([]);
-  const exportSelectedItemIds = exportSelection?.selectedItemIds ?? localExportSelectedItemIds;
-  const setExportSelectedItemIds = exportSelection?.setSelectedItemIds ?? setLocalExportSelectedItemIds;
+  const [localBatchSelectedItemIds, setLocalBatchSelectedItemIds] = useState<string[]>([]);
+  const batchSelectedItemIds = batchSelection?.selectedItemIds ?? localBatchSelectedItemIds;
+  const setBatchSelectedItemIds = batchSelection?.setSelectedItemIds ?? setLocalBatchSelectedItemIds;
   const [exportSuccess, setExportSuccess] = useState("");
+  const [batchActionResult, setBatchActionResult] = useState<{ tone: "success" | "warning"; message: string } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, FeedbackItemDraft>>({});
   const [taskDrafts, setTaskDrafts] = useState<Record<string, TaskDraft>>({});
   const [savingItemIds, setSavingItemIds] = useState<string[]>([]);
@@ -692,7 +694,7 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
 
   const loadRangeSessions = useCallback(async () => {
     if (!workspace.context.semesterId || !workspace.context.className) return;
-    const query = new URLSearchParams({ semesterId: workspace.context.semesterId, className: workspace.context.className });
+    const query = new URLSearchParams({ semesterId: workspace.context.semesterId, className: workspace.context.className, purpose: "classroom" });
     const response = await fetch(`/api/sessions?${query.toString()}`);
     if (!response.ok) throw new Error("无法读取阶段范围课次");
     const payload = await response.json() as Array<{ id: string; code: string; date: string; semesterNumber: number }>;
@@ -729,6 +731,9 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
     setIndependentStudentTarget(null);
     setIndependentItemTarget(null);
     setSelectedItemIds([]);
+    setLocalBatchSelectedItemIds([]);
+    setBatchActionResult(null);
+    setExportSuccess("");
     setRepeatExportRequest(null);
     setContextMetaError("");
     candidateDefaultsKey.current = "";
@@ -826,11 +831,7 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
         .map((item) => item.id));
       return current.length ? current.filter((id) => selectable.has(id)) : [...selectable];
     });
-    setExportSelectedItemIds((current) => {
-      const selectable = new Set(activePlan.items.filter(canSelectFeedbackForExport).map((item) => item.id));
-      return current.filter((id) => selectable.has(id));
-    });
-  }, [activePlan, setExportSelectedItemIds]);
+  }, [activePlan]);
 
   const activePlanId = activePlan?.id;
   const activePlanGenerationActive = feedbackPlanGenerationIsActive(activePlan);
@@ -1191,7 +1192,7 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
     finally { setBusy(false); }
   }
 
-  async function approvePlan(plan: Plan, explicitItemIds?: string[]) {
+  async function approvePlan(plan: Plan, explicitItemIds?: string[], batchSummary?: { selectedCount: number; skippedReasons: string[] }) {
     const approvalIds = explicitItemIds ?? selectedItemIds;
     const dirtySelected = plan.items.filter((item) => {
       const draft = drafts[item.id];
@@ -1201,7 +1202,7 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
       setError(`请先保存所选反馈中的未保存修改：${dirtySelected.map((item) => item.student?.name ?? "班级公共反馈").join("、")}`);
       return;
     }
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setBatchActionResult(null); setExportSuccess("");
     try {
       const approvable = plan.items.filter((item) => (
         approvalIds.includes(item.id)
@@ -1227,6 +1228,14 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
       const payload = await response.json() as ApiFailurePayload;
       if (!response.ok) throw new Error(apiFailureMessage(payload, "批准反馈失败"));
       await openPlan(plan.id);
+      if (batchSummary) {
+        const skippedCount = Math.max(0, batchSummary.selectedCount - approvable.length);
+        const skippedReasons = [...new Set(batchSummary.skippedReasons)];
+        setBatchActionResult({
+          tone: skippedCount > 0 ? "warning" : "success",
+          message: `已批准 ${approvable.length} 条；未处理 ${skippedCount} 条${skippedReasons.length ? `：${skippedReasons.join("；")}` : "。"}`,
+        });
+      }
     } catch (reason) { setError(reason instanceof Error ? reason.message : "批准反馈失败"); }
     finally { setBusy(false); }
   }
@@ -1294,7 +1303,7 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
   }
 
   async function exportPlan(plan: Plan, mode: "complete" | "approved_only", allowRepeat = false, itemIds?: string[]) {
-    setBusy(true); setError(""); setExportSuccess("");
+    setBusy(true); setError(""); setExportSuccess(""); setBatchActionResult(null);
     try {
       const response = await fetch(`/api/report/feedback-plans/${plan.id}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "export", mode, allowRepeat, itemIds }),
@@ -1312,9 +1321,22 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
       const href = URL.createObjectURL(blob);
       const anchor = document.createElement("a"); anchor.href = href; anchor.download = `feedback-plan_${plan.id}.xlsx`; document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(href);
       setRepeatExportRequest(null);
-      if (itemIds?.length) {
-        setExportSelectedItemIds([]);
-        setExportSuccess(`已下载 ${itemIds.length} 条已勾选反馈。`);
+      const scopedExportItems = plan.items.filter((item) => (!itemIds || itemIds.includes(item.id)) && !feedbackBatchExportReason(item));
+      let downloadedItems = mode === "approved_only" && !plan.legacyReadonly
+        ? scopedExportItems.filter((item) => item.status === "approved") : scopedExportItems;
+      if (!downloadedItems.length && allowRepeat) downloadedItems = scopedExportItems;
+      if (presentation === "studio") {
+          const exportedItemIds = new Set(downloadedItems.map((item) => item.id));
+          setBatchSelectedItemIds((current) => current.filter((id) => !exportedItemIds.has(id)));
+          const skippedItems = selectedBatchItems.filter((item) => !exportedItemIds.has(item.id));
+          const skippedCount = skippedItems.length;
+          const skippedReasons = skippedItems.map((item) => `${item.student?.name ?? "班级公共反馈"}：${feedbackBatchExportReason(item) || "不在本次下载范围"}`);
+          setBatchActionResult({
+            tone: skippedCount > 0 ? "warning" : "success",
+            message: `已导出 ${downloadedItems.length} 条；未处理 ${skippedCount} 条${skippedReasons.length ? `：${skippedReasons.join("；")}` : "。"}`,
+          });
+      } else {
+        setExportSuccess(`已下载 ${downloadedItems.length} 条反馈。`);
       }
       await openPlan(plan.id);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "反馈计划导出失败"); }
@@ -1418,17 +1440,34 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
   const archivedReadOnly = Boolean(activePlan?.archivedAt || activePlan?.legacyReadonly);
   const llmReady = !llmWorkspace.loading && Boolean(llmWorkspace.form.apiKey?.trim() && llmWorkspace.form.model?.trim());
   const studioItems = activePlan?.items.filter((item) => studioMatches(item, studioFilter)) ?? [];
-  const isExportSelectable = canSelectFeedbackForExport;
-  const exportSelectionReason = (item: PlanItem) => {
-    if (!["approved", "exported"].includes(item.status)) return "需先批准反馈";
-    if (!item.finalText?.trim()) return "缺少最终正文";
-    if (item.studentId && !item.student) return "学生关系未加载完整";
-    return "";
-  };
-  const exportSelectableItems = activePlan?.items.filter(isExportSelectable) ?? [];
-  const selectedExportItems = exportSelectableItems.filter((item) => exportSelectedItemIds.includes(item.id));
-  const visibleExportSelectableItems = studioItems.filter(isExportSelectable);
-  const requestedExportItemIds = studioMode ? selectedExportItems.map((item) => item.id) : selectedItemIds;
+  const batchSelectableItems = (activePlan?.items ?? []).filter((item) => !feedbackBatchSelectionReason(item, activePlan?.id ?? "", activePlan?.id ?? "", planStatusLabel(item.status)));
+  const selectedBatchItems = (activePlan?.items ?? []).filter((item) => batchSelectedItemIds.includes(item.id));
+  const selectedBatchApprovalItems = selectedBatchItems.filter((item) => !feedbackBatchApprovalReason(item, planStatusLabel(item.status)));
+  const selectedBatchExportItems = selectedBatchItems.filter((item) => !feedbackBatchExportReason(item, planStatusLabel(item.status)));
+  const unsavedBatchApprovalItems = selectedBatchApprovalItems.filter((item) => {
+    const draft = drafts[item.id];
+    return Boolean(draft && draft.text !== (item.finalText ?? "")) || savingItemIds.includes(item.id);
+  });
+  const unhandledBatchApprovals = selectedBatchItems.flatMap((item) => {
+    const reason = feedbackBatchApprovalReason(item, planStatusLabel(item.status))
+      || (unsavedBatchApprovalItems.includes(item) ? "正文未保存，先保存反馈" : "");
+    return reason ? [`${item.student?.name ?? "班级公共反馈"}：${reason}`] : [];
+  });
+  const unhandledBatchExports = selectedBatchItems.flatMap((item) => {
+    const reason = feedbackBatchExportReason(item, planStatusLabel(item.status));
+    return reason ? [`${item.student?.name ?? "班级公共反馈"}：${reason}`] : [];
+  });
+  const visibleBatchSelectableItems = studioItems.filter((item) => !feedbackBatchSelectionReason(item, activePlan?.id ?? "", activePlan?.id ?? "", planStatusLabel(item.status)));
+  const requestedExportItemIds = studioMode ? selectedBatchExportItems.map((item) => item.id) : selectedItemIds;
+  function approveSelectedBatchItems(plan: Plan) {
+    const pendingIds = selectedBatchApprovalItems
+      .filter((item) => !unsavedBatchApprovalItems.includes(item))
+      .map((item) => item.id);
+    return approvePlan(plan, pendingIds, {
+      selectedCount: selectedBatchItems.length,
+      skippedReasons: unhandledBatchApprovals,
+    });
+  }
   const visiblePlanItems = studioMode && studioItemId
     ? activePlan?.items.filter((item) => item.id === studioItemId) ?? []
     : activePlan?.items ?? [];
@@ -1471,10 +1510,11 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
         {legacyGenerationRetired && (isGenerate || studioMode) && !["queued", "generating", "pause_requested"].includes(activePlan.status) && <Button uiSize="sm" variant="secondary" onClick={openPlanRevision} disabled={busy}>另存为受限/自由计划</Button>}
         {isExport && staleTextCount > 0 && <Button uiSize="sm" variant="secondary" onClick={() => void retainStaleText(activePlan)} disabled={busy || archivedReadOnly}>保留现有正文（{staleTextCount}）</Button>}
         {isExport && !legacyGenerationRetired && studioMode && !batchMode && activePlan.items.some((item) => item.status === "generation_failed") && <Button uiSize="sm" variant="secondary" onClick={() => void retryPlan(activePlan)} disabled={busy || archivedReadOnly || !llmReady || generationActive}>重试全部失败项</Button>}
+        {isExport && studioMode && <Button uiSize="sm" onClick={() => void approveSelectedBatchItems(activePlan)} disabled={busy || archivedReadOnly || !selectedBatchApprovalItems.length || unsavedBatchApprovalItems.length > 0}>批准已勾选反馈（{selectedBatchApprovalItems.length}）</Button>}
         {isExport && !studioMode && !allItemsApproved && <Button uiSize="sm" onClick={() => void approvePlan(activePlan)} disabled={busy || archivedReadOnly || selectedItemIds.length === 0}>批准所选可通过项</Button>}
       </div>
       {isExport && <div className="feedback-plan-tool-actions" role="toolbar" aria-label="计划工具栏">
-        <Button uiSize="sm" variant="secondary" onClick={() => void exportPlan(activePlan, "complete", false, requestedExportItemIds)} disabled={busy || !requestedExportItemIds.length}>{studioMode ? `导出已勾选反馈（${selectedExportItems.length}）` : "导出已选反馈"}</Button>
+        <Button uiSize="sm" variant="secondary" onClick={() => void exportPlan(activePlan, "complete", false, requestedExportItemIds)} disabled={busy || !requestedExportItemIds.length}>{studioMode ? `导出已勾选反馈（${selectedBatchExportItems.length}）` : "导出已选反馈"}</Button>
         <Button uiSize="sm" variant="secondary" onClick={() => void exportPlan(activePlan, "complete")} disabled={busy || !allItemsApproved}>导出全部反馈</Button>
         <Button uiSize="sm" variant="secondary" onClick={() => void exportPlan(activePlan, "approved_only")} disabled={busy || !activePlan.items.some((item) => item.status === "approved")}>导出尚未下载的已批准反馈</Button>
         {capabilities.wecomDraftExport && <Button uiSize="sm" variant="secondary" onClick={() => void exportWeComDrafts(activePlan)} disabled={busy || !activePlan.items.some((item) => item.studentId && ["approved", "exported"].includes(item.status) && item.finalText?.trim())}>导出企微草稿 JSON</Button>}
@@ -1486,6 +1526,7 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
 
     {error && <StatusBanner tone="danger">{error}</StatusBanner>}
     {exportSuccess && <StatusBanner tone="success">{exportSuccess}</StatusBanner>}
+    {batchActionResult && <StatusBanner tone={batchActionResult.tone}>{batchActionResult.message}</StatusBanner>}
     {isReview && !activePlan && hasUnconfirmedDraft && <StatusBanner tone="warning">当前结构化记录尚未写入，生成入口已锁定。请先在上方完成“确认写入”；之后候选学生和证据会自动刷新。</StatusBanner>}
     {contextMetaError && <StatusBanner tone="danger"><span>当前课次信息读取失败：{contextMetaError}</span><Button uiSize="sm" variant="secondary" onClick={() => setContextMetaReloadKey((key) => key + 1)}>重试读取课次</Button></StatusBanner>}
     {archivedReadOnly && <StatusBanner tone="warning">已归档，只读；请在反馈历史中取消归档后修改。</StatusBanner>}
@@ -1558,9 +1599,11 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
     </div>}
     {isExport && activePlan && <div className={`feedback-plan-detail ${studioMode ? "feedback-plan-detail--studio" : ""} ${studioMode && externalNavigator ? "feedback-plan-detail--studio-external" : ""}`}>
       {studioMode && !externalNavigator && <aside className="feedback-plan-studio-sidebar" aria-label={activePlan.type === "class_update" ? "班级公共反馈导航" : "计划学生导航"}>
-        <header><strong>{activePlan.type === "class_update" ? `${activePlan.items.length} 条班级公共反馈` : `${activePlan.items.length} 名反馈对象`}</strong><span>一次只处理一条</span><div className="feedback-plan-studio-export-selection"><span>已勾选导出 {selectedExportItems.length}/{exportSelectableItems.length}</span><div><Button uiSize="sm" variant="ghost" onClick={() => setExportSelectedItemIds((current) => [...new Set([...current, ...visibleExportSelectableItems.map((item) => item.id)])])} disabled={!visibleExportSelectableItems.length}>全选当前筛选可导出项</Button><Button uiSize="sm" variant="ghost" onClick={() => setExportSelectedItemIds([])} disabled={!exportSelectedItemIds.length}>清空</Button></div></div></header>
+        <header><strong>{activePlan.type === "class_update" ? `${activePlan.items.length} 条班级公共反馈` : `${activePlan.items.length} 名反馈对象`}</strong><span>一次只处理一条</span><div className="feedback-plan-studio-export-selection"><span>已勾选批量操作 {selectedBatchItems.length}/{batchSelectableItems.length} · 可批准 {selectedBatchApprovalItems.length} · 可导出 {selectedBatchExportItems.length}</span><div><Button uiSize="sm" variant="ghost" onClick={() => setBatchSelectedItemIds((current) => addFeedbackBatchSelection(current, visibleBatchSelectableItems.map((item) => item.id)))} disabled={!visibleBatchSelectableItems.length}>全选当前筛选</Button><Button uiSize="sm" variant="ghost" onClick={() => setBatchSelectedItemIds([])} disabled={!batchSelectedItemIds.length}>清空</Button></div></div></header>
+        {unsavedBatchApprovalItems.length > 0 && <p role="status">有 {unsavedBatchApprovalItems.length} 条待批准正文尚未保存，请先保存后再批量批准。</p>}
+        {selectedBatchItems.length > 0 && (unhandledBatchApprovals.length > 0 || unhandledBatchExports.length > 0) && <details className="feedback-plan-studio-batch-summary"><summary>本次批准可处理 {selectedBatchApprovalItems.length - unsavedBatchApprovalItems.length} 条，导出可处理 {selectedBatchExportItems.length} 条；查看未处理原因</summary><div><strong>批准未处理</strong><ul>{unhandledBatchApprovals.length ? unhandledBatchApprovals.map((reason) => <li key={`approve:${reason}`}>{reason}</li>) : <li>无</li>}</ul><strong>导出未处理</strong><ul>{unhandledBatchExports.length ? unhandledBatchExports.map((reason) => <li key={`export:${reason}`}>{reason}</li>) : <li>无</li>}</ul><strong>本次批准范围</strong><p>{selectedBatchApprovalItems.filter((item) => !unsavedBatchApprovalItems.includes(item)).map((item) => item.student?.name ?? "班级公共反馈").join("、") || "无"}</p><strong>本次导出范围</strong><p>{selectedBatchExportItems.map((item) => item.student?.name ?? "班级公共反馈").join("、") || "无"}</p></div></details>}
         <div className="feedback-plan-studio-filters">{(["action", "review", "done", "all"] as const).map((filter) => <button type="button" key={filter} className={studioFilter === filter ? "is-active" : ""} onClick={() => setStudioFilter(filter)}>{filter === "action" ? "待处理" : filter === "review" ? "待复核" : filter === "done" ? "已完成" : "全部"}<small>{activePlan.items.filter((item) => studioMatches(item, filter)).length}</small></button>)}</div>
-        <div className="feedback-plan-studio-students">{studioItems.length ? studioItems.map((item) => { const selectable = isExportSelectable(item); const reason = exportSelectionReason(item); return <div key={item.id} className={`feedback-plan-studio-student ${studioItemId === item.id ? "is-active" : ""}`}><label title={reason || "可导出"}><input type="checkbox" aria-label={`勾选导出${item.student?.name ?? "班级公共"}反馈`} checked={exportSelectedItemIds.includes(item.id)} disabled={!selectable} onChange={(event) => setExportSelectedItemIds((ids) => event.target.checked ? [...new Set([...ids, item.id])] : ids.filter((id) => id !== item.id))} /></label><button type="button" onClick={() => setStudioItemId(item.id)}><span><strong>{item.student?.name ?? "班级公共反馈"}</strong><small>{item.student?.studentId ?? "公共条目"}{reason ? ` · ${reason}` : ""}</small></span><Badge tone={item.status === "generation_failed" || item.status === "stale" ? "danger" : ["approved", "exported"].includes(item.status) ? "success" : "warning"}>{planStatusLabel(item.status)}</Badge></button></div>; }) : <p>当前筛选下没有条目</p>}</div>
+        <div className="feedback-plan-studio-students">{studioItems.length ? studioItems.map((item) => { const reason = feedbackBatchSelectionReason(item, activePlan.id, activePlan.id, planStatusLabel(item.status)); const actionReason = item.status === "needs_review" ? feedbackBatchApprovalReason(item, planStatusLabel(item.status)) : feedbackBatchExportReason(item, planStatusLabel(item.status)); return <div key={item.id} className={`feedback-plan-studio-student ${studioItemId === item.id ? "is-active" : ""}`}><label title={reason || actionReason || "可批量操作"}><input type="checkbox" aria-label={`批量选择${item.student?.name ?? "班级公共"}反馈`} checked={batchSelectedItemIds.includes(item.id)} disabled={Boolean(reason)} onChange={(event) => setBatchSelectedItemIds((ids) => toggleFeedbackBatchSelection(ids, item.id, event.target.checked))} /></label><button type="button" onClick={() => setStudioItemId(item.id)}><span><strong>{item.student?.name ?? "班级公共反馈"}</strong><small>{item.student?.studentId ?? "公共条目"}{reason ? ` · ${reason}` : actionReason ? ` · ${actionReason}` : ""}</small></span><Badge tone={item.status === "generation_failed" || item.status === "stale" ? "danger" : ["approved", "exported"].includes(item.status) ? "success" : "warning"}>{planStatusLabel(item.status)}</Badge></button></div>; }) : <p>当前筛选下没有条目</p>}</div>
       </aside>}
       <header className="feedback-plan-detail__heading"><div><strong>{typeLabels[activePlan.type]}</strong><span>{activePlan.outputRequirement}</span></div><Badge tone={activePlan.status === "stale" ? "danger" : activePlan.status === "approved" || activePlan.status === "exported" ? "success" : "warning"}>{planStatusLabel(activePlan.status)}</Badge></header>{!studioMode && <div className="feedback-plan-selection-toolbar"><span>已选择 {selectedItemIds.length}/{activePlan.items.length} 条</span><div><Button uiSize="sm" variant="ghost" disabled={archivedReadOnly} onClick={() => setSelectedItemIds(activePlan.items.filter((item) => !["approved", "exported", "stale", "generating", "queued"].includes(item.status)).map((item) => item.id))}>选择可批准项</Button><Button uiSize="sm" variant="ghost" disabled={archivedReadOnly} onClick={() => setSelectedItemIds([])}>清空</Button></div></div>}{visiblePlanItems.map((item) => {
       const composition = parseComposition(item.compositionSnapshot, item.generationConfig?.type ?? activePlan.type, item.composition);

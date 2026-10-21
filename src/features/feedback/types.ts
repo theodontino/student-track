@@ -29,6 +29,7 @@ export interface FeedbackContextResponse {
     status: "linked" | "independent" | "lead_required";
   } | null;
   sessionCommonMaterial?: { material: LessonFeedbackMaterial; confirmedAt: string | null } | null;
+  sessionCommonMaterialSelection?: "unselected" | "snapshot" | "explicit_none";
   total: number;
   students: FeedbackContextStudent[];
   routing?: Array<{

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import type { ClassSession } from "@/generated/prisma/client";
+import { effectiveScores, usesAttendance } from "@/lib/session-semantics";
 import {
   submitQuickScores,
   type QuickAttendanceEntry,
@@ -40,12 +42,11 @@ export async function GET(request: NextRequest) {
     if (cls.semesterId !== semesterId) return NextResponse.json({ error: "班级不属于所选学期" }, { status: 409 });
 
     let targetDate = date;
-    let targetSession: { id: string; code: string; semesterNumber: number; date: string; classId: string | null; semesterId: string } | null = null;
+    let targetSession: ClassSession | null = null;
 
     if (sessionCode) {
       targetSession = await prisma.classSession.findUnique({
         where: { code: sessionCode },
-        select: { id: true, code: true, semesterNumber: true, date: true, classId: true, semesterId: true },
       });
 
       if (!targetSession) {
@@ -87,6 +88,26 @@ export async function GET(request: NextRequest) {
 
     const studentIds = students.map((s) => s.id);
 
+    // CHECKPOINT keeps historical rows visible for evidence, but only the
+    // current ACTIVE semester/class roster may edit them. REGULAR keeps the
+    // existing historical correction behavior and does not receive this flag.
+    const checkpointEditableIds = targetSession?.type === "CHECKPOINT"
+      ? new Set((await prisma.student.findMany({
+          where: {
+            id: { in: studentIds },
+            enrollments: {
+              some: {
+                semesterId,
+                rosterStatus: "ACTIVE",
+                ...(targetSession.classId ? { classId: targetSession.classId } : {}),
+                class: { deletedAt: null, semester: { deletedAt: null } },
+              },
+            },
+          },
+          select: { id: true },
+        })).map((student) => student.id))
+      : null;
+
     const metrics = targetSession
       ? await prisma.sessionMetric.findMany({
           where: { studentId: { in: studentIds }, sessionId: targetSession.id },
@@ -127,13 +148,16 @@ export async function GET(request: NextRequest) {
     const result = students.map((s) => {
       const m = metricMap.get(s.id);
       const a = attMap.get(s.id);
+      const effective = effectiveScores({ scoreA: m?.scoreA ?? null, scoreB: m?.scoreB ?? null, scoreC: m?.scoreC ?? null, scoreD: m?.scoreD ?? null }, targetSession);
       return {
         studentId: s.id,
         studentName: s.name,
-        scoreA: m?.scoreA ?? 3,
-        scoreB: m?.scoreB ?? 3,
-        scoreC: m?.scoreC ?? 3,
-        present: a?.present ?? true,
+        ...effective,
+        present: usesAttendance(targetSession) ? a?.present ?? null : null,
+        rawScore: m?.rawScore ?? null,
+        maxScore: m?.maxScore ?? null,
+        assessmentStatus: m?.assessmentStatus ?? null,
+        ...(checkpointEditableIds ? { editable: checkpointEditableIds.has(s.id) } : {}),
       };
     });
 

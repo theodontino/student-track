@@ -1,13 +1,12 @@
 import "dotenv/config";
 import { createClient } from "@libsql/client";
 import { createHash } from "node:crypto";
-import { access, copyFile, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { sqliteFileUrl } from "../src/lib/sqlite-file-url";
-import { resolveDatabasePath } from "../src/services/database-backup-service";
 
 const WINDOWS_WORKER_TEMP_ENV = "STUDENT_TRACK_INTERNAL_UPGRADE_TEMP";
 const TEMPORARY_DIRECTORY_PREFIX = "student-track-upgrade-";
@@ -201,6 +200,23 @@ async function assertNewSchema(databasePath: string) {
     const batchInfo = await client.execute("PRAGMA table_info(\"FeedbackPlanBatch\")");
     const metricInfo = await client.execute("PRAGMA table_info(\"SessionMetric\")");
     const metricHistoryInfo = await client.execute("PRAGMA table_info(\"SessionMetricHistory\")");
+    for (const info of [metricInfo, metricHistoryInfo]) {
+      for (const column of ["scoreA", "scoreB", "scoreC", "scoreD"]) {
+        const field = info.rows.find((row) => row.name === column);
+        if (!field || Number(field.notnull) !== 0 || field.dflt_value !== null) throw new Error(`${column} 必须可为空且无补分默认值`);
+      }
+      for (const column of ["rawScore", "maxScore", "assessmentStatus", "conversionRuleVersion"]) {
+        if (!info.rows.some((row) => row.name === column)) throw new Error(`缺少原始成绩字段 ${column}`);
+      }
+    }
+    const invalidNumbering = await client.execute(`SELECT id FROM ClassSession WHERE type != 'REGULAR' OR lessonNumber IS NULL OR lessonNumber != semesterNumber LIMIT 1`);
+    if (invalidNumbering.rows.length) throw new Error("旧课次必须保持正常课及原有共享课次号");
+    const invalidCounters = await client.execute(`SELECT id FROM Class WHERE nextLessonNumber != COALESCE((SELECT MAX(lessonNumber) FROM ClassSession WHERE classId = Class.id), 0) + 1`);
+    if (invalidCounters.rows.length) throw new Error("班级稳定授课编号计数器回填不正确");
+    if (!tables.has("ClassSessionConfigHistory")) throw new Error("缺少课次配置历史");
+    const transcriptDefaults = await client.execute("SELECT id FROM ClassSession WHERE transcriptFactsSnapshot IS NOT NULL LIMIT 1");
+    const transcriptEventDefaults = await client.execute("SELECT id FROM Event WHERE transcriptDraftId IS NOT NULL OR transcriptCandidateId IS NOT NULL LIMIT 1");
+    if (transcriptDefaults.rows.length || transcriptEventDefaults.rows.length) throw new Error("升级不得将旧事实推断成逐字稿来源");
     const planColumns = new Set(planInfo.rows.map((row) => String(row.name)));
     const batchColumns = new Set(batchInfo.rows.map((row) => String(row.name)));
     const planItemColumns = new Set((await client.execute("PRAGMA table_info(\"FeedbackPlanItem\")")).rows.map((row) => String(row.name)));
@@ -716,36 +732,12 @@ async function verifySyntheticBeta3FeedbackUpgrade(projectRoot: string, temporar
 
 async function verifyUpgrade(temporaryDirectory: string) {
   const projectRoot = process.cwd();
-  const liveDatabase = resolveDatabasePath(process.env.DATABASE_URL ?? "file:./dev.db");
-  const copiedDatabase = path.join(temporaryDirectory, "upgrade.db");
-  const verifiedLiveCopy = await access(liveDatabase).then(() => true, (error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return false;
-    throw error;
-  });
-  if (verifiedLiveCopy) {
-    await copyFile(liveDatabase, copiedDatabase);
-    const prismaCli = path.join(projectRoot, "node_modules", "prisma", "build", "index.js");
-    const migration = spawnSync(process.execPath, [prismaCli, "migrate", "deploy"], {
-      cwd: projectRoot,
-      env: { ...process.env, DATABASE_URL: sqliteFileUrl(copiedDatabase) },
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    if (migration.status !== 0) {
-      const details = [migration.stdout, migration.stderr].map((value) => value.trim()).filter(Boolean).join("\n");
-      throw new Error(`数据库副本迁移失败${details ? `：\n${details}` : ""}`);
-    }
-    const after = await inspect(copiedDatabase);
-    if (after.integrity.join(",") !== "ok" || after.foreignKeys.length) throw new Error("真实数据库副本完整性检查失败");
-    await assertNewSchema(copiedDatabase);
-  }
+  // Automated checks never open the teaching database, even to make a copy.
   await verifySyntheticUpgrade(projectRoot, temporaryDirectory);
   await verifySynthetic129FeedbackUpgrade(projectRoot, temporaryDirectory);
   await verifySynthetic1210FeedbackUpgrade(projectRoot, temporaryDirectory);
   await verifySyntheticBeta3FeedbackUpgrade(projectRoot, temporaryDirectory);
-  console.log(verifiedLiveCopy
-    ? "数据库升级验证通过：全新迁移链、固定合成旧库、固定 1.2.9/1.2.10/beta.3 反馈库和真实库副本均通过完整性检查；beta.3 仅把可证明未启动的 ready 计划安全改为 draft。"
-    : "数据库升级验证通过：全新迁移链、固定合成旧库和固定 1.2.9/1.2.10/beta.3 反馈库通过完整性检查；未发现真实数据库，已跳过副本验证。");
+  console.log("数据库升级验证通过：全新迁移链、固定合成旧库和固定 1.2.9/1.2.10/beta.3 反馈库通过完整性检查；未读取真实教学数据库。");
 }
 
 function checkedWorkerDirectory(value: string) {

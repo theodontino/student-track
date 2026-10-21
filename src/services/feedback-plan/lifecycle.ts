@@ -30,6 +30,7 @@ import { withFeedbackPlanDirectoryRemoval } from "@/services/feedback-attachment
 import { assertPlanScope, buildFeedbackPlanFrozenInput, defaultLessonMaterial, feedbackPlanSnapshotV2, findContextForPlan, resolveSession } from "@/services/feedback-plan/evidence";
 import { assertLegacyFeedbackGenerationAvailable, FeedbackPlanDb, feedbackPlanDraftFingerprint, feedbackPlanHasGenerationTrace, json, normalizedStudentOverrides, parseGenerationConfigSnapshot, parseJson, StoredFeedbackPlanDraft } from "@/services/feedback-plan/model";
 import { getFeedbackPlan, storedFeedbackPlanDraft } from "@/services/feedback-plan/query";
+import { isRegularSession, sessionConfigSnapshot } from "@/lib/session-semantics";
 
 type FeedbackPlanNameScope = {
   semesterId: string;
@@ -102,8 +103,11 @@ export async function prepareFeedbackPlanCreation(rawInput: FeedbackPlanCreateIn
   const rangeEndSessionId = input.rangeEndSessionId ?? ((input.type === "stage_trend" || input.type === "course_end") ? input.sessionId : undefined);
   const anchorId = rangeEndSessionId ?? input.sessionId;
   const anchorSession = anchorId
-    ? await db.classSession.findUnique({ where: { id: anchorId }, select: { id: true, date: true, semesterNumber: true } })
+    ? await db.classSession.findUnique({ where: { id: anchorId }, select: { id: true, date: true, semesterNumber: true, type: true } })
     : null;
+  if (anchorSession && !isRegularSession(anchorSession)) {
+    throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
+  }
   if (input.type === "stage_trend" && !rangeStartSessionId) {
     const previous = await db.feedbackPlan.findFirst({
       where: { classId: input.classId, semesterId: input.semesterId, type: "stage_trend", status: { in: ["approved", "partially_exported", "exported"] } },
@@ -111,11 +115,12 @@ export async function prepareFeedbackPlanCreation(rawInput: FeedbackPlanCreateIn
       select: { rangeEndSessionId: true },
     });
     if (previous?.rangeEndSessionId) {
-      const previousEnd = await db.classSession.findUnique({ where: { id: previous.rangeEndSessionId }, select: { date: true, semesterNumber: true } });
+      const previousEnd = await db.classSession.findUnique({ where: { id: previous.rangeEndSessionId }, select: { date: true, semesterNumber: true, type: true } });
       const next = await db.classSession.findFirst({
         where: {
           classId: input.classId,
           semesterId: input.semesterId,
+          type: "REGULAR",
           ...(previousEnd ? { OR: [{ date: { gt: previousEnd.date } }, { date: previousEnd.date, semesterNumber: { gt: previousEnd.semesterNumber } }] } : {}),
           ...(anchorSession ? { AND: [{ OR: [{ date: { lt: anchorSession.date } }, { date: anchorSession.date, semesterNumber: { lte: anchorSession.semesterNumber } }] }] } : {}),
         },
@@ -129,6 +134,7 @@ export async function prepareFeedbackPlanCreation(rawInput: FeedbackPlanCreateIn
         where: {
           classId: input.classId,
           semesterId: input.semesterId,
+          type: "REGULAR",
           ...(anchorSession ? { OR: [{ date: { lt: anchorSession.date } }, { date: anchorSession.date, semesterNumber: { lte: anchorSession.semesterNumber } }] } : {}),
         },
         orderBy: [{ date: "desc" }, { semesterNumber: "desc" }],
@@ -140,7 +146,7 @@ export async function prepareFeedbackPlanCreation(rawInput: FeedbackPlanCreateIn
   }
   if (input.type === "course_end" && !rangeStartSessionId) {
     rangeStartSessionId = (await db.classSession.findFirst({
-      where: { classId: input.classId, semesterId: input.semesterId },
+      where: { classId: input.classId, semesterId: input.semesterId, type: "REGULAR" },
       orderBy: [{ date: "asc" }, { semesterNumber: "asc" }],
       select: { id: true },
     }))?.id;
@@ -461,7 +467,21 @@ export async function cloneFeedbackPlanDraft(
     snapshot.factSnapshot.items = snapshot.factSnapshot.items.map((fact) => ({ ...fact,
       context: { ...(fact.context ?? (sourceClass ? {
         version: 1 as const, class: sourceClass,
-        session: sourceSession ? { id: sourceSession.id, code: sourceSession.code, date: sourceSession.date, semesterNumber: sourceSession.semesterNumber } : null,
+        session: sourceSession ? (() => {
+          const config = sessionConfigSnapshot(sourceSession);
+          return {
+          id: sourceSession.id,
+          code: sourceSession.code,
+          date: sourceSession.date,
+          semesterNumber: sourceSession.semesterNumber,
+          type: sourceSession.type,
+          lessonNumber: sourceSession.lessonNumber,
+          displayLabel: sourceSession.displayLabel,
+          disabledMetrics: config.disabledMetrics,
+          metricDescriptors: config.metricDescriptors,
+          sessionConfigSnapshot: config,
+          };
+        })() : null,
         rangeStartSessionId: source.rangeStartSessionId, rangeEndSessionId: source.rangeEndSessionId,
         lessonMaterial: snapshot.lessonMaterial,
       } : undefined)), sourcePlanId: source.id, sourceItemId: source.items.find((item) => item.studentId === fact.studentId)?.id } as NonNullable<typeof fact.context>,

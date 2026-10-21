@@ -1,0 +1,146 @@
+.panel {
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: .85rem;
+  background: var(--color-surface);
+}
+
+.toggle {
+  display: flex;
+  width: 100%;
+  min-height: 3.5rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .8rem 1rem;
+  border: 0;
+  background: var(--color-surface-subtle);
+  color: var(--color-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.toggle > span:first-child { display: grid; gap: .15rem; }
+.toggle strong { font-size: .82rem; }
+.toggle small, .toggleMark { color: var(--color-muted); font-size: .68rem; }
+.toggleMark { white-space: nowrap; }
+.toggle:hover { background: color-mix(in srgb, var(--color-surface-subtle) 78%, var(--color-brand-100)); }
+.toggle:focus-visible { outline: 2px solid var(--color-brand-600); outline-offset: -2px; }
+
+.body {
+  display: grid;
+  gap: .8rem;
+  padding: .9rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.scope, .inlineStatus { margin: 0; color: var(--color-muted); font-size: .7rem; }
+.inlineStatus { padding: .6rem .75rem; border-radius: .55rem; background: var(--color-surface-subtle); }
+.privacyNote { padding: .7rem .8rem; border: 1px solid var(--color-warning-border); border-radius: .65rem; background: var(--color-warning-bg); color: var(--color-ink-soft); font-size: .71rem; line-height: 1.55; }
+
+.inputCard, .analysisCard {
+  display: grid;
+  gap: .7rem;
+  padding: .85rem;
+  border: 1px solid var(--color-border);
+  border-radius: .75rem;
+  background: var(--color-surface);
+}
+
+.sectionHeading, .resultHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .8rem;
+}
+
+.sectionHeading > div, .resultHeader > div { display: grid; gap: .18rem; }
+.sectionHeading h3, .resultHeader h3 { margin: 0; color: var(--color-ink); font-size: .8rem; }
+.sectionHeading p, .resultHeader p { margin: 0; color: var(--color-muted); font-size: .67rem; line-height: 1.45; }
+.sectionHeading > span { color: var(--color-muted); font-size: .66rem; white-space: nowrap; }
+.fieldLabel { display: grid; gap: .3rem; color: var(--color-ink-soft); font-size: .7rem; font-weight: 650; }
+.fieldLabel textarea { width: 100%; min-height: 4rem; resize: vertical; }
+.fileStatus, .studentHint { color: var(--color-muted); font-size: .65rem; }
+
+.inputActions, .analysisAction {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .6rem;
+}
+
+.inputActions > span, .analysisAction > small { color: var(--color-muted); font-size: .65rem; }
+.filePicker { position: relative; display: inline-flex; min-height: 2rem; align-items: center; padding: .35rem .65rem; border: 1px solid var(--color-border); border-radius: .5rem; color: var(--color-ink-soft); font-size: .68rem; font-weight: 650; cursor: pointer; }
+.filePicker:hover { border-color: var(--color-border-strong); background: var(--color-surface-subtle); }
+.filePicker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.filePicker input:focus-visible { outline: 2px solid var(--color-brand-600); outline-offset: 2px; }
+.fieldError { margin: 0; color: var(--color-danger); font-size: .68rem; }
+.analysisAction { justify-content: flex-start; padding-top: .15rem; }
+
+.currentResult, .diff, .rawPreview {
+  border: 1px solid var(--color-border);
+  border-radius: .65rem;
+  background: var(--color-surface-subtle);
+}
+
+.currentResult > summary, .diff > summary, .rawPreview > summary {
+  padding: .65rem .75rem;
+  color: var(--color-brand-700);
+  font-size: .7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.currentResult > summary { display: flex; justify-content: space-between; gap: .7rem; }
+.currentResult > summary span { color: var(--color-muted); font-weight: 500; }
+.currentResult ul, .diff ul { display: grid; gap: .3rem; margin: 0; padding: .05rem .75rem .75rem 2rem; color: var(--color-ink-soft); font-size: .68rem; line-height: 1.5; }
+.currentResult p { margin: 0; padding: 0 .75rem .75rem; color: var(--color-muted); font-size: .68rem; }
+
+.history { display: grid; grid-template-columns: minmax(10rem, .4fr) minmax(14rem, 1fr); align-items: center; gap: .65rem; }
+.history label { color: var(--color-ink-soft); font-size: .7rem; font-weight: 650; }
+.history select { min-width: 0; }
+
+.analysisCard { background: var(--color-surface-subtle); }
+.resultHeader { align-items: center; }
+.resultHeader > span { padding: .2rem .5rem; border-radius: 999px; font-size: .62rem; font-weight: 700; white-space: nowrap; }
+.statusFailed { background: var(--color-danger-bg, #fce8e8); color: var(--color-danger); }
+.statusConfirmed { background: var(--color-success-bg); color: var(--color-success); }
+.statusPending { background: var(--color-warning-bg); color: var(--color-warning); }
+.emptyCandidates { padding: .75rem; border: 1px dashed var(--color-border-strong); border-radius: .6rem; color: var(--color-muted); font-size: .7rem; line-height: 1.5; }
+.candidateSection { display: grid; gap: .55rem; }
+.candidateSection > h4 { margin: .15rem 0 0; color: var(--color-ink); font-size: .73rem; }
+.candidate { min-width: 0; display: grid; gap: .55rem; margin: 0; padding: .7rem; border: 1px solid var(--color-border); border-radius: .65rem; background: var(--color-surface); }
+.candidate legend { max-width: 90%; padding: 0 .3rem; color: var(--color-muted); font-size: .64rem; }
+.candidate:disabled { opacity: .82; }
+.adoptChoice { display: inline-flex; width: fit-content; align-items: center; gap: .4rem; color: var(--color-ink); font-size: .69rem; font-weight: 700; }
+.adoptChoice input { accent-color: var(--color-brand-600); }
+.kind { width: fit-content; padding: .14rem .42rem; border-radius: 999px; background: var(--color-brand-50); color: var(--color-brand-700); font-size: .62rem; font-weight: 700; }
+.quoteBlock { min-width: 0; padding: .5rem .65rem; border-left: 3px solid var(--color-brand-500); border-radius: .1rem .45rem .45rem .1rem; background: var(--color-surface-subtle); }
+.quoteBlock small { color: var(--color-muted); font-size: .6rem; }
+.quoteBlock blockquote { margin: .2rem 0 0; color: var(--color-ink-soft); font-size: .68rem; line-height: 1.5; overflow-wrap: anywhere; }
+
+.diff { border-color: var(--color-border-strong); }
+.diff > small { display: block; padding: 0 .75rem .7rem; color: var(--color-muted); font-size: .62rem; }
+.noDiff { margin: 0; color: var(--color-muted); font-size: .66rem; }
+.reviewActions { position: sticky; bottom: .35rem; z-index: 1; display: grid; gap: .55rem; padding: .7rem; border: 1px solid var(--color-border-strong); border-radius: .7rem; background: color-mix(in srgb, var(--color-surface) 95%, transparent); box-shadow: var(--shadow-card); backdrop-filter: blur(10px); }
+.reviewActions > div:first-child { display: grid; gap: .18rem; }
+.reviewActions > div:first-child strong { color: var(--color-ink); font-size: .7rem; }
+.reviewActions > div:first-child small { color: var(--color-muted); font-size: .64rem; line-height: 1.4; }
+.buttons { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.rejectPrompt { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; width: 100%; padding-top: .4rem; border-top: 1px solid var(--color-border); }
+.rejectPrompt p { flex-basis: 100%; margin: 0; color: var(--color-muted); font-size: .66rem; }
+.rawPreview { padding: 0; }
+.rawPreview pre { max-height: 18rem; overflow: auto; margin: 0; padding: 0 .75rem .65rem; color: var(--color-ink-soft); font: inherit; font-size: .66rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rawPreview p { margin: 0; padding: 0 .75rem .55rem; color: var(--color-muted); font-size: .63rem; }
+.rawPreview > button { margin: 0 .75rem .75rem; }
+
+@media (max-width: 700px) {
+  .body { padding: .65rem; }
+  .sectionHeading, .resultHeader { align-items: flex-start; flex-direction: column; }
+  .history { grid-template-columns: 1fr; gap: .3rem; }
+  .buttons { align-items: stretch; flex-direction: column; }
+  .buttons > button { width: 100%; }
+  .rejectPrompt { align-items: stretch; flex-direction: column; }
+  .rejectPrompt > button { width: 100%; }
+  .rejectPrompt p { margin-bottom: .2rem; }
+}

@@ -2,6 +2,14 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { calculateAttendanceScore } from "@/config/rules";
 import { prisma } from "@/lib/prisma";
 import {
+  averagePresent,
+  effectiveScores,
+  isRegularSession,
+  usesAttendance,
+  type NullableScores,
+  type SessionSemantics,
+} from "@/lib/session-semantics";
+import {
   localDate,
   resolveSemester,
   type ResolvedSemester,
@@ -22,13 +30,16 @@ export interface StudentSemesterSummary {
 }
 
 interface MetricScore {
-  scoreA: number;
-  scoreB: number;
-  scoreC: number;
+  scoreA: number | null;
+  scoreB: number | null;
+  scoreC: number | null;
+  scoreD?: number | null;
+  session?: SessionSemantics | null;
 }
 
 interface AttendanceRecord {
   present: boolean;
+  session?: SessionSemantics | null;
 }
 
 function oneDecimal(value: number) {
@@ -40,19 +51,31 @@ export function calculateStudentSemesterSummary(input: {
   metrics: MetricScore[];
   attendances: AttendanceRecord[];
 }): StudentSemesterSummary {
-  const rawAverage = (key: keyof MetricScore) => input.metrics.length === 0
-    ? null
-    : input.metrics.reduce((sum, metric) => sum + metric[key], 0) / input.metrics.length;
+  const effectiveMetrics = input.metrics
+    .filter((metric) => isRegularSession(metric.session))
+    .map((metric) => effectiveScores({
+      scoreA: metric.scoreA,
+      scoreB: metric.scoreB,
+      scoreC: metric.scoreC,
+      scoreD: metric.scoreD ?? null,
+    }, metric.session));
+  const rawAverage = (key: keyof NullableScores) => averagePresent(
+    effectiveMetrics.map((metric) => metric[key]),
+  );
   const rawA = rawAverage("scoreA");
   const rawB = rawAverage("scoreB");
   const rawC = rawAverage("scoreC");
-  const presentCount = input.attendances.filter((attendance) => attendance.present).length;
-  const attendanceScore = input.attendances.length === 0
+  const eligibleAttendances = input.attendances.filter((attendance) => usesAttendance(attendance.session));
+  const presentCount = eligibleAttendances.filter((attendance) => attendance.present).length;
+  const attendanceScore = eligibleAttendances.length === 0
     ? null
-    : calculateAttendanceScore(presentCount, input.attendances.length);
+    : calculateAttendanceScore(presentCount, eligibleAttendances.length);
   const rawTotal = rawA === null || rawB === null || rawC === null || attendanceScore === null
     ? null
     : rawA + rawB + rawC + attendanceScore;
+  const ratedSessionCount = effectiveMetrics.filter((metric) => (
+    metric.scoreA !== null || metric.scoreB !== null || metric.scoreC !== null
+  )).length;
 
   return {
     semester: input.semester,
@@ -62,8 +85,8 @@ export function calculateStudentSemesterSummary(input: {
     attendanceScore,
     total20: rawTotal === null ? null : oneDecimal(rawTotal),
     score100: rawTotal === null ? null : Math.round(rawTotal * 5),
-    ratedSessionCount: input.metrics.length,
-    attendanceRecordedCount: input.attendances.length,
+    ratedSessionCount,
+    attendanceRecordedCount: eligibleAttendances.length,
     presentCount,
   };
 }
@@ -86,7 +109,14 @@ export async function getStudentSemesterSummaries(
       date: { lte: asOfDate },
       OR: [{ classId: null }, { class: { deletedAt: null } }],
     },
-    select: { id: true },
+    select: {
+      id: true,
+      type: true,
+      lessonNumber: true,
+      displayLabel: true,
+      disabledMetrics: true,
+      metricDescriptors: true,
+    },
   });
   const sessionIds = sessions.map((session) => session.id);
   if (sessionIds.length === 0) {
@@ -99,24 +129,58 @@ export async function getStudentSemesterSummaries(
   const [metrics, attendances] = await Promise.all([
     db.sessionMetric.findMany({
       where: { studentId: { in: uniqueStudentIds }, sessionId: { in: sessionIds } },
-      select: { studentId: true, scoreA: true, scoreB: true, scoreC: true },
+      select: {
+        studentId: true,
+        scoreA: true,
+        scoreB: true,
+        scoreC: true,
+        scoreD: true,
+        sessionId: true,
+        session: {
+          select: {
+            type: true,
+            lessonNumber: true,
+            displayLabel: true,
+            disabledMetrics: true,
+            metricDescriptors: true,
+          },
+        },
+      },
     }),
     db.attendance.findMany({
       where: { studentId: { in: uniqueStudentIds }, sessionId: { in: sessionIds } },
-      select: { studentId: true, present: true },
+      select: {
+        studentId: true,
+        present: true,
+        session: {
+          select: {
+            type: true,
+            lessonNumber: true,
+            displayLabel: true,
+            disabledMetrics: true,
+            metricDescriptors: true,
+          },
+        },
+      },
     }),
   ]);
 
   const metricsByStudent = new Map<string, MetricScore[]>();
   for (const metric of metrics) {
     const values = metricsByStudent.get(metric.studentId) ?? [];
-    values.push({ scoreA: metric.scoreA, scoreB: metric.scoreB, scoreC: metric.scoreC });
+    values.push({
+      scoreA: metric.scoreA,
+      scoreB: metric.scoreB,
+      scoreC: metric.scoreC,
+      scoreD: metric.scoreD,
+      session: metric.session,
+    });
     metricsByStudent.set(metric.studentId, values);
   }
   const attendanceByStudent = new Map<string, AttendanceRecord[]>();
   for (const attendance of attendances) {
     const values = attendanceByStudent.get(attendance.studentId) ?? [];
-    values.push({ present: attendance.present });
+    values.push({ present: attendance.present, session: attendance.session });
     attendanceByStudent.set(attendance.studentId, values);
   }
 

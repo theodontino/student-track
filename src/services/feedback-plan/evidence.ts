@@ -19,6 +19,8 @@ import { buildFeedbackContext, type FeedbackContextStudent } from "@/services/fe
 import { sha256 } from "@/services/feedback-plan-audit";
 import { FeedbackPlanDb, feedbackPlanDraftFingerprint, normalizedStudentOverrides, parseGenerationConfigSnapshot, parseJson, StoredFeedbackPlanDraft } from "@/services/feedback-plan/model";
 import { semesterStudentWhere } from "@/services/student-enrollment-service";
+import { effectiveScores, isRegularSession, metricDescriptors, sessionConfigSnapshot, sessionDisplayLabel } from "@/lib/session-semantics";
+import { transcriptFactLabels, type TranscriptLessonFacts } from "@/lib/classroom-transcript";
 
 type NormalizedPlanAssessmentEvidence = Record<string, StudentAssessmentEvidence[]>;
 
@@ -165,30 +167,44 @@ function lessonMaterialBackground(material: LessonFeedbackMaterial | undefined) 
   ].filter(Boolean).slice(0, 100);
 }
 
+function actualLessonBackground(facts?: TranscriptLessonFacts | null) {
+  if (!facts?.lessonFacts.length) return [];
+  return [
+    "以下为教师确认的本班实际教学记录；与公共备课材料不同时以实际记录为准。课程内容不能证明任何学生已掌握。",
+    ...facts.lessonFacts.map((fact) => `本班实际${transcriptFactLabels[fact.kind]}：${fact.text}`),
+  ];
+}
+
 function historySnapshot(student: FeedbackContextStudent | null): FeedbackHistorySnapshot | null {
   if (!student) return null;
   const current = student.rawMetrics.current;
-  const recent = student.rawMetrics.recent.filter((metric) => metric.sessionId !== current.sessionId).slice(0, 5).map((metric) => ({
-    metricId: metric.metricId,
-    sessionId: metric.sessionId,
-    date: metric.date,
-    semesterNumber: metric.semesterNumber,
-    scoreA: metric.scoreA,
-    scoreB: metric.scoreB,
-    scoreC: metric.scoreC,
-    scoreD: metric.scoreD,
-  }));
-  const currentMetric = current.metricId || [current.scoreA, current.scoreB, current.scoreC, current.scoreD].some((value) => value !== null)
+  const recent = student.rawMetrics.recent.filter((metric) => metric.sessionId !== current.sessionId).slice(0, 5).map((metric) => {
+    const scores = effectiveScores(metric, metric.sessionConfigSnapshot);
+    return {
+      metricId: metric.metricId,
+      sessionId: metric.sessionId,
+      date: metric.date,
+      semesterNumber: metric.semesterNumber,
+      scoreA: scores.scoreA,
+      scoreB: scores.scoreB,
+      scoreC: scores.scoreC,
+      scoreD: scores.scoreD,
+      ...(metric.sessionConfigSnapshot ? { sessionConfigSnapshot: metric.sessionConfigSnapshot } : {}),
+    };
+  });
+  const currentScores = effectiveScores(current, current.sessionConfigSnapshot);
+  const currentMetric = current.metricId || [currentScores.scoreA, currentScores.scoreB, currentScores.scoreC, currentScores.scoreD].some((value) => value !== null)
     ? {
       metricId: current.metricId,
       sessionId: current.sessionId,
       date: current.date,
       semesterNumber: current.semesterNumber,
-      scoreA: current.scoreA,
-      scoreB: current.scoreB,
-      scoreC: current.scoreC,
-      scoreD: current.scoreD,
+      scoreA: currentScores.scoreA,
+      scoreB: currentScores.scoreB,
+      scoreC: currentScores.scoreC,
+      scoreD: currentScores.scoreD,
       present: current.present,
+      ...(current.sessionConfigSnapshot ? { sessionConfigSnapshot: current.sessionConfigSnapshot } : {}),
     }
     : null;
   const previous = recent.find((metric) => metric.sessionId !== currentMetric?.sessionId) ?? null;
@@ -216,11 +232,35 @@ export async function resolveSession(db: FeedbackPlanDb, value: string | undefin
   if (!value) return null;
   const byId = await db.classSession.findUnique({
     where: { id: value },
-    select: { id: true, code: true, classId: true, semesterId: true, date: true, semesterNumber: true },
+    select: {
+      id: true,
+      code: true,
+      classId: true,
+      semesterId: true,
+      date: true,
+      semesterNumber: true,
+      type: true,
+      lessonNumber: true,
+      displayLabel: true,
+      disabledMetrics: true,
+      metricDescriptors: true,
+    },
   });
   return byId ?? db.classSession.findUnique({
     where: { code: value },
-    select: { id: true, code: true, classId: true, semesterId: true, date: true, semesterNumber: true },
+    select: {
+      id: true,
+      code: true,
+      classId: true,
+      semesterId: true,
+      date: true,
+      semesterNumber: true,
+      type: true,
+      lessonNumber: true,
+      displayLabel: true,
+      disabledMetrics: true,
+      metricDescriptors: true,
+    },
   });
 }
 
@@ -232,6 +272,9 @@ export async function assertPlanScope(db: FeedbackPlanDb, input: FeedbackPlanCre
     if (sessions.some((session) => !session)) throw new ApiError("反馈计划引用的课次不存在", 404, "not_found", false);
     if (sessions.some((session) => session && (session.classId !== input.classId || session.semesterId !== input.semesterId))) {
       throw new ApiError("反馈计划引用的课次必须属于同一班级和学期", 400, "invalid_request", false);
+    }
+    if (sessions.some((session) => session && !isRegularSession(session))) {
+      throw new ApiError("检查点课次不能作为反馈目标或阶段范围", 400, "invalid_request", false);
     }
   }
   if (input.studentIds?.length) {
@@ -257,6 +300,7 @@ export async function assertPlanScope(db: FeedbackPlanDb, input: FeedbackPlanCre
 }
 
 export function evidenceFromStudent(input: {
+  transcriptFacts?: TranscriptLessonFacts | null;
   planType: FeedbackPlanCreateInput["type"];
   student: FeedbackContextStudent | null;
   sourceFingerprint: string;
@@ -267,6 +311,9 @@ export function evidenceFromStudent(input: {
 }): FeedbackEvidenceBundle {
   const student = input.student;
   const current = student?.rawMetrics.current;
+  const currentScores = current ? effectiveScores(current, current.sessionConfigSnapshot) : null;
+  const currentDescriptors = metricDescriptors(current?.sessionConfigSnapshot);
+  const currentSourceId = current?.metricId ?? current?.sessionId ?? "current";
   const currentEvents = current?.events ?? [];
   const currentEventRefs = current?.eventRefs ?? [];
   const currentEventIds = new Set(currentEventRefs.map((event) => event.id));
@@ -294,29 +341,40 @@ export function evidenceFromStudent(input: {
         occurredAt: event.date,
         confirmed: true,
       })),
-      ...(current?.scoreA !== null && current?.scoreA !== undefined ? [{
+      ...(currentScores?.scoreA !== null && currentScores?.scoreA !== undefined ? [{
         id: "current-score-a",
         kind: "fact" as const,
-        content: `本次学习测验 ${current.scoreA} 分`,
-        sourceRefs: [{ type: "session-metric", id: current.metricId!, label: "本次学习评价" }],
+        content: `本次${currentDescriptors.A} ${currentScores.scoreA} 分`,
+        sourceRefs: [{ type: "session-metric", id: currentSourceId, label: `本次${currentDescriptors.A}` }],
         confirmed: true,
       }] : []),
-      ...(current?.scoreB !== null && current?.scoreB !== undefined ? [{
+      ...(currentScores?.scoreB !== null && currentScores?.scoreB !== undefined ? [{
         id: "current-score-b",
         kind: "fact" as const,
-        content: `本次课堂状态 ${current.scoreB} 分`,
-        sourceRefs: [{ type: "session-metric", id: current.metricId!, label: "本次课堂评价" }],
+        content: `本次${currentDescriptors.B} ${currentScores.scoreB} 分`,
+        sourceRefs: [{ type: "session-metric", id: currentSourceId, label: `本次${currentDescriptors.B}` }],
         confirmed: true,
       }] : []),
       ...(input.planType === "stage_trend" || input.planType === "course_end"
-        ? student.rawMetrics.recent.map((metric) => ({
-          id: `recent-metric-${metric.metricId}`,
-          kind: "fact" as const,
-          content: `${metric.date} 第${metric.semesterNumber}次课：学习测验 ${metric.scoreA} 分，课堂状态 ${metric.scoreB} 分，课后任务 ${metric.scoreC} 分`,
-          sourceRefs: [{ type: "session-metric", id: metric.metricId!, label: "近期评价趋势" }],
-          occurredAt: metric.date,
-          confirmed: true,
-        }))
+        ? student.rawMetrics.recent.flatMap((metric) => {
+          const scores = effectiveScores(metric, metric.sessionConfigSnapshot);
+          const descriptors = metricDescriptors(metric.sessionConfigSnapshot);
+          const scoreParts = [
+            scores.scoreA === null ? null : `${descriptors.A} ${scores.scoreA} 分`,
+            scores.scoreB === null ? null : `${descriptors.B} ${scores.scoreB} 分`,
+            scores.scoreC === null ? null : `${descriptors.C} ${scores.scoreC} 分`,
+            scores.scoreD === null ? null : `${descriptors.D} ${scores.scoreD} 分`,
+          ].filter((part): part is string => Boolean(part));
+          if (!scoreParts.length) return [];
+          return [{
+            id: `recent-metric-${metric.metricId ?? metric.sessionId ?? metric.date}`,
+            kind: "fact" as const,
+            content: `${metric.date} ${sessionDisplayLabel(metric.sessionConfigSnapshot)}：${scoreParts.join("，")}`,
+            sourceRefs: [{ type: "session-metric", id: metric.metricId ?? metric.sessionId ?? metric.date, label: "近期评价趋势" }],
+            occurredAt: metric.date,
+            confirmed: true,
+          }];
+        })
         : []),
       ...((input.planType === "stage_trend" || input.planType === "course_end") && student.rawMetrics.performanceBaseline.semesterValidCount > 0 ? [{
         id: "performance-baseline",
@@ -360,12 +418,13 @@ export function evidenceFromStudent(input: {
       ...allEvidence.flatMap((entry) => entry.sourceRefs),
     ],
     sourceFingerprint: input.sourceFingerprint,
-    teachingBackground: lessonMaterialBackground(input.lessonMaterial),
+    teachingBackground: [...lessonMaterialBackground(input.lessonMaterial), ...actualLessonBackground(input.transcriptFacts)],
     historySnapshot: historySnapshot(student),
   });
 }
 
 export function evidenceFromClassContext(input: {
+  transcriptFacts?: TranscriptLessonFacts | null;
   planType: FeedbackPlanCreateInput["type"];
   students: FeedbackContextStudent[];
   sessionId?: string;
@@ -378,14 +437,14 @@ export function evidenceFromClassContext(input: {
       id: `class-event-${student.id}-${index}`,
       kind: content.startsWith("观察问题：") && content.includes("教师处理：") ? "teacher_judgment" as const : "fact" as const,
       content: `${student.name}：${content}`,
-      sourceRefs: [{ type: "session-event", id: student.rawMetrics.current.eventRefs![index]!.id, label: "本次班级课堂记录" }],
+      sourceRefs: [{ type: "session-event", id: student.rawMetrics.current.eventRefs?.[index]?.id ?? `event:${student.id}:${index}`, label: "本次班级课堂记录" }],
       confirmed: true,
     })),
-    ...(student.rawMetrics.current.scoreA !== null ? [{
+    ...(student.rawMetrics.current.scoreA !== null && student.rawMetrics.current.scoreA !== undefined ? [{
       id: `class-score-a-${student.id}`,
       kind: "fact" as const,
-      content: `${student.name} 本次学习测验 ${student.rawMetrics.current.scoreA} 分`,
-      sourceRefs: [{ type: "session-metric", id: student.rawMetrics.current.metricId!, label: "本次班级评价" }],
+      content: `${student.name} 本次${metricDescriptors(student.rawMetrics.current.sessionConfigSnapshot).A} ${student.rawMetrics.current.scoreA} 分`,
+      sourceRefs: [{ type: "session-metric", id: student.rawMetrics.current.metricId ?? student.rawMetrics.current.sessionId, label: "本次班级评价" }],
       confirmed: true,
     }] : []),
   ]);
@@ -406,7 +465,7 @@ export function evidenceFromClassContext(input: {
       ...evidence.flatMap((entry) => entry.sourceRefs),
     ],
     sourceFingerprint: input.sourceFingerprint,
-    teachingBackground: lessonMaterialBackground(input.lessonMaterial),
+    teachingBackground: [...lessonMaterialBackground(input.lessonMaterial), ...actualLessonBackground(input.transcriptFacts)],
     historySnapshot: null,
   });
 }
@@ -414,12 +473,16 @@ export function evidenceFromClassContext(input: {
 export async function findContextForPlan(db: FeedbackPlanDb, input: FeedbackPlanCreateInput) {
   const anchor = planAnchorSession(input);
   if (!anchor) return null;
-  const session = await db.classSession.findUnique({ where: { id: anchor }, select: { id: true, code: true, classId: true, semesterId: true, date: true, semesterNumber: true } })
-    ?? await db.classSession.findUnique({ where: { code: anchor }, select: { id: true, code: true, classId: true, semesterId: true, date: true, semesterNumber: true } });
+  const session = await resolveSession(db, anchor);
   if (!session) throw new ApiError("课次不存在", 404, "not_found", false);
+  if (!isRegularSession(session)) throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
+  for (const value of [input.sessionId, input.rangeStartSessionId, input.rangeEndSessionId].filter((item): item is string => Boolean(item))) {
+    const referenced = await resolveSession(db, value);
+    if (referenced && !isRegularSession(referenced)) throw new ApiError("检查点课次不能作为反馈目标或阶段范围", 400, "invalid_request", false);
+  }
   const sessions = await db.classSession.findMany({
-    where: { classId: input.classId, semesterId: input.semesterId },
-    select: { id: true, date: true, semesterNumber: true },
+    where: { classId: input.classId, semesterId: input.semesterId, type: "REGULAR" },
+    select: { id: true, date: true, semesterNumber: true, type: true },
     orderBy: [{ date: "asc" }, { semesterNumber: "asc" }, { createdAt: "asc" }],
   });
   const startIndex = input.rangeStartSessionId ? sessions.findIndex((item) => item.id === input.rangeStartSessionId) : -1;
@@ -629,6 +692,7 @@ export async function buildFeedbackPlanFrozenInput(
       fixedArrangementRefs: [],
     },
     assessmentEvidence: assessmentByStudent,
+    transcriptFacts: context?.transcriptFacts ?? null,
     lessonMaterial,
     studentOverrides: Object.fromEntries(studentOverridesById),
   }));
@@ -636,13 +700,26 @@ export async function buildFeedbackPlanFrozenInput(
   const factStudentIds: Array<string | null> = input.type === "class_update" ? [null] : contextStudentIds;
   const scopedClass = await db.class.findUniqueOrThrow({ where: { id: input.classId }, select: { id: true, code: true, name: true } });
   const scopedSession = await resolveSession(db, rangeEndSessionId ?? input.sessionId);
+  const scopedSessionConfig = scopedSession ? sessionConfigSnapshot(scopedSession) : null;
   const studentContext = {
     version: 1 as const,
     class: scopedClass,
-    session: scopedSession ? { id: scopedSession.id, code: scopedSession.code, date: scopedSession.date, semesterNumber: scopedSession.semesterNumber } : null,
+    session: scopedSession ? {
+      id: scopedSession.id,
+      code: scopedSession.code,
+      date: scopedSession.date,
+      semesterNumber: scopedSession.semesterNumber,
+      type: scopedSession.type,
+      lessonNumber: scopedSession.lessonNumber,
+      displayLabel: scopedSession.displayLabel,
+      disabledMetrics: scopedSessionConfig!.disabledMetrics,
+      metricDescriptors: scopedSessionConfig!.metricDescriptors,
+      sessionConfigSnapshot: scopedSessionConfig!,
+    } : null,
     rangeStartSessionId: rangeStartSessionId ?? null,
     rangeEndSessionId: rangeEndSessionId ?? null,
     lessonMaterial,
+    transcriptFacts: context?.transcriptFacts ?? null,
   };
   const frozenFacts = factStudentIds.map((studentId) => {
     const student = studentId ? contextByStudent.get(studentId) ?? null : null;
@@ -650,6 +727,7 @@ export async function buildFeedbackPlanFrozenInput(
       ? evidenceFromClassContext({
         planType: input.type,
         students: context?.students ?? [],
+        transcriptFacts: context?.transcriptFacts,
         sessionId: input.sessionId ?? rangeEndSessionId,
         sourceFingerprint,
         existingTaskIds: taskIdsByStudent.get(null),
@@ -658,6 +736,7 @@ export async function buildFeedbackPlanFrozenInput(
       : evidenceFromStudent({
         planType: input.type,
         student,
+        transcriptFacts: context?.transcriptFacts,
         sourceFingerprint,
         existingTaskIds: taskIdsByStudent.get(studentId),
         assessmentEvidence: studentId ? assessmentByStudent[studentId] : undefined,

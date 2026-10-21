@@ -6,7 +6,7 @@
 
 | 组件 | 版本 | 当前关系 |
 |---|---:|---|
-| Student Track | 1.3.2 | **STEP 实验桥附近直连候选**。macOS Full 可把真实课次发送到 iPhone STEP，再把结束课堂接回待复核草案；两端以学期、班级和班内课次序号自动定位，并继续核对稳定身份。Windows Core 与其他环境保留人工文件桥。 |
+| Student Track | 1.4.0-beta.1 | **教学节点与评分语义开发候选，尚未发布**。macOS Full 可把真实课次发送到 iPhone STEP，再把结束课堂接回待复核草案；两端以学期、班级和稳定授课编号自动定位，并继续核对稳定身份。Windows Core 与其他环境保留人工文件桥。 |
 | WCG（WeComCatch GUI） | 0.6.0 | 当前正式 WCG；与 ST 通过 `protocol-st-wcg` 管理的 handoff、receipt、已批准草稿包和只读花名册目录契约协作，并保持 no-send 边界。 |
 
 Student Track 与 WCG 的业务交付以本地文件为主；唯一在线耦合是 WCG 用户显式刷新时调用 ST 的认证只读花名册 API。WCL（WeComCatch Legacy）只保留历史 OpenClaw 能力，不参与当前交付链。
@@ -26,9 +26,9 @@ Student Track 与 WCG 的业务交付以本地文件为主；唯一在线耦合�
 
 ST ↔ STEP 当前桥接是 `experimental`，不属于 Student Track 当前稳定产品承诺，也不作为正式协议交付条件。现阶段只保证当前已验证的 ST + STEP 组合；实验文件格式可以随两端数据模型调整，旧实验格式不承诺长期兼容。
 
-1.3.2 在 macOS Full 与 STEP 0.4.0 之间提供实验性附近直连。传输只由教师显式触发，不在后台轮询或同步；ST Web 仍只监听 `127.0.0.1`，原生宿主负责 Bonjour、TLS、配对和局域网连接。Windows Core、非 macOS 环境以及任一端直连不可用时继续使用人工花名册 JSON 与 STEP V1/V2 文本。
+当前开发线将 STEP 0.4.0 实验性附近直连纳入教学节点扩展；联合真机验收尚未完成。传输只由教师显式触发，不在后台轮询或同步；ST Web 仍只监听 `127.0.0.1`，原生宿主负责 Bonjour、TLS、配对和局域网连接。Windows Core、非 macOS 环境以及任一端直连不可用时继续使用人工花名册 JSON 与 STEP V1/V2 文本。
 
-正式 `.stsession/.stlesson`、canonical Schema、revision/ledger、compatibility matrix 和联合 conformance 只有在 STEP 核心课堂模型与真实桥接需求稳定后，才由 `Protocol-of-sts` 重新建立 RFC。已长期延期的历史提案不作为当前实现蓝图。
+`Protocol-of-sts` 已退休为只读历史档案，不再承担 STEP 产品实现门禁。本地实验桥由两端产品 Issue、最小字段说明与配对测试维护；历史 RFC 不作为实现蓝图或兼容承诺，不因本轮开发恢复协议仓库。
 
 实验期仍保持稳定安全边界：`studentId` 精确匹配、班级和目标课次一致、确定性课堂事实不由 LLM 改写或补分、模型失败不阻断教师复核、坐标和触控 UI 数据不进入 ST、教师确认前不写正式记录。
 

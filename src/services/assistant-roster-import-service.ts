@@ -186,6 +186,7 @@ export async function createAssistantRosterDraft(
     include: { class: { select: { id: true, code: true, name: true } } },
   });
   if (!session) throw new Error("课次不存在");
+  if (session.type === "CHECKPOINT") throw new Error("检查点不使用助教课堂评分表");
   await assertSessionAvailable(session.id, prisma);
   if (!session.classId || !session.class) throw new Error("该课次未关联班级");
 

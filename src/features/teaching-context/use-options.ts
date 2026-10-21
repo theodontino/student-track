@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, requestJson } from "@/lib/api-client";
-import type { ClassSummary, SemesterSummary, SessionSummary } from "./types";
+import type { ClassSummary, SemesterSummary, SessionPurpose, SessionSummary } from "./types";
 
 export function useSemesters(refreshKey = 0) {
   const [items, setItems] = useState<SemesterSummary[]>([]);
@@ -74,13 +74,14 @@ export function useClassOptionsResource(semesterId: string, refreshKey = 0): Cla
 
   return { items, phase, error, diagnosticId, retry };
 }
-export function useSessions(semesterId: string, classId: string, className: string, refreshKey = 0) {
+export function useSessions(semesterId: string, classId: string, className: string, refreshKey = 0, purpose: SessionPurpose = "all") {
   const [items, setItems] = useState<SessionSummary[]>([]);
   useEffect(() => {
     if (!semesterId || (!classId && !className)) { setItems([]); return; }
     const controller = new AbortController();
     setItems([]);
     const query = new URLSearchParams({ semesterId });
+    if (purpose === "classroom") query.set("purpose", "classroom");
     if (classId) query.set("classId", classId);
     else query.set("className", className);
     void requestJson<SessionSummary[]>(`/api/sessions?${query}`, { signal: controller.signal })
@@ -92,6 +93,6 @@ export function useSessions(semesterId: string, classId: string, className: stri
         if (!controller.signal.aborted) setItems([]);
       });
     return () => controller.abort();
-  }, [classId, className, refreshKey, semesterId]);
+  }, [classId, className, purpose, refreshKey, semesterId]);
   return items;
 }

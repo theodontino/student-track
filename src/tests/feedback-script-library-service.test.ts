@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
 import { prisma } from "@/lib/prisma";
 import {
+  appendFeedbackScriptLibrary,
+  FeedbackScriptLibraryConflictError,
   getFeedbackScriptLibrary,
   parseFeedbackScriptWorkbook,
+  previewFeedbackScriptLibraryAppendForSemester,
   saveFeedbackScriptLibrary,
 } from "@/services/feedback-script-library-service";
 
@@ -66,6 +69,7 @@ describe("feedback script library service", () => {
         code: sessionCode,
         semesterId: semester.id,
         semesterNumber: 2,
+        lessonNumber: 2,
         date: "2099-01-02",
       },
     });
@@ -140,6 +144,42 @@ describe("feedback script library service", () => {
       [1, "A", "B", "C"],
       ["第1课", "D", "E", "F"],
     ]))).toThrow("第 1 课重复");
+  });
+
+  it("previews append conflicts and applies each skip or replace decision without overwriting silently", async () => {
+    const semester = await prisma.semester.create({
+      data: { name: `${semesterName}-APPEND`, startDate: "2099-01-01", endDate: "2099-12-31" },
+    });
+    await saveFeedbackScriptLibrary(prisma, semester.id, workbookBuffer([
+      ["现有材料"],
+      ["课次", "教研内容", "群反馈", "全对的私反馈", "有错误的私反馈"],
+      [1, "旧一", "旧一群", "旧一全对", "旧一有误"],
+      [2, "旧二", "旧二群", "旧二全对", "旧二有误"],
+    ]));
+    const incoming = parseFeedbackScriptWorkbook(workbookBuffer([
+      ["追加材料"],
+      ["课次", "教研内容", "群反馈", "全对的私反馈", "有错误的私反馈"],
+      [2, "新二", "新二群", "新二全对", "新二有误"],
+      [3, "新三", "新三群", "新三全对", "新三有误"],
+    ]));
+
+    const preview = await previewFeedbackScriptLibraryAppendForSemester(prisma, semester.id, incoming);
+    expect(preview.additions.map((entry) => entry.lessonNumber)).toEqual([3]);
+    expect(preview.conflicts.map((conflict) => conflict.lessonNumber)).toEqual([2]);
+    expect((await getFeedbackScriptLibrary(prisma, semester.id)).library?.entries).toHaveLength(2);
+
+    await expect(appendFeedbackScriptLibrary(prisma, semester.id, incoming)).rejects.toBeInstanceOf(FeedbackScriptLibraryConflictError);
+    const skipped = await appendFeedbackScriptLibrary(prisma, semester.id, incoming, { 2: "skip" });
+    expect(skipped.library?.entries.map((entry) => [entry.lessonNumber, entry.topic])).toEqual([[1, "旧一"], [2, "旧二"], [3, "新三"]]);
+
+    const replacement = parseFeedbackScriptWorkbook(workbookBuffer([
+      ["替换材料"],
+      ["课次", "教研内容", "群反馈", "全对的私反馈", "有错误的私反馈"],
+      [2, "更新二", "更新二群", "更新二全对", "更新二有误"],
+    ]));
+    const replaced = await appendFeedbackScriptLibrary(prisma, semester.id, replacement, { 2: "replace" });
+    expect(replaced.library?.entries.find((entry) => entry.lessonNumber === 2)?.topic).toBe("更新二");
+    await prisma.semester.delete({ where: { id: semester.id } });
   });
 
   it("normalizes a stored v1 library into v2 material entries", async () => {

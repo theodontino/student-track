@@ -16,9 +16,11 @@ import {
   Select,
   StatusBanner,
 } from "@/components/ui";
+import { CHECKPOINT_EVIDENCE_COMPARABILITY_NOTE } from "@/lib/contracts/teaching-summary";
 import type {
   ObservationStatus,
   TeachingEvidenceItem,
+  TeachingSessionFact,
   TeachingSummaryBundle,
 } from "@/lib/contracts/teaching-summary";
 import { requestJson } from "@/lib/api-client";
@@ -77,22 +79,93 @@ function EvidenceSection({ title, items }: { title: string; items: TeachingEvide
   </section>;
 }
 
+function assessmentStatusLabel(status: TeachingSessionFact["checkpointMetricEvidence"][number]["assessmentStatus"]) {
+  if (status === "RECORDED") return "已录入";
+  if (status === "NOT_COLLECTED") return "未收集";
+  if (status === "ABSENT") return "缺考";
+  return "未提供";
+}
+
+function checkpointRawValue(value: number | null) {
+  return value === null ? "未提供" : String(value);
+}
+
+function CheckpointEvidenceSection({ sessions }: { sessions: TeachingSessionFact[] }) {
+  if (!sessions.length) return null;
+  return <Section
+    title="检查点证据"
+    description="检查点单独保留原始成绩和派生评价，不计入普通课堂均值、考勤缺失、风险或学生表现比较。"
+  >
+    <StatusBanner tone="info">{CHECKPOINT_EVIDENCE_COMPARABILITY_NOTE}</StatusBanner>
+    <div className="mt-3 grid gap-3">
+      {sessions.map((session) => {
+        const metricEvidence = session.checkpointMetricEvidence ?? [];
+        const disabledMetrics = session.config?.disabledMetrics ?? [];
+        const descriptorA = session.config?.metricDescriptors?.A ?? "学习与测验";
+        const aDisabled = disabledMetrics.includes("A");
+        return <article key={session.id} className="rounded-2xl border border-blue-200 bg-blue-50/40 p-5">
+          <header className="flex items-start justify-between gap-3">
+            <div>
+              <strong>{session.className}</strong>
+              <p className="mt-1 text-xs text-gray-600">
+                {session.date} · {session.displayLabel || "检查点"}{session.lessonNumber == null ? "" : ` · 授课 #${session.lessonNumber}`} · {session.code}
+              </p>
+            </div>
+            <a className="text-xs font-semibold text-blue-700 hover:underline" href={session.href}>打开课次 →</a>
+          </header>
+          <p className="mt-3 text-xs leading-5 text-gray-700">
+            证据：评分 {session.evidenceMetricRecordedCount} 条 · 考勤 {session.evidenceAttendanceRecordedCount} 条 · 事件 {session.evidenceEventCount} · 已确认沟通 {session.evidenceCommunicationCount}
+          </p>
+          {metricEvidence.length === 0 ? <p className="mt-3 rounded-xl bg-white/70 p-3 text-sm text-gray-600">暂无原始评分明细；这不产生普通课堂评分或缺失提醒。</p> : <div className="mt-3 overflow-x-auto rounded-xl border border-blue-100 bg-white/80">
+            <table className="min-w-full text-left text-xs">
+              <thead className="border-b border-blue-100 text-gray-500">
+                <tr>
+                  <th className="px-3 py-2 font-semibold">学生</th>
+                  <th className="px-3 py-2 font-semibold">原始成绩 / 满分</th>
+                  <th className="px-3 py-2 font-semibold">状态</th>
+                  <th className="px-3 py-2 font-semibold">{descriptorA}（派生 A）</th>
+                  <th className="px-3 py-2 font-semibold">换算规则</th>
+                </tr>
+              </thead>
+              <tbody>
+                {metricEvidence.map((metric) => <tr key={metric.metricId} className="border-b border-blue-50 last:border-0">
+                  <td className="px-3 py-2"><a className="font-medium text-blue-700 hover:underline" href={metric.studentHref}>{metric.studentName}</a></td>
+                  <td className="px-3 py-2 tabular-nums">{checkpointRawValue(metric.rawScore)} / {checkpointRawValue(metric.maxScore)}</td>
+                  <td className="px-3 py-2">{assessmentStatusLabel(metric.assessmentStatus)}</td>
+                  <td className="px-3 py-2 tabular-nums">{aDisabled ? "N/A（未启用）" : metric.derivedScoreA === null ? "未录入" : `${metric.derivedScoreA} / 5`}</td>
+                  <td className="px-3 py-2 text-gray-600">{metric.conversionRuleVersion ?? "未提供"}</td>
+                </tr>)}
+              </tbody>
+            </table>
+          </div>}
+        </article>;
+      })}
+    </div>
+  </Section>;
+}
+
 function FactsView({ bundle }: { bundle: TeachingSummaryBundle }) {
   const { facts } = bundle;
+  const regularSessions = facts.sessions.filter((session) => !session.isCheckpoint);
+  const checkpointSessions = facts.sessions.filter((session) => session.isCheckpoint);
+  const regularSessionCount = facts.totals.regularSessionCount ?? regularSessions.length;
+  const checkpointSessionCount = facts.totals.checkpointSessionCount ?? checkpointSessions.length;
   return <div className="space-y-5">
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <MetricCard label="课次" value={facts.totals.sessionCount} detail={`${facts.totals.classCount} 个班级`} tone="brand" />
-      <MetricCard label="覆盖学生" value={facts.totals.coveredStudentCount} detail={`${facts.totals.metricRecordedCount} 条评分`} />
-      <MetricCard label="出勤记录" value={facts.totals.attendanceRecordedCount} detail={`${facts.totals.presentCount} 出勤 · ${facts.totals.absentCount} 缺勤`} />
+      <MetricCard label="课次" value={facts.totals.sessionCount} detail={`${regularSessionCount} 个普通课 · ${checkpointSessionCount} 个检查点 · ${facts.totals.classCount} 个班级`} tone="brand" />
+      <MetricCard label="普通课堂覆盖学生" value={facts.totals.coveredStudentCount} detail={`${facts.totals.metricRecordedCount} 条完整评分`} />
+      <MetricCard label="普通课堂出勤" value={facts.totals.attendanceRecordedCount} detail={`${facts.totals.presentCount} 出勤 · ${facts.totals.absentCount} 缺勤`} />
       <MetricCard label="待处理" value={facts.pendingItems.reduce((sum, item) => sum + item.count, 0)} detail={`${facts.totals.pendingDraftCount} 条待复核草案`} tone={facts.pendingItems.length ? "warning" : "neutral"} />
     </div>
-    <div className="grid gap-3 lg:grid-cols-2">
-      {facts.sessions.map((session) => <article key={session.id} className="rounded-2xl border border-gray-200 bg-white/70 p-5">
-        <header className="flex items-start justify-between gap-3"><div><strong>{session.className}</strong><p className="mt-1 text-xs text-gray-500">{session.date} · 第 {session.semesterNumber} 次 · {session.code}</p></div><a className="text-xs font-semibold text-blue-700 hover:underline" href={session.href}>打开课次 →</a></header>
+    {regularSessions.length ? <div className="grid gap-3 lg:grid-cols-2">
+      {regularSessions.map((session) => <article key={session.id} className="rounded-2xl border border-gray-200 bg-white/70 p-5">
+        <header className="flex items-start justify-between gap-3"><div><strong>{session.className}</strong><p className="mt-1 text-xs text-gray-500">{session.date} · {session.displayLabel || (session.lessonNumber == null ? "正常课" : `授课 #${session.lessonNumber}`)} · {session.code}</p></div><a className="text-xs font-semibold text-blue-700 hover:underline" href={session.href}>打开课次 →</a></header>
         <div className="mt-4 grid grid-cols-4 gap-2 text-center text-xs">{(["A", "B", "C", "D"] as const).map((dimension) => <div key={dimension} className="rounded-xl bg-gray-50 p-3"><span className="text-gray-500">{dimension}</span><strong className="mt-1 block text-base">{session.averages[dimension] ?? "—"}</strong></div>)}</div>
-        <p className="mt-3 text-xs leading-5 text-gray-600">评分 {session.metricRecordedCount}/{session.studentCount} · 考勤 {session.attendanceRecordedCount}/{session.studentCount} · 事件 {session.eventCount} · 已确认沟通 {session.communicationCount}</p>
+        <p className="mt-3 text-xs leading-5 text-gray-600">评分 {session.metricRecordedCount}/{session.studentCount} · {(session.config?.disabledMetrics ?? []).includes("D") ? "考勤未启用" : `考勤 ${session.attendanceRecordedCount}/${session.studentCount}`} · 事件 {session.eventCount} · 已确认沟通 {session.communicationCount}</p>
+        {!!session.transcriptLessonFacts?.length && <details className="mt-3 text-sm"><summary>本班实际教学记录（逐字稿已确认）</summary><ul className="mt-2 space-y-1">{session.transcriptLessonFacts.map((fact, index) => <li key={index}>{fact.text}</li>)}</ul></details>}
       </article>)}
-    </div>
+    </div> : <StatusBanner tone="info">本范围没有普通课堂统计；如有检查点，其证据会在下方独立显示。</StatusBanner>}
+    <CheckpointEvidenceSection sessions={checkpointSessions} />
     <Section title="确定性待办" description="这里只陈述数据库中可以直接证明的缺漏，不由 AI 推断">
       {facts.pendingItems.length === 0 ? <StatusBanner tone="success">本范围没有发现确定性待办。</StatusBanner> : <div className="grid gap-2">{facts.pendingItems.map((item, index) => <a href={item.href} key={`${item.sessionCode}-${item.type}-${index}`} className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"><span>{item.sessionCode} · {item.label}</span><Badge tone="warning">{item.count}</Badge></a>)}</div>}
     </Section>

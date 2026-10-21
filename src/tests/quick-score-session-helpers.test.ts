@@ -4,8 +4,8 @@ import { hasQuickScoreCardChanged, type OriginalScore } from "@/features/quick-s
 import type { CardScore, SessionInfo } from "@/lib/types";
 
 const sessions: SessionInfo[] = [
-  { id: "first", code: "S-1", semesterNumber: 1, date: "2026-07-14", class: "一班", attendanceCount: 2 },
-  { id: "today", code: "S-2", semesterNumber: 2, date: "2026-07-15", class: "一班", attendanceCount: 2 },
+  { id: "first", code: "S-1", semesterNumber: 1, type: "REGULAR", lessonNumber: 1, displayLabel: null, disabledMetrics: "[]", metricDescriptors: "{}", date: "2026-07-14", class: "一班", attendanceCount: 2 },
+  { id: "today", code: "S-2", semesterNumber: 2, type: "REGULAR", lessonNumber: 2, displayLabel: null, disabledMetrics: "[]", metricDescriptors: "{}", date: "2026-07-15", class: "一班", attendanceCount: 2 },
 ];
 
 const card: CardScore = {
@@ -54,7 +54,7 @@ describe("quick-score request and recovery helpers", () => {
     expect(hasQuickScoreCardChanged({ ...card, scoreA: 4 }, original)).toBe(true);
     expect(hasQuickScoreCardChanged({ ...card, present: false }, original)).toBe(true);
     expect(hasQuickScoreCardChanged({ ...card, note: "需关注" }, original)).toBe(true);
-    expect(hasQuickScoreCardChanged(card)).toBe(false);
+    expect(hasQuickScoreCardChanged({ ...card, scoreA: null, scoreB: null, scoreC: null, present: null })).toBe(false);
     expect(hasQuickScoreCardChanged({ ...card, scoreC: 5 })).toBe(true);
   });
 });

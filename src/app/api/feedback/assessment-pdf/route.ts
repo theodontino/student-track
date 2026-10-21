@@ -4,6 +4,7 @@ import { parseAssessmentPdf } from "@/services/assessment-pdf-service";
 import { resolveIntakeStudentIdentity } from "@/services/feedback-intake-service";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { ApiError, apiErrorBody } from "@/lib/api-errors";
+import { isRegularSession } from "@/lib/session-semantics";
 
 export const runtime = "nodejs";
 
@@ -24,12 +25,15 @@ export async function POST(request: NextRequest) {
 
     const session = await prisma.classSession.findUnique({
       where: { code: sessionCode },
-      select: { id: true, classId: true, semesterId: true },
+      select: { id: true, classId: true, semesterId: true, type: true },
     });
     if (!session?.classId) {
       return NextResponse.json({ error: "课次不存在或未关联班级" }, { status: 404 });
     }
     await assertSessionAvailable(session.id);
+    if (!isRegularSession(session)) {
+      throw new ApiError("检查点课次不能导入测评 PDF", 400, "invalid_request", false);
+    }
     const students = await prisma.student.findMany({
       where: {
         OR: [

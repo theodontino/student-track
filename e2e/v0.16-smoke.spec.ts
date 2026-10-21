@@ -81,6 +81,7 @@ test.describe.serial("v0.16.0 core browser smoke tests", () => {
     ]));
 
     const params = new URLSearchParams({
+      semesterId: TEST_FIXTURE.semester.id,
       class: TEST_FIXTURE.class.name,
       sessionCode: TEST_FIXTURE.sessions[1].code,
     });

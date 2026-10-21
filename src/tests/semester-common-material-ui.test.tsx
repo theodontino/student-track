@@ -26,6 +26,8 @@ describe("semester common material navigation", () => {
       commonMaterialPreview=""
       commonMaterialOptions={[{ value: "none", label: "本次不使用公共材料" }]}
       commonMaterialChoice="none"
+      commonMaterialLibraryStatus="loaded"
+      commonMaterialLibraryEntryCount={0}
       commonMaterialAction="session"
       commonMaterialHelp=""
       manualFactsHref="/feedback/tools?tool=manual-facts"
