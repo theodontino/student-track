@@ -12,6 +12,7 @@ import { ZodError } from "zod";
 import { isStepClassroomExport } from "@/lib/step-classroom-format";
 import { StepClassroomImportError, createStepClassroomDraft } from "@/services/step-classroom-import-service";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
+import { isRegularSession } from "@/lib/session-semantics";
 
 function parseError(error: unknown) {
   if (error instanceof ApiError) return error;
@@ -33,6 +34,16 @@ export async function POST(request: NextRequest) {
     // v0.13: SSE stream mode
     const streamMode = new URL(request.url).searchParams.get("stream") === "true";
 
+    const session = await prisma.classSession.findUnique({
+      where: { code: sessionCode },
+      select: { id: true, classId: true, semesterId: true, type: true },
+    });
+    if (!session) return NextResponse.json({ error: "课次不存在", code: "not_found", retryable: false }, { status: 404 });
+    await assertSessionAvailable(session.id);
+    if (!isRegularSession(session)) {
+      return NextResponse.json({ error: "检查点课次不能导入课堂记录", code: "invalid_request", retryable: false }, { status: 400 });
+    }
+
     if (isStepClassroomExport(rawText)) {
       const result = await withLLMCacheOperation("classroom-parse", "解析 STEP 课堂记录", () => (
         createStepClassroomDraft({ rawText, sessionCode })
@@ -40,12 +51,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(result);
     }
 
-    const session = await prisma.classSession.findUnique({
-      where: { code: sessionCode },
-      select: { id: true, classId: true, semesterId: true },
-    });
-    if (!session) return NextResponse.json({ error: "课次不存在", code: "not_found", retryable: false }, { status: 404 });
-    await assertSessionAvailable(session.id);
     if (!session.classId) return NextResponse.json({ error: "该课次未关联班级，无法补齐考勤", code: "invalid_request", retryable: false }, { status: 400 });
 
     // Name matching and absence completion must stay inside the selected class.

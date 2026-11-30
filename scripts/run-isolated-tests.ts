@@ -78,8 +78,8 @@ async function main() {
     testEnvironment.env.E2E_SERVER_MODE = process.env.E2E_SERVER_MODE ?? "production";
   }
   testEnvironment.env.E2E_FIXTURE_PROFILE = fixtureProfile;
-  if (fixtureProfile === "course-cycle" || fixtureProfile === "core") {
-    llmStub = await startE2ELlmStub({ delayMs: 600 });
+  if (mode === "playwright") {
+    llmStub = await startE2ELlmStub({ delayMs: fixtureProfile === "course-cycle" || fixtureProfile === "core" ? 600 : 0 });
     testEnvironment.env.LLM_API_BASE_URL = `${llmStub.baseUrl}/v1`;
     testEnvironment.env.LLM_API_KEY = "test-course-cycle-key";
     testEnvironment.env.LLM_MODEL = "test-course-cycle-model";

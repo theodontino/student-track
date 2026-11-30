@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { usesAttendance } from "@/lib/session-semantics";
 import { listSemesterClasses } from "@/services/student-enrollment-service";
 import { ApiError, apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { assertSemesterAvailable, moveScopeToRecycleBin } from "@/services/academic-scope-recycle-service";
@@ -35,14 +36,15 @@ export async function GET(
     const totalStudents = await prisma.studentClassEnrollment.count({
       where: { semesterId: id, rosterStatus: "ACTIVE", class: { deletedAt: null } },
     });
-    const totalSessions = semester.sessions.length;
+    const totalSessions = semester.sessions.filter((session) => session.type === "REGULAR").length;
     const attendances = await prisma.attendance.count({
-      where: { session: { semesterId: id, OR: [{ classId: null }, { class: { deletedAt: null } }] } },
+      where: { sessionId: { in: semester.sessions.filter(usesAttendance).map((session) => session.id) } },
     });
 
     return NextResponse.json({
       ...semester,
       sessionCount: totalSessions,
+      checkpointCount: semester.sessions.filter((session) => session.type === "CHECKPOINT").length,
       totalStudents,
       attendances,
       classes,

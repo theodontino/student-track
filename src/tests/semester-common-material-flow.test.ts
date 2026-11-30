@@ -5,6 +5,7 @@ import { POST as POST_GROUP_LESSON_ACTION } from "@/app/api/group-lessons/[id]/r
 import { prisma } from "@/lib/prisma";
 import { createEmptyLessonFeedbackMaterial, lessonMaterialHasContent, mergeEditedLessonMaterial, parseLessonFeedbackMaterial } from "@/lib/feedback-materials";
 import { saveFeedbackScriptLibrary } from "@/services/feedback-script-library-service";
+import { getSessionCommonMaterial, setSessionCommonMaterial } from "@/services/common-material-service";
 import {
   confirmGroupLesson,
   createClassGroup,
@@ -206,5 +207,17 @@ describe("semester common material lifecycle", () => {
     await expect(customReapplied.json()).resolves.toMatchObject({
       lesson: { title: "教师自定义标题", material: { lessonTitle: "新版同号三主题" } },
     });
+  });
+
+  it("stores a linked session opt-out locally without changing shared material or frozen plans", async () => {
+    const revisionBefore = await prisma.groupLessonRevision.findFirstOrThrow({ where: { groupLessonId: existingLessonId } });
+    const planBefore = await prisma.feedbackPlan.findUniqueOrThrow({ where: { id: planId } });
+    const cleared = await setSessionCommonMaterial(sessionId, null, prisma);
+    expect(cleared).toMatchObject({ material: null, selection: "explicit_none" });
+    await expect(getSessionCommonMaterial(sessionId)).resolves.toMatchObject({ material: null, selection: "explicit_none", linkedGroupLessonId: existingLessonId });
+    await expect(prisma.groupLessonRevision.findUniqueOrThrow({ where: { id: revisionBefore.id } })).resolves.toMatchObject({ materialSnapshot: revisionBefore.materialSnapshot, confirmedAt: revisionBefore.confirmedAt });
+    await expect(prisma.feedbackPlan.findUniqueOrThrow({ where: { id: planId } })).resolves.toMatchObject({ inputSnapshot: planBefore.inputSnapshot });
+    await expect(setSessionCommonMaterial(sessionId, "inherit", prisma)).resolves.toMatchObject({ selection: "unselected", commonMaterialSnapshot: null });
+    await expect(getSessionCommonMaterial(sessionId)).resolves.toMatchObject({ linkedGroupLessonId: existingLessonId, selection: "unselected" });
   });
 });

@@ -108,6 +108,50 @@ describe("student semester summary", () => {
     expect(summary.score100).toBeNull();
   });
 
+  it("keeps nullable dimensions independent and excludes checkpoint or disabled attendance", () => {
+    const summary = calculateStudentSemesterSummary({
+      semester: { id: "test-semester", name: "测试学期", startDate: "2099-01-01", endDate: "2099-12-31" },
+      metrics: [
+        {
+          scoreA: 4,
+          scoreB: null,
+          scoreC: 0,
+          scoreD: null,
+          session: { type: "REGULAR" },
+        },
+        {
+          scoreA: 5,
+          scoreB: 5,
+          scoreC: 5,
+          scoreD: 5,
+          session: { type: "CHECKPOINT" },
+        },
+        {
+          scoreA: null,
+          scoreB: null,
+          scoreC: null,
+          scoreD: 5,
+          session: { type: "REGULAR" },
+        },
+      ],
+      attendances: [
+        { present: true, session: { type: "REGULAR" } },
+        { present: false, session: { type: "CHECKPOINT" } },
+        { present: false, session: { type: "REGULAR", disabledMetrics: ["D"] } },
+      ],
+    });
+    expect(summary).toMatchObject({
+      averageA: 4,
+      averageB: null,
+      averageC: 0,
+      attendanceScore: 5,
+      total20: null,
+      ratedSessionCount: 1,
+      attendanceRecordedCount: 1,
+      presentCount: 1,
+    });
+  });
+
   it("isolates semesters, excludes future and unbound metrics, and preserves transferred-student records", async () => {
     const result = await getStudentSemesterSummaries(
       [firstStudentId, secondStudentId],

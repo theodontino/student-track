@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FEEDBACK_COMMUNICATION_CATEGORIES } from "@/lib/feedback-communication";
+import { sessionConfigSnapshot, type SessionType } from "@/lib/session-semantics";
 
 export const TeachingSummaryScopeSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session"), sessionCode: z.string().trim().min(1) }).strict(),
@@ -61,6 +62,9 @@ export type TeachingInterpretation = z.infer<typeof TeachingInterpretationSchema
 export type ObservationStatus = z.infer<typeof ObservationStatusSchema>;
 export type ObservationKind = z.infer<typeof ObservationKindSchema>;
 
+export const CHECKPOINT_EVIDENCE_COMPARABILITY_NOTE =
+  "原始成绩只作本检查点证据；不同学校、试卷或换算规则不可直接比较。";
+
 export interface TeachingSummaryFacts {
   scope: TeachingSummaryScope;
   scopeKey: string;
@@ -68,6 +72,8 @@ export interface TeachingSummaryFacts {
   date: string;
   totals: {
     sessionCount: number;
+    regularSessionCount: number;
+    checkpointSessionCount: number;
     classCount: number;
     coveredStudentCount: number;
     metricRecordedCount: number;
@@ -92,10 +98,16 @@ export interface TeachingSummaryFacts {
 }
 
 export interface TeachingSessionFact {
+  transcriptLessonFacts?: Array<{ kind: "content" | "progress" | "homework"; text: string }>;
   id: string;
   code: string;
   date: string;
   semesterNumber: number;
+  type: SessionType;
+  lessonNumber: number | null;
+  displayLabel: string;
+  isCheckpoint: boolean;
+  config: ReturnType<typeof sessionConfigSnapshot>;
   classId: string | null;
   className: string;
   studentCount: number;
@@ -105,17 +117,38 @@ export interface TeachingSessionFact {
   absentCount: number;
   eventCount: number;
   communicationCount: number;
+  evidenceMetricRecordedCount: number;
+  evidenceAttendanceRecordedCount: number;
+  evidenceEventCount: number;
+  evidenceCommunicationCount: number;
+  checkpointMetricEvidence: TeachingCheckpointMetricEvidence[];
   averages: { A: number | null; B: number | null; C: number | null; D: number | null };
   pendingDraftCount: number;
   feedbackHistoryFound: boolean;
   href: string;
 }
 
+export interface TeachingCheckpointMetricEvidence {
+  metricId: string;
+  studentId: string;
+  studentName: string;
+  studentHref: string;
+  rawScore: number | null;
+  maxScore: number | null;
+  assessmentStatus: "RECORDED" | "NOT_COLLECTED" | "ABSENT" | null;
+  conversionRuleVersion: string | null;
+  derivedScoreA: number | null;
+  descriptorA: string;
+}
+
 export interface TeachingStudentFact {
+  transcriptEvents?: Array<{ sessionId: string; description: string; type: string }>;
   id: string;
   name: string;
   className: string;
   sessionCodes: string[];
+  checkpointSessionCodes: string[];
+  checkpointEvidenceCount: number;
   selectedComposite: number | null;
   previousComposite: number | null;
   change: number | null;

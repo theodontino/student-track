@@ -30,6 +30,8 @@ interface StepBridgeStatus {
         code: string;
         semesterId: string;
         semesterNumber: number;
+        lessonNumber?: number | null;
+        displayLabel?: string | null;
         classId: string | null;
         class: { code: string; name: string | null } | null;
       };
@@ -113,7 +115,7 @@ export default function StepBridgePanel() {
       </StatusBanner> : latestInbound?.status === "needs_attention" ? <StatusBanner tone="warning">
         最近一节 STEP 课堂需要处理（{latestInbound.resultCode ?? "unknown"}）。
       </StatusBanner> : latestInbound?.status === "committed" ? <StatusBanner tone="success">
-        最近一节 STEP 课堂已确认写入：第 {latestInbound.session.semesterNumber} 次课。
+        最近一节 STEP 课堂已确认写入：{latestInbound.session.displayLabel || `授课 #${latestInbound.session.lessonNumber ?? latestInbound.session.semesterNumber}`}。
       </StatusBanner> : null}
       <div className="local-tool-grid">
         <article className={`local-tool-card ${host?.paired ? "is-available" : "is-warning"}`}>

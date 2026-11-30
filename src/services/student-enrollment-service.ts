@@ -88,7 +88,7 @@ export async function listSemesterClasses(db: EnrollmentDb, semesterId: string) 
         where: { semesterId },
         select: { rosterStatus: true },
       },
-      sessions: { select: { id: true } },
+      sessions: { where: { type: "REGULAR" }, select: { id: true } },
     },
   });
   return classes.map(({ enrollments, sessions, ...klass }) => ({

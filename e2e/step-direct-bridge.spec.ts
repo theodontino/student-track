@@ -44,14 +44,14 @@ test.describe("STEP nearby direct bridge", () => {
     });
     const row = sessionSection.locator("tr", { hasText: session.code });
     await expect(row).toContainText(fixture.classes[0].name);
-    await expect(row).toContainText(`第 ${session.semesterNumber} 次`);
+    await expect(row).toContainText(`授课 #${session.semesterNumber}`);
     await row.getByRole("button", { name: "发送到 STEP" }).click();
 
     const dialog = page.getByRole("dialog", { name: "发送课次到 STEP" });
     await expect(dialog).toContainText(
-      `${fixture.classes[0].name} · 第 ${session.semesterNumber} 次课`,
+      `${fixture.classes[0].name} · 稳定授课编号 #${session.semesterNumber}`,
     );
-    await expect(dialog).toContainText("自动按这个课次检索并回传");
+    await expect(dialog).toContainText("手动发送回 Student Track 后仍需教师复核确认");
 
     const queuedResponse = page.waitForResponse((response) =>
       response.url().endsWith(`/api/step-bridge/sessions/${session.id}/preset`)

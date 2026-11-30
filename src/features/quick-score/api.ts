@@ -10,19 +10,38 @@ import type {
 export interface QuickScoreItem {
   studentId: string;
   studentName: string;
-  scoreA: number;
-  scoreB: number;
-  scoreC: number;
-  present: boolean;
+  /** Present for CHECKPOINT rows; false means historical/read-only. */
+  editable?: boolean;
+  scoreA: number | null;
+  scoreB: number | null;
+  scoreC: number | null;
+  scoreD: number | null;
+  present: boolean | null;
+  rawScore?: number | null;
+  maxScore?: number | null;
+  assessmentStatus?: string | null;
+  conversionRuleVersion?: string | null;
+}
+
+type QuickScoreSession = Omit<SessionInfo, "attendanceCount" | "type" | "lessonNumber" | "displayLabel" | "disabledMetrics" | "metricDescriptors">
+  & Partial<Pick<SessionInfo, "type" | "lessonNumber" | "displayLabel" | "disabledMetrics" | "metricDescriptors">>
+  & { attendanceCount?: number };
+
+export interface QuickScoreSessionResponse {
+  date: string;
+  className?: string | null;
+  session: QuickScoreSession | null;
+  sessions?: QuickScoreSession[];
+  scores: QuickScoreItem[];
 }
 
 export interface QuickScoreSavePayload {
   scores: Array<{
     studentId: string;
     date: string;
-    scoreA?: number;
-    scoreB?: number;
-    scoreC?: number;
+    scoreA?: number | null;
+    scoreB?: number | null;
+    scoreC?: number | null;
     note?: string;
   }>;
   sessionCode?: string;
@@ -52,7 +71,7 @@ export function loadQuickScoreSession(className: string, sessionCode: string, se
     if (semesterId) params.set("semesterId", semesterId);
   }
   params.set("sessionCode", sessionCode);
-  return requestJson<{ scores: QuickScoreItem[] }>(`/api/quick-score?${params.toString()}`);
+  return requestJson<QuickScoreSessionResponse>(`/api/quick-score?${params.toString()}`);
 }
 
 export function loadQuickScoreSessions(semesterId: string, className: string, classId?: string) {

@@ -115,8 +115,8 @@ test.describe("Student Track Core edition", () => {
     await test.step("从空库建立学期、班级和在读学生", async () => {
       const semesterResponse = await expectOk(await request.post("/api/semesters", { data: {
         name: "Core E2E 合成学期",
-        startDate: "2099-01-01",
-        endDate: "2099-06-30",
+        startDate: "2020-01-01",
+        endDate: "2020-06-30",
       } }));
       expect(semesterResponse.status()).toBe(201);
       semesterId = (await semesterResponse.json()).id;
@@ -160,13 +160,13 @@ test.describe("Student Track Core edition", () => {
       expect(groupResponse.status()).toBe(201);
 
       const options = await expectOk(await request.get(
-        `/api/semesters/${semesterId}/session?classId=${classId}&date=2099-02-01`,
+        `/api/semesters/${semesterId}/session?classId=${classId}&date=2020-02-01`,
       ));
       expect(await options.json()).toMatchObject({ recommendation: { type: "new", nextSequence: 1 } });
 
       const sessionResponse = await expectOk(await request.post(`/api/semesters/${semesterId}/session`, { data: {
         classId,
-        date: "2099-02-01",
+        date: "2020-02-01",
         requestKey: "core-e2e-session-create-1",
         groupProgressIntent: { type: "recommended" },
       } }));
@@ -278,14 +278,54 @@ test.describe("Student Track Core edition", () => {
       expect(rows[0]?.["学生姓名"]).toBe("合成学生甲");
     });
 
-    await test.step("在同一隔离运行目录创建数据库备份", async () => {
+    await test.step("Core 也能记录检查点原始成绩，且不占授课编号或改变课堂均值", async () => {
+      await page.goto(`/semesters/${semesterId}`);
+      await page.getByRole("button", { name: "新建检查点", exact: true }).click();
+      const creation = page.getByRole("dialog", { name: "新建教学检查点", exact: true });
+      await creation.getByRole("combobox", { name: "班级", exact: true }).selectOption(classId);
+      await creation.getByLabel("记录日期").fill("2020-02-02");
+      await creation.getByLabel("新节点显示名称").fill("Core 合成月考");
+      await creation.getByRole("button", { name: "创建检查点", exact: true }).click();
+      const editor = page.getByRole("dialog", { name: "检查点原始成绩", exact: true });
+      await editor.getByLabel("合成学生甲原始得分", { exact: true }).fill("83");
+      await editor.getByLabel("合成学生甲满分", { exact: true }).fill("120");
+      await editor.getByRole("button", { name: "保存成绩（1）", exact: true }).click();
+      await expect(editor.getByText("已保存 1 名学生的成绩", { exact: false })).toBeVisible();
+      await editor.getByRole("button", { name: "关闭", exact: true }).last().click();
+
+      const sessionsResponse = await expectOk(await request.get(`/api/sessions?semesterId=${semesterId}&classId=${classId}`));
+      const sessions = await sessionsResponse.json();
+      const checkpoint = sessions.find((session: { type: string }) => session.type === "CHECKPOINT");
+      expect(checkpoint).toMatchObject({ lessonNumber: null, displayLabel: "Core 合成月考" });
+      const scores = await expectOk(await request.get(`/api/quick-score?semesterId=${semesterId}&classId=${classId}&sessionCode=${checkpoint.code}`));
+      expect((await scores.json()).scores).toEqual([expect.objectContaining({
+        studentId, rawScore: 83, maxScore: 120, assessmentStatus: "RECORDED",
+        scoreA: 3.5, scoreB: null, scoreC: null, scoreD: null, present: null,
+      })]);
+      const summary = await expectOk(await request.get(`/api/students?semesterId=${semesterId}&semesterSummary=true`));
+      expect((await summary.json())[0].semesterSummary).toMatchObject({
+        averageA: 4, averageB: 4, averageC: 3, ratedSessionCount: 1, attendanceRecordedCount: 1,
+      });
+
+      const nextResponse = await expectOk(await request.post(`/api/semesters/${semesterId}/session`, { data: {
+        classId, date: "2020-02-03", requestKey: "core-e2e-session-after-checkpoint",
+        groupProgressIntent: { type: "independent" },
+      } }));
+      expect(await nextResponse.json()).toMatchObject({ type: "REGULAR", lessonNumber: 2 });
+      await page.goto(`/students/${studentId}?semesterId=${semesterId}`);
+      const result = page.getByRole("row").filter({ hasText: "Core 合成月考" });
+      await expect(result).toContainText("83 / 120");
+      await expect(page.getByRole("link", { name: "发送到 STEP", exact: true })).toHaveCount(0);
+    });
+
+    await test.step("在同一隔离运行目录备份普通课与检查点", async () => {
       const backupResponse = await expectOk(await request.post("/api/system/archive"));
       const backup = await backupResponse.json();
       expect(backup).toMatchObject({
         success: true,
         fileName: expect.stringMatching(/^student-track_.*\.db$/),
         sizeBytes: expect.any(Number),
-        rowCounts: { Semester: 1, Student: 1, ClassSession: 1 },
+        rowCounts: { Semester: 1, Student: 1, ClassSession: 3, SessionMetric: 2 },
       });
       expect(backup.sizeBytes).toBeGreaterThan(0);
     });

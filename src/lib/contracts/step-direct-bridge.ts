@@ -16,6 +16,7 @@ const semesterBinding = z.object({
 const sessionBinding = z.object({
   id,
   code: id,
+  // Class-scoped stable lessonNumber, never the reorderable timeline index.
   number: z.number().int().min(1).max(1_000),
 }).strict();
 

@@ -19,6 +19,7 @@ erDiagram
     TEXT code
     TEXT name
     DATETIME deletedAt
+    INTEGER nextLessonNumber
   }
   ClassGroup {
     TEXT id PK
@@ -41,10 +42,23 @@ erDiagram
     TEXT creationRequestSnapshot
     TEXT semesterId FK
     INTEGER semesterNumber
+    TEXT type
+    INTEGER lessonNumber
+    TEXT displayLabel
+    TEXT disabledMetrics
+    TEXT metricDescriptors
     TEXT date
     TEXT classId FK
     TEXT commonMaterialSnapshot
     DATETIME commonMaterialConfirmedAt
+    TEXT transcriptFactsSnapshot
+    DATETIME createdAt
+  }
+  ClassSessionConfigHistory {
+    TEXT id PK
+    TEXT sessionId FK
+    TEXT beforeSnapshot
+    TEXT afterSnapshot
     DATETIME createdAt
   }
   Communication {
@@ -117,6 +131,8 @@ erDiagram
     TEXT rawText
     TEXT stepBridgeSessionId
     INTEGER stepBridgeRevision
+    TEXT transcriptDraftId
+    TEXT transcriptCandidateId
     DATETIME createdAt
   }
   FeedbackAttachment {
@@ -330,6 +346,7 @@ erDiagram
     TEXT endDate
     DATETIME createdAt
     DATETIME deletedAt
+    INTEGER nextSchoolLessonNumber
     TEXT feedbackScriptLibraryName
     TEXT feedbackScriptLibraryJson
     DATETIME feedbackScriptLibraryUpdatedAt
@@ -342,6 +359,10 @@ erDiagram
     INTEGER scoreB
     INTEGER scoreC
     INTEGER scoreD
+    REAL rawScore
+    REAL maxScore
+    TEXT assessmentStatus
+    TEXT conversionRuleVersion
     TEXT operator
     TEXT sessionId FK
     DATETIME createdAt
@@ -355,6 +376,11 @@ erDiagram
     INTEGER scoreB
     INTEGER scoreC
     INTEGER scoreD
+    REAL rawScore
+    REAL maxScore
+    TEXT assessmentStatus
+    TEXT conversionRuleVersion
+    TEXT sessionConfigSnapshot
     TEXT operator
     TEXT sessionId
     DATETIME archivedAt
@@ -588,6 +614,7 @@ erDiagram
   ClassSession o|--o{ TeacherObservationSource : "relatedSessionId"
   ClassSession o|--o{ TeacherTask : "dueSessionId"
   ClassSession ||--o{ Attendance : "sessionId"
+  ClassSession ||--o{ ClassSessionConfigHistory : "sessionId"
   ClassSession ||--o{ Communication : "sessionId"
   ClassSession ||--o{ Event : "sessionId"
   ClassSession ||--o{ FeedbackIntakeRun : "sessionCode"
@@ -667,6 +694,7 @@ erDiagram
 | `code` | `TEXT` | 是 |  |
 | `name` | `TEXT` | 否 |  |
 | `deletedAt` | `DATETIME` | 否 |  |
+| `nextLessonNumber` | `INTEGER` | 是 | default: 1 |
 
 复合唯一约束：`semesterId + code`。
 
@@ -704,10 +732,28 @@ erDiagram
 | `creationRequestSnapshot` | `TEXT` | 否 |  |
 | `semesterId` | `TEXT` | 是 | FK |
 | `semesterNumber` | `INTEGER` | 是 |  |
+| `type` | `TEXT` | 是 | default: 'REGULAR' |
+| `lessonNumber` | `INTEGER` | 否 |  |
+| `displayLabel` | `TEXT` | 否 |  |
+| `disabledMetrics` | `TEXT` | 是 | default: '[]' |
+| `metricDescriptors` | `TEXT` | 是 | default: '{}' |
 | `date` | `TEXT` | 是 |  |
 | `classId` | `TEXT` | 否 | FK |
 | `commonMaterialSnapshot` | `TEXT` | 否 |  |
 | `commonMaterialConfirmedAt` | `DATETIME` | 否 |  |
+| `transcriptFactsSnapshot` | `TEXT` | 否 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`semesterId + classId + lessonNumber`。
+
+### ClassSessionConfigHistory
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `sessionId` | `TEXT` | 是 | FK |
+| `beforeSnapshot` | `TEXT` | 是 |  |
+| `afterSnapshot` | `TEXT` | 是 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 
@@ -806,9 +852,11 @@ erDiagram
 | `rawText` | `TEXT` | 是 |  |
 | `stepBridgeSessionId` | `TEXT` | 否 |  |
 | `stepBridgeRevision` | `INTEGER` | 否 |  |
+| `transcriptDraftId` | `TEXT` | 否 |  |
+| `transcriptCandidateId` | `TEXT` | 否 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
-复合唯一约束：`studentId + sessionId + description`。
+复合唯一约束：`transcriptDraftId + transcriptCandidateId`、`studentId + sessionId + description`。
 
 ### FeedbackAttachment
 
@@ -1082,6 +1130,7 @@ erDiagram
 | `endDate` | `TEXT` | 是 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 | `deletedAt` | `DATETIME` | 否 |  |
+| `nextSchoolLessonNumber` | `INTEGER` | 是 | default: 1 |
 | `feedbackScriptLibraryName` | `TEXT` | 否 |  |
 | `feedbackScriptLibraryJson` | `TEXT` | 否 |  |
 | `feedbackScriptLibraryUpdatedAt` | `DATETIME` | 否 |  |
@@ -1094,10 +1143,14 @@ erDiagram
 | `id` | `TEXT` | 是 | PK |
 | `studentId` | `TEXT` | 是 | FK |
 | `date` | `TEXT` | 是 |  |
-| `scoreA` | `REAL` | 是 |  |
-| `scoreB` | `INTEGER` | 是 |  |
-| `scoreC` | `INTEGER` | 是 |  |
-| `scoreD` | `INTEGER` | 是 | default: 3 |
+| `scoreA` | `REAL` | 否 |  |
+| `scoreB` | `INTEGER` | 否 |  |
+| `scoreC` | `INTEGER` | 否 |  |
+| `scoreD` | `INTEGER` | 否 |  |
+| `rawScore` | `REAL` | 否 |  |
+| `maxScore` | `REAL` | 否 |  |
+| `assessmentStatus` | `TEXT` | 否 |  |
+| `conversionRuleVersion` | `TEXT` | 否 |  |
 | `operator` | `TEXT` | 是 |  |
 | `sessionId` | `TEXT` | 否 | FK |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
@@ -1112,10 +1165,15 @@ erDiagram
 | `metricId` | `TEXT` | 是 |  |
 | `studentId` | `TEXT` | 是 |  |
 | `date` | `TEXT` | 是 |  |
-| `scoreA` | `REAL` | 是 |  |
-| `scoreB` | `INTEGER` | 是 |  |
-| `scoreC` | `INTEGER` | 是 |  |
-| `scoreD` | `INTEGER` | 是 |  |
+| `scoreA` | `REAL` | 否 |  |
+| `scoreB` | `INTEGER` | 否 |  |
+| `scoreC` | `INTEGER` | 否 |  |
+| `scoreD` | `INTEGER` | 否 |  |
+| `rawScore` | `REAL` | 否 |  |
+| `maxScore` | `REAL` | 否 |  |
+| `assessmentStatus` | `TEXT` | 否 |  |
+| `conversionRuleVersion` | `TEXT` | 否 |  |
+| `sessionConfigSnapshot` | `TEXT` | 否 |  |
 | `operator` | `TEXT` | 是 |  |
 | `sessionId` | `TEXT` | 否 |  |
 | `archivedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |

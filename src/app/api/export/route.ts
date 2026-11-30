@@ -2,7 +2,25 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import * as XLSX from "xlsx";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
+import {
+  disabledDimensions,
+  effectiveScores,
+  metricEnabled,
+  metricDescriptors,
+  sessionDisplayLabel,
+  type MetricDimension,
+} from "@/lib/session-semantics";
 import { requireSemesterId, semesterStudentWhere } from "@/services/student-enrollment-service";
+
+function exportMetricValue(
+  metric: { scoreA: number | null; scoreB: number | null; scoreC: number | null; scoreD: number | null },
+  session: Parameters<typeof metricEnabled>[0],
+  dimension: MetricDimension,
+) {
+  if (!metricEnabled(session, dimension)) return "N/A";
+  const score = metric[`score${dimension}` as "scoreA" | "scoreB" | "scoreC" | "scoreD"];
+  return score === null ? "未录入" : score;
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -35,19 +53,34 @@ export async function POST(request: NextRequest) {
           },
           sessionMetrics: {
             where: { date: { gte: startDate, lte: endDate }, session: availableSessionScope },
+            include: {
+              session: {
+                select: {
+                  id: true,
+                  code: true,
+                  date: true,
+                  semesterNumber: true,
+                  type: true,
+                  lessonNumber: true,
+                  displayLabel: true,
+                  disabledMetrics: true,
+                  metricDescriptors: true,
+                },
+              },
+            },
             orderBy: { date: "desc" },
           },
           events: {
             where: { session: { ...availableSessionScope, date: { gte: startDate, lte: endDate } } },
-            include: { session: { select: { date: true, code: true } } }, orderBy: { createdAt: "desc" },
+            include: { session: { select: { date: true, code: true, type: true, lessonNumber: true, displayLabel: true } } }, orderBy: { createdAt: "desc" },
           },
           communications: {
             where: { session: { ...availableSessionScope, date: { gte: startDate, lte: endDate } } },
-            include: { session: { select: { date: true, code: true } } }, orderBy: { createdAt: "desc" },
+            include: { session: { select: { date: true, code: true, type: true, lessonNumber: true, displayLabel: true } } }, orderBy: { createdAt: "desc" },
           },
           attendances: {
             where: { session: { ...availableSessionScope, date: { gte: startDate, lte: endDate } } },
-            include: { session: { select: { date: true, semesterNumber: true, code: true } } },
+            include: { session: { select: { date: true, semesterNumber: true, code: true, type: true, lessonNumber: true, displayLabel: true, disabledMetrics: true, metricDescriptors: true } } },
             orderBy: { session: { date: "desc" } },
           },
           studentLabels: { include: { label: { select: { name: true } } } },
@@ -58,6 +91,10 @@ export async function POST(request: NextRequest) {
         const enrollment = s.enrollments[0];
         if (!enrollment) continue;
         const klass = enrollment.class;
+        const latestRegularMetric = s.sessionMetrics.find((metric: any) => metric.session?.type === "REGULAR");
+        const latestRegularScores = latestRegularMetric
+          ? effectiveScores(latestRegularMetric, latestRegularMetric.session)
+          : null;
         enrollmentData.push({
           "学期ID": semesterId, "学生ID": s.studentId, "姓名": s.name,
           "班级ID": klass.id, "班级编码": klass.code, "班级": klass.name ?? klass.code,
@@ -70,14 +107,36 @@ export async function POST(request: NextRequest) {
           "花名册状态": enrollment.rosterStatus === "ACTIVE" ? "在读" : "非活跃",
           "状态生效时间": enrollment.statusEffectiveAt.toISOString(),
           "标签": (s.studentLabels || []).map((sl: any) => sl.label.name).join(", "),
-          "当前状态": s.sessionMetrics.length > 0
-            ? `A:${s.sessionMetrics[0].scoreA} B:${s.sessionMetrics[0].scoreB} C:${s.sessionMetrics[0].scoreC} D:${s.sessionMetrics[0].scoreD}`
+          "当前状态": latestRegularMetric && latestRegularScores
+            ? `A:${exportMetricValue(latestRegularScores, latestRegularMetric.session, "A")} B:${exportMetricValue(latestRegularScores, latestRegularMetric.session, "B")} C:${exportMetricValue(latestRegularScores, latestRegularMetric.session, "C")} D:${exportMetricValue(latestRegularScores, latestRegularMetric.session, "D")}`
             : "无记录",
         });
-        for (const m of s.sessionMetrics) sheet2Data.push({ "日期": m.date, "学生ID": s.studentId, "姓名": s.name, "维度A (学习&测验)": m.scoreA, "维度B (精神&纪律)": m.scoreB, "维度C (课后任务)": m.scoreC, "维度D (考勤)": m.scoreD, "操作人": m.operator });
-        for (const e of s.events) sheet3Data.push({ "日期": e.session.date, "学生ID": s.studentId, "姓名": s.name, "事件类型": e.type, "事件描述": e.description, "原始文本": e.rawText, "课次编码": e.session.code });
-        for (const c of s.communications) sheet4Data.push({ "日期": c.session.date, "学生ID": s.studentId, "姓名": s.name, "沟通对象": c.target, "内容摘要": c.summary, "课次编码": c.session.code });
-        for (const a of s.attendances || []) sheet5Data.push({ "日期": a.session.date, "学生ID": s.studentId, "姓名": s.name, "课次编码": a.session.code, "课次号": a.session.semesterNumber, "出勤状态": a.present ? "出勤" : "缺勤" });
+        for (const m of s.sessionMetrics) {
+          const projected = effectiveScores(m, m.session);
+          sheet2Data.push({
+            "日期": m.date,
+            "学生ID": s.studentId,
+            "姓名": s.name,
+            "课次编码": m.session?.code ?? "未绑定",
+            "课次类型": m.session?.type === "CHECKPOINT" ? "CHECKPOINT（检查点证据）" : "REGULAR",
+            "课次标签": m.session ? sessionDisplayLabel(m.session) : "未绑定课次",
+            "授课编号": m.session?.lessonNumber ?? "",
+            "禁用维度": m.session ? disabledDimensions(m.session).join(",") : "",
+            "指标说明": m.session ? JSON.stringify(metricDescriptors(m.session)) : "",
+            "维度A (学习&测验)": exportMetricValue(projected, m.session, "A"),
+            "维度B (精神&纪律)": exportMetricValue(projected, m.session, "B"),
+            "维度C (课后任务)": exportMetricValue(projected, m.session, "C"),
+            "维度D (考勤)": exportMetricValue(projected, m.session, "D"),
+            "原始得分": m.rawScore ?? "",
+            "满分": m.maxScore ?? "",
+            "测评状态": m.assessmentStatus ?? "未提供",
+            "换算规则版本": m.conversionRuleVersion ?? "",
+            "操作人": m.operator,
+          });
+        }
+        for (const e of s.events) sheet3Data.push({ "日期": e.session.date, "学生ID": s.studentId, "姓名": s.name, "事件类型": e.type, "事件描述": e.description, "原始文本": e.rawText, "课次编码": e.session.code, "课次类型": e.session.type === "CHECKPOINT" ? "CHECKPOINT（检查点证据）" : "REGULAR", "课次标签": sessionDisplayLabel(e.session) });
+        for (const c of s.communications) sheet4Data.push({ "日期": c.session.date, "学生ID": s.studentId, "姓名": s.name, "沟通对象": c.target, "内容摘要": c.summary, "课次编码": c.session.code, "课次类型": c.session.type === "CHECKPOINT" ? "CHECKPOINT（检查点证据）" : "REGULAR", "课次标签": sessionDisplayLabel(c.session) });
+        for (const a of s.attendances || []) sheet5Data.push({ "日期": a.session.date, "学生ID": s.studentId, "姓名": s.name, "课次编码": a.session.code, "课次号": a.session.semesterNumber, "课次类型": a.session.type === "CHECKPOINT" ? "CHECKPOINT（检查点证据）" : "REGULAR", "课次标签": sessionDisplayLabel(a.session), "出勤状态": a.present ? "出勤" : "缺勤" });
       }
       page++;
       hasMore = batch.length === BATCH_SIZE;

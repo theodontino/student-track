@@ -1,4 +1,17 @@
 import type { StudentSemesterSummary } from "@/services/student-semester-summary-service";
+import type { MetricDimension, SessionType } from "@/lib/session-semantics";
+
+export interface StudentSessionInfo {
+  id?: string;
+  date: string;
+  code: string;
+  semesterNumber: number;
+  type?: SessionType;
+  lessonNumber?: number | null;
+  displayLabel?: string | null;
+  disabledMetrics?: string | readonly MetricDimension[];
+  metricDescriptors?: string | Partial<Record<MetricDimension, string>>;
+}
 
 export interface StudentListItem {
   id: string;
@@ -11,7 +24,7 @@ export interface StudentListItem {
   rosterStatus: "ACTIVE" | "INACTIVE";
   statusEffectiveAt: string;
   labels: { id: string; name: string }[];
-  scores?: { scoreA: number; scoreB: number; scoreC: number; scoreD: number } | null;
+  scores?: { scoreA: number | null; scoreB: number | null; scoreC: number | null; scoreD: number | null } | null;
   semesterSummary?: StudentSemesterSummary | null;
   createdAt: string;
   updatedAt: string;
@@ -60,7 +73,7 @@ export interface StudentImportClassGroup {
 
 export interface StudentEvent {
   id: string;
-  session: { date: string; code: string; semesterNumber: number };
+  session: StudentSessionInfo;
   type: string;
   description: string;
   rawText: string;
@@ -68,7 +81,7 @@ export interface StudentEvent {
 
 export interface StudentCommunication {
   id: string;
-  session: { date: string; code: string };
+  session: Pick<StudentSessionInfo, "date" | "code"> & Partial<Pick<StudentSessionInfo, "type" | "lessonNumber" | "displayLabel">>;
   target: string;
   summary: string;
 }
@@ -76,7 +89,21 @@ export interface StudentCommunication {
 export interface StudentAttendance {
   id: string;
   present: boolean;
-  session: { date: string; semesterNumber: number; code: string };
+  session: StudentSessionInfo;
+}
+
+export interface StudentSessionMetric {
+  id: string;
+  date: string;
+  scoreA: number | null;
+  scoreB: number | null;
+  scoreC: number | null;
+  scoreD: number | null;
+  rawScore?: number | null;
+  maxScore?: number | null;
+  assessmentStatus?: "RECORDED" | "NOT_COLLECTED" | "ABSENT" | null;
+  conversionRuleVersion?: string | null;
+  session?: StudentSessionInfo;
 }
 
 export interface StudentDetail {
@@ -88,7 +115,7 @@ export interface StudentDetail {
   rosterStatus: "ACTIVE" | "INACTIVE" | null;
   statusEffectiveAt: string | null;
   labels: { id: string; name: string }[];
-  sessionMetrics: { id: string; date: string; scoreA: number; scoreB: number; scoreC: number; scoreD: number }[];
+  sessionMetrics: StudentSessionMetric[];
   events: StudentEvent[];
   communications: StudentCommunication[];
   attendances: StudentAttendance[];

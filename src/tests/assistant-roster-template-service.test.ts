@@ -11,6 +11,8 @@ describe("assistant roster template service", () => {
           code: "TEST-SESSION-01",
           date: "2099-08-13",
           semesterNumber: 2,
+          type: "REGULAR",
+          lessonNumber: 2,
           class: {
             code: "TEST-CLASS-01",
             name: "合成测试班",

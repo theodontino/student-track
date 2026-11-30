@@ -7,6 +7,14 @@ import {
 } from "@/config/rules";
 import { ATTENTION_REASON_NAMES, attentionReasonsFromLabels } from "@/lib/attention-labels";
 import { DIM_LABEL } from "@/lib/constants";
+import {
+  averagePresent,
+  effectiveScores,
+  isRegularSession,
+  metricEnabled,
+  usesAttendance,
+  type NullableScores,
+} from "@/lib/session-semantics";
 import { prisma } from "@/lib/prisma";
 import {
   resolveSemester,
@@ -30,10 +38,10 @@ export type DashboardSemester = ResolvedSemester;
 export interface ClassOverview {
   classId: string;
   name: string;
-  avgA: number;
-  avgB: number;
-  avgC: number;
-  avgD: number;
+  avgA: number | null;
+  avgB: number | null;
+  avgC: number | null;
+  avgD: number | null;
   studentCount: number;
   lastActivityAt: string;
 }
@@ -110,7 +118,7 @@ export async function getAlertDashboard(
   if (!semester) return emptyDashboard(null);
 
   const today = localDate(options.now ?? new Date());
-  const sessions = await db.classSession.findMany({
+  const allSessions = await db.classSession.findMany({
     where: {
       semesterId: semester.id,
       date: { lte: today },
@@ -123,19 +131,43 @@ export async function getAlertDashboard(
       semesterNumber: true,
       createdAt: true,
       classId: true,
+      type: true,
+      lessonNumber: true,
+      displayLabel: true,
+      disabledMetrics: true,
+      metricDescriptors: true,
       class: { select: { code: true, name: true } },
     },
   });
+  // CHECKPOINT sessions are evidence in the timeline, not ordinary
+  // classroom observations. The dashboard is intentionally scoped to
+  // REGULAR sessions so they cannot change counts, averages, or risk rules.
+  const sessions = allSessions.filter((session) => isRegularSession(session));
   if (sessions.length === 0) return emptyDashboard(semester);
+  const riskEligibleSessionIds = new Set(
+    sessions
+      .filter((session) => (["A", "B", "C"] as const).every((dimension) => metricEnabled(session, dimension)))
+      .map((session) => session.id),
+  );
 
   const sessionIds = sessions.map((session) => session.id);
   const sessionById = new Map(sessions.map((session, index) => [session.id, { ...session, rank: sessions.length - index }]));
-  const [attendances, metrics, events, communications] = await Promise.all([
+  const [rawAttendances, rawMetrics, events, communications] = await Promise.all([
     db.attendance.findMany({ where: { sessionId: { in: sessionIds } } }),
     db.sessionMetric.findMany({ where: { sessionId: { in: sessionIds } } }),
     db.event.findMany({ where: { sessionId: { in: sessionIds } }, select: { studentId: true, sessionId: true, createdAt: true } }),
     db.communication.findMany({ where: { sessionId: { in: sessionIds } }, select: { studentId: true, sessionId: true, createdAt: true } }),
   ]);
+  const attendances = rawAttendances.filter((attendance) => usesAttendance(sessionById.get(attendance.sessionId)));
+  const metrics = rawMetrics.map((metric) => ({
+    ...metric,
+    ...effectiveScores({
+      scoreA: metric.scoreA,
+      scoreB: metric.scoreB,
+      scoreC: metric.scoreC,
+      scoreD: metric.scoreD,
+    }, sessionById.get(metric.sessionId ?? "")),
+  }));
 
   const studentSessionIds = new Map<string, Set<string>>();
   const activityDates = new Map<string, Date[]>();
@@ -147,7 +179,9 @@ export async function getAlertDashboard(
   };
   for (const item of attendances) registerActivity(item.studentId, item.sessionId, item.createdAt);
   for (const item of metrics) {
-    if (item.sessionId) registerActivity(item.studentId, item.sessionId, item.createdAt);
+    if (item.sessionId && [item.scoreA, item.scoreB, item.scoreC, item.scoreD].some((value) => value !== null)) {
+      registerActivity(item.studentId, item.sessionId, item.createdAt);
+    }
   }
   for (const item of events) registerActivity(item.studentId, item.sessionId, item.createdAt);
   for (const item of communications) registerActivity(item.studentId, item.sessionId, item.createdAt);
@@ -178,14 +212,22 @@ export async function getAlertDashboard(
   }
 
   const latestMetricByStudent = new Map<string, typeof metrics[number]>();
+  const latestRiskMetricByStudent = new Map<string, typeof metrics[number]>();
   for (const metric of metrics) {
     if (!metric.sessionId) continue;
-    const existing = latestMetricByStudent.get(metric.studentId);
+    if (![metric.scoreA, metric.scoreB, metric.scoreC, metric.scoreD].some((value) => value !== null)) continue;
     const metricRank = sessionById.get(metric.sessionId)?.rank ?? 0;
-    const existingRank = existing?.sessionId ? sessionById.get(existing.sessionId)?.rank ?? 0 : -1;
-    if (!existing || metricRank > existingRank || (
-      metricRank === existingRank && metric.createdAt > existing.createdAt
-    )) latestMetricByStudent.set(metric.studentId, metric);
+    // Per-dimension class views still use applicable values from partial
+    // records; the composite risk view needs a separate complete record.
+    const targets = [latestMetricByStudent];
+    if (riskEligibleSessionIds.has(metric.sessionId) && compositeScore(metric) !== null) targets.push(latestRiskMetricByStudent);
+    for (const target of targets) {
+      const existing = target.get(metric.studentId);
+      const existingRank = existing?.sessionId ? sessionById.get(existing.sessionId)?.rank ?? 0 : -1;
+      if (!existing || metricRank > existingRank || (
+        metricRank === existingRank && metric.createdAt > existing.createdAt
+      )) target.set(metric.studentId, metric);
+    }
   }
 
   const classStudents = new Map<string, string[]>();
@@ -207,11 +249,10 @@ export async function getAlertDashboard(
     const latestMetrics = classStudentIds
       .map((studentId) => latestMetricByStudent.get(studentId))
       .filter((metric): metric is NonNullable<typeof metric> => Boolean(metric));
-    const average = (key: "scoreA" | "scoreB" | "scoreC" | "scoreD") => (
-      latestMetrics.length === 0
-        ? 0
-        : +(latestMetrics.reduce((sum, metric) => sum + metric[key], 0) / latestMetrics.length).toFixed(1)
-    );
+    const average = (key: keyof NullableScores) => {
+      const value = averagePresent(latestMetrics.map((metric) => metric[key]));
+      return value === null ? null : +value.toFixed(1);
+    };
     const overview: ClassOverview = {
       classId: classKey,
       name: classNames.get(classKey) ?? "全校",
@@ -228,6 +269,7 @@ export async function getAlertDashboard(
     if (classStudentIds.length >= ALERT_RULES.classAverage.minimumClassSize && latestMetrics.length > 0) {
       for (const dimension of ["A", "B", "C"] as const) {
         const avgScore = overview[`avg${dimension}`];
+        if (avgScore === null) continue;
         const severity = evaluateClassAverageAlert(avgScore);
         if (severity) classAlerts.push({ classId: overview.classId, className: overview.name, dimension: DIM_LABEL[dimension], avgScore, severity });
       }
@@ -243,8 +285,11 @@ export async function getAlertDashboard(
   }
   const classAverageBySession = new Map<string, number>();
   for (const [sessionId, sessionMetrics] of metricsBySession) {
-    if (sessionMetrics.length < ALERT_RULES.studentRanking.minimumStudents) continue;
-    classAverageBySession.set(sessionId, +(sessionMetrics.reduce((sum, metric) => sum + compositeScore(metric), 0) / sessionMetrics.length).toFixed(2));
+    const composites = sessionMetrics
+      .map((metric) => compositeScore(metric))
+      .filter((value): value is number => value !== null);
+    if (composites.length < ALERT_RULES.studentRanking.minimumStudents) continue;
+    classAverageBySession.set(sessionId, +(composites.reduce((sum, value) => sum + value, 0) / composites.length).toFixed(2));
   }
 
   const absenceMap = new Map<string, number>();
@@ -277,15 +322,30 @@ export async function getAlertDashboard(
     const overview = classOverviewByKey.get(classKey);
     if (!overview) continue;
     const rankedStudentIds = classStudentIds.filter((studentId) => !attendanceExcludedStudentIds.has(studentId));
-    const occurredClassSessionCount = sessions.filter((session) => (session.classId ?? "__school__") === classKey).length;
+    // Risk comparisons use the same complete, eligible samples as the student
+    // side. A newer D-only lesson must not erase the earlier ABC baseline.
+    const riskMetrics = classStudentIds.flatMap((studentId) => {
+      const metric = latestRiskMetricByStudent.get(studentId);
+      return metric ? [metric] : [];
+    });
+    const riskAverage = {
+      scoreA: averagePresent(riskMetrics.map((metric) => metric.scoreA)),
+      scoreB: averagePresent(riskMetrics.map((metric) => metric.scoreB)),
+      scoreC: averagePresent(riskMetrics.map((metric) => metric.scoreC)),
+    };
+    const occurredClassSessionCount = sessions.filter((session) => (
+      riskEligibleSessionIds.has(session.id)
+      && (session.classId ?? "__school__") === classKey
+    )).length;
     const earlyIds = usesEarlyRelativePerformance(occurredClassSessionCount)
       ? earlyRelativeStudentIds(rankedStudentIds.flatMap((studentId) => {
-          const metric = latestMetricByStudent.get(studentId);
-          if (!metric) return [];
+          const metric = latestRiskMetricByStudent.get(studentId);
+          if (!metric || metric.scoreA === null || metric.scoreB === null || metric.scoreC === null
+            || riskAverage.scoreA === null || riskAverage.scoreB === null || riskAverage.scoreC === null) return [];
           const averageDeviation = +((
-            (metric.scoreA - overview.avgA)
-            + (metric.scoreB - overview.avgB)
-            + (metric.scoreC - overview.avgC)
+            (metric.scoreA - riskAverage.scoreA)
+            + (metric.scoreB - riskAverage.scoreB)
+            + (metric.scoreC - riskAverage.scoreC)
           ) / 3).toFixed(1);
           return [{ studentId, averageDeviation }];
         }))
@@ -312,7 +372,8 @@ export async function getAlertDashboard(
         });
       } else {
         const decline = recentPerformanceDropSignal(points);
-        const participatedCount = studentSessionIds.get(studentId)?.size ?? occurredClassSessionCount;
+        const participatedCount = [...(studentSessionIds.get(studentId) ?? [])]
+          .filter((sessionId) => riskEligibleSessionIds.has(sessionId)).length;
         const belowAverage = persistentBelowAverageSignal(points, participatedCount);
         if (decline) signals.push(decline);
         if (belowAverage) signals.push(belowAverage);

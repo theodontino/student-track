@@ -5,6 +5,7 @@ import { logAction, logStudentEnrollmentTransfer } from "@/lib/logger";
 import { ServiceError } from "@/services/service-error";
 import { localDate } from "@/services/semester-service";
 import { getStudentSemesterSummaries } from "@/services/student-semester-summary-service";
+import { effectiveScores } from "@/lib/session-semantics";
 import {
   assertClassInSemester,
   changeStudentEnrollmentClass,
@@ -75,30 +76,66 @@ export async function GET(
     const [events, communications, sessionMetrics, attendances] = await Promise.all([
       prisma.event.findMany({
         where: { studentId: id, ...relatedSessionFilter },
-        include: { session: { select: { date: true, code: true, semesterNumber: true } } },
+        include: { session: { select: { date: true, code: true, semesterNumber: true, type: true, lessonNumber: true, displayLabel: true } } },
         orderBy: { createdAt: "desc" }, take: eventLimit + 1, skip: eventOffset,
       }),
       prisma.communication.findMany({
         where: { studentId: id, ...relatedSessionFilter },
-        include: { session: { select: { date: true, code: true } } },
+        include: { session: { select: { date: true, code: true, type: true, lessonNumber: true, displayLabel: true } } },
         orderBy: { createdAt: "desc" }, take: commLimit + 1, skip: commOffset,
       }),
       prisma.sessionMetric.findMany({
         where: { studentId: id, ...metricSessionFilter },
+        include: {
+          session: {
+            select: {
+              id: true,
+              code: true,
+              date: true,
+              semesterNumber: true,
+              type: true,
+              lessonNumber: true,
+              displayLabel: true,
+              disabledMetrics: true,
+              metricDescriptors: true,
+            },
+          },
+        },
         orderBy: [{ date: "desc" }, { createdAt: "desc" }], take: 365,
       }),
       semesterSummary
         ? prisma.attendance.findMany({
             where: { studentId: id, session: sessionFilter },
-            include: { session: { select: { date: true, semesterNumber: true, code: true } } },
+            include: {
+              session: {
+                select: {
+                  date: true,
+                  semesterNumber: true,
+                  code: true,
+                  type: true,
+                  lessonNumber: true,
+                  displayLabel: true,
+                },
+              },
+            },
             orderBy: [{ session: { date: "desc" } }, { createdAt: "desc" }],
           })
         : Promise.resolve(undefined),
     ]);
 
+    const projectedSessionMetrics = sessionMetrics.map((metric) => ({
+      ...metric,
+      ...effectiveScores({
+        scoreA: metric.scoreA,
+        scoreB: metric.scoreB,
+        scoreC: metric.scoreC,
+        scoreD: metric.scoreD,
+      }, metric.session),
+    }));
+
     return NextResponse.json({
       ...serializeStudent(student),
-      sessionMetrics,
+      sessionMetrics: projectedSessionMetrics,
       events: events.slice(0, eventLimit),
       communications: communications.slice(0, commLimit),
       ...(semesterSummary && { semesterSummary: semesterResult?.summaries.get(id) ?? null, attendances: attendances ?? [] }),

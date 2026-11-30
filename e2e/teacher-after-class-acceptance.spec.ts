@@ -143,7 +143,7 @@ test.describe("教师纯页面课后验收", () => {
       await expect(page.getByRole("heading", { name: "生成与复核" })).toBeVisible();
     });
 
-    await test.step("逐学生复核：未保存时不批准，保存正文并加入附件", async () => {
+    await test.step("逐学生复核：未保存时不批准，批量批准保留选择", async () => {
       for (const [index, student] of students.entries()) {
         await page.getByRole("button", { name: new RegExp(`^${student.name}`) }).click();
         const editorSection = page.getByLabel(`${student.name}教师最终正文`);
@@ -171,13 +171,33 @@ test.describe("教师纯页面课后验收", () => {
           await expect(page.getByText(/发送附件：test-followup-note.txt/)).toBeVisible();
         }
 
-        await page.getByRole("button", { name: "批准当前反馈" }).click();
-        await expect(page.getByRole("button", { name: `已完成 ${index + 1}`, exact: true })).toBeVisible();
+        if (index === 0) {
+          const selectedFeedback = page.getByLabel(`批量选择${student.name}反馈`);
+          await selectedFeedback.check();
+          const approvalRequest = page.waitForRequest((outgoing) => (
+            new URL(outgoing.url()).pathname === `/api/report/feedback-plans/${planId}`
+            && outgoing.method() === "POST"
+            && outgoing.postDataJSON()?.action === "approve"
+          ));
+          await page.getByRole("button", { name: "批准已勾选反馈（1）" }).click();
+          const approvalBody = (await approvalRequest).postDataJSON() as { itemIds: string[]; expectedHashes: Record<string, string> };
+          expect(approvalBody.itemIds).toHaveLength(1);
+          expect(approvalBody.expectedHashes[approvalBody.itemIds[0]]).toBeTruthy();
+          await expect(page.getByText(/已批准 1 条；未处理 0 条/)).toBeVisible();
+          await expect(selectedFeedback).toBeChecked();
+          await expect(page.getByRole("button", { name: "已完成 1", exact: true })).toBeVisible();
+        } else if (index === students.length - 1) {
+          await page.getByLabel(`批量选择${student.name}反馈`).check();
+        } else {
+          await page.getByRole("button", { name: "批准当前反馈" }).click();
+          await expect(page.getByRole("button", { name: `已完成 ${index + 1}`, exact: true })).toBeVisible();
+        }
       }
-      await expect(page.getByRole("button", { name: "导出全部反馈" })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "导出全部反馈" })).toBeDisabled();
     });
 
     await test.step("教师下载 Excel 和 no-send 草稿，再归档并从历史查看", async () => {
+      await page.getByRole("button", { name: /^全部/ }).click();
       const currentItemBeforeSelection = new URL(page.url()).searchParams.get("itemId");
       const selectedStudents = students.slice(0, 2);
       const planSnapshot = await request.get(`/api/report/feedback-plans/${planId}`);
@@ -188,14 +208,18 @@ test.describe("教师纯页面课后验收", () => {
       ));
       expect(expectedItemIds.every(Boolean)).toBe(true);
       for (const student of selectedStudents) {
-        await page.getByLabel(`勾选导出${student.name}反馈`).check();
+        await expect(page.getByLabel(`批量选择${student.name}反馈`)).toBeVisible();
+        await page.getByLabel(`批量选择${student.name}反馈`).check();
       }
       expect(new URL(page.url()).searchParams.get("itemId")).toBe(currentItemBeforeSelection);
       await page.getByRole("button", { name: /^待处理/ }).click();
       await page.getByRole("button", { name: /^全部/ }).click();
       for (const student of selectedStudents) {
-        await expect(page.getByLabel(`勾选导出${student.name}反馈`)).toBeChecked();
+        await expect(page.getByLabel(`批量选择${student.name}反馈`)).toBeChecked();
       }
+      const pendingStudent = students[students.length - 1];
+      const pendingSelection = page.getByLabel(`批量选择${pendingStudent.name}反馈`);
+      await expect(pendingSelection).toBeChecked();
       const selectedExportRequest = page.waitForRequest((outgoing) => (
         new URL(outgoing.url()).pathname === `/api/report/feedback-plans/${planId}`
         && outgoing.method() === "POST"
@@ -212,6 +236,34 @@ test.describe("教师纯页面课后验收", () => {
       const selectedRows = XLSX.utils.sheet_to_json<Record<string, string>>(selectedWorkbook.Sheets["课后反馈"], { range: 1, defval: "" });
       expect(new Set(selectedRows.map((row) => row["学生姓名"]))).toEqual(new Set(selectedStudents.map((student) => student.name)));
       await expect(page.getByRole("button", { name: "导出已勾选反馈（0）" })).toBeDisabled();
+      await expect(pendingSelection).toBeChecked();
+
+      const pendingApproval = page.waitForRequest((outgoing) => (
+        new URL(outgoing.url()).pathname === `/api/report/feedback-plans/${planId}`
+        && outgoing.method() === "POST"
+        && outgoing.postDataJSON()?.action === "approve"
+      ));
+      await page.getByRole("button", { name: "批准已勾选反馈（1）" }).click();
+      const pendingApprovalBody = (await pendingApproval).postDataJSON() as { itemIds: string[] };
+      const pendingItemId = planPayload.plan.items.find((item) => item.student?.name === pendingStudent.name)!.id;
+      expect(new Set(pendingApprovalBody.itemIds)).toEqual(new Set([pendingItemId]));
+      await expect(pendingSelection).toBeChecked();
+      await expect(page.getByRole("button", { name: "导出已勾选反馈（1）" })).toBeEnabled();
+
+      const pendingExport = page.waitForRequest((outgoing) => (
+        new URL(outgoing.url()).pathname === `/api/report/feedback-plans/${planId}`
+        && outgoing.method() === "POST"
+        && outgoing.postDataJSON()?.action === "export"
+        && Array.isArray(outgoing.postDataJSON()?.itemIds)
+      ));
+      const pendingDownload = page.waitForEvent("download");
+      await page.getByRole("button", { name: "导出已勾选反馈（1）" }).click();
+      const pendingExportBody = (await pendingExport).postDataJSON() as { itemIds: string[] };
+      expect(new Set(pendingExportBody.itemIds)).toEqual(new Set([pendingItemId]));
+      expect(await (await pendingDownload).path()).toBeTruthy();
+      await expect(page.getByRole("button", { name: "导出已勾选反馈（0）" })).toBeDisabled();
+      await expect(pendingSelection).not.toBeChecked();
+      await expect(page.getByRole("button", { name: "导出全部反馈" })).toBeEnabled();
 
       const excelDownload = page.waitForEvent("download");
       await page.getByRole("button", { name: "导出全部反馈" }).click();

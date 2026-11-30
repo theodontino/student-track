@@ -1,6 +1,8 @@
 "use client";
 
-import { ConfirmDialog, EmptyState, StatusBanner } from "@/components/ui";
+import { useState } from "react";
+import { Button, ConfirmDialog, EmptyState, StatusBanner } from "@/components/ui";
+import { CheckpointAssessmentDialog } from "@/features/courses/CheckpointAssessmentDialog";
 import { ScoreDimensionLegend } from "@/components/ScoreDimensionLegend";
 import BulkScoreToolbar from "./BulkScoreToolbar";
 import { QuickScoreContextPanel } from "./QuickScoreContextPanel";
@@ -11,9 +13,12 @@ import { LegacyScoreDraft } from "./LegacyScoreDraft";
 
 export default function QuickScoreWorkspace() {
   const workspace = useQuickScorePage();
+  const [assessmentOpen, setAssessmentOpen] = useState(false);
   return (
     <main className="quick-score-workspace">
       <QuickScoreContextPanel workspace={workspace} />
+      {workspace.selectedSession?.type === "CHECKPOINT" && <StatusBanner tone="info"><span>这是教学检查点，不要求考勤，也不进入课堂均分。考试可直接保存原始得分与满分。</span><Button onClick={() => setAssessmentOpen(true)} disabled={workspace.editingDisabled || workspace.changedCount > 0}>录入原始成绩</Button>{workspace.changedCount > 0 && <small>请先保存当前评分修改。</small>}</StatusBanner>}
+      {assessmentOpen && workspace.selectedSession?.id && <CheckpointAssessmentDialog key={workspace.selectedSession.id} sessionId={workspace.selectedSession.id} onClose={() => setAssessmentOpen(false)} onSaved={async () => { await workspace.retryLoad(); }} />}
       <ScoreDimensionLegend showAssessmentRule />
       {workspace.notice && <StatusBanner tone={workspace.notice.tone}>{workspace.notice.message}</StatusBanner>}
       {workspace.selectedClass && !workspace.cardsReady && (
@@ -24,17 +29,19 @@ export default function QuickScoreWorkspace() {
 
       {workspace.selectedClass && workspace.cards.length > 0 && (
         <fieldset disabled={workspace.editingDisabled} aria-label="当前课次评分" aria-busy={!workspace.cardsReady || workspace.submitting} className="min-w-0">
-          <LegacyScoreDraft cards={workspace.legacyCards} currentCards={workspace.cards} onRestore={workspace.restoreLegacyField} onDismiss={workspace.dismissLegacyDraft} />
+          <LegacyScoreDraft cards={workspace.legacyCards} currentCards={workspace.cards} session={workspace.selectedSession} onRestore={workspace.restoreLegacyField} onDismiss={workspace.dismissLegacyDraft} />
           <BulkScoreToolbar
             cards={workspace.cards}
             changedCount={workspace.changedCount}
             absentCount={workspace.absentCount}
+            session={workspace.selectedSession}
             onSet={workspace.bulkSet}
           />
           <StudentScoreGrid
             cards={workspace.cards}
             originals={workspace.originalScores}
             genders={workspace.genders}
+            session={workspace.selectedSession}
             onScore={workspace.setScore}
             onPresent={workspace.togglePresent}
             onNote={workspace.setNote}

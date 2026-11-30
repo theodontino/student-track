@@ -205,6 +205,7 @@ export async function createTeacherTask(input: {
       where: {
         classId: (item.classId ?? item.plan.classId)!,
         semesterId: item.plan.semesterId,
+        type: "REGULAR",
         OR: [{ date: { gt: anchor.date } }, { date: anchor.date, semesterNumber: { gt: anchor.semesterNumber } }],
       },
       orderBy: [{ date: "asc" }, { semesterNumber: "asc" }, { createdAt: "asc" }],
@@ -214,7 +215,7 @@ export async function createTeacherTask(input: {
   }
   if (input.dueType === "session" && !resolvedDueSessionId) throw new ApiError("没有下一节同班课次，请选择日期或课次", 400, "invalid_request", false);
   if (input.dueType === "session" && resolvedDueSessionId) {
-    const dueSession = await db.classSession.findFirst({ where: { id: resolvedDueSessionId, classId: (item.classId ?? item.plan.classId)!, semesterId: item.plan.semesterId }, select: { id: true, date: true, semesterNumber: true } });
+    const dueSession = await db.classSession.findFirst({ where: { id: resolvedDueSessionId, classId: (item.classId ?? item.plan.classId)!, semesterId: item.plan.semesterId, type: "REGULAR" }, select: { id: true, date: true, semesterNumber: true } });
     if (!dueSession) throw new ApiError("截止课次必须属于同一班级和学期", 400, "invalid_request", false);
     const anchor = parseStudentContext(item.contextSnapshot)?.session ?? item.plan.rangeEndSession ?? item.plan.session;
     if (anchor && (dueSession.date < anchor.date || (dueSession.date === anchor.date && dueSession.semesterNumber <= anchor.semesterNumber))) {

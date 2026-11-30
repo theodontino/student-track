@@ -1,4 +1,5 @@
-import { normalizeDimensionScore, normalizeScoreA, SCORE_RULES } from "@/config/rules";
+import { normalizeDimensionScore, normalizeScoreA } from "@/config/rules";
+import { metricEnabled, usesAttendance } from "@/lib/session-semantics";
 import { prisma } from "@/lib/prisma";
 import { archiveMetricBeforeUpdate } from "@/lib/archive";
 import { logAction } from "@/lib/logger";
@@ -10,9 +11,9 @@ import { assertSessionAvailable } from "@/services/academic-scope-recycle-servic
 export interface QuickScoreEntry {
   studentId: string;
   date?: string;
-  scoreA?: number;
-  scoreB?: number;
-  scoreC?: number;
+  scoreA?: number | null;
+  scoreB?: number | null;
+  scoreC?: number | null;
   note?: string;
 }
 
@@ -28,9 +29,19 @@ export interface SubmitQuickScoresInput {
 }
 
 function normalizeScore(value: unknown, dimension: "A" | "B" | "C") {
+  if (value === null) return null;
   const score = dimension === "A" ? normalizeScoreA(value) : normalizeDimensionScore(value);
   if (score === null) throw new ServiceError("评分必须是有效数字", 400);
   return score;
+}
+
+function checkpointActiveRosterWhere(session: { semesterId: string; classId: string | null }) {
+  return {
+    semesterId: session.semesterId,
+    rosterStatus: "ACTIVE" as const,
+    ...(session.classId ? { classId: session.classId } : {}),
+    class: { deletedAt: null, semester: { deletedAt: null } },
+  };
 }
 
 /**
@@ -51,11 +62,14 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
     const session = input.sessionCode
       ? await tx.classSession.findUnique({
           where: { code: input.sessionCode },
-          select: { id: true, semesterId: true, classId: true, date: true },
+          select: { id: true, semesterId: true, classId: true, date: true, type: true, disabledMetrics: true },
         })
       : null;
     if (input.sessionCode && !session) throw new ServiceError("课次不存在", 404);
     if (session) await assertSessionAvailable(session.id, tx);
+    if (session && input.attendances?.length && !usesAttendance(session)) {
+      throw new ServiceError("该节点不使用考勤", 400);
+    }
 
     const submittedStudentIds = Array.from(new Set([
       ...scores.map((score) => score.studentId),
@@ -66,26 +80,39 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
     }
 
     const validStudentCount = await tx.student.count({
-      where: {
-        id: { in: submittedStudentIds },
-        ...(session?.classId ? {
-          OR: [
-            { enrollments: { some: { semesterId: session.semesterId, classId: session.classId, rosterStatus: "ACTIVE" } } },
-            { sessionMetrics: { some: { sessionId: session.id } } },
-            { attendances: { some: { sessionId: session.id } } },
-            { events: { some: { sessionId: session.id } } },
-            { communications: { some: { sessionId: session.id } } },
-          ],
-        } : {}),
-      },
+      where: session?.type === "CHECKPOINT"
+        ? {
+            id: { in: submittedStudentIds },
+            enrollments: { some: checkpointActiveRosterWhere(session) },
+          }
+        : {
+            id: { in: submittedStudentIds },
+            ...(session?.classId ? {
+              OR: [
+                { enrollments: { some: { semesterId: session.semesterId, classId: session.classId, rosterStatus: "ACTIVE" } } },
+                { sessionMetrics: { some: { sessionId: session.id } } },
+                { attendances: { some: { sessionId: session.id } } },
+                { events: { some: { sessionId: session.id } } },
+                { communications: { some: { sessionId: session.id } } },
+              ],
+            } : {}),
+          },
     });
     if (validStudentCount !== submittedStudentIds.length) {
+      if (session?.type === "CHECKPOINT") {
+        throw new ServiceError("存在不属于当前课次学期班级 ACTIVE 花名册的学生", 409);
+      }
       throw new ServiceError("学生不存在或不属于当前课次班级", 400);
     }
 
     const logEntries: QuickScoreEntry[] = [];
 
     for (const entry of scores) {
+      for (const dimension of ["A", "B", "C"] as const) {
+        if (entry[`score${dimension}`] !== undefined && !metricEnabled(session, dimension)) {
+          throw new ServiceError(`${dimension} 已设为不适用，启用后才能修改`, 400);
+        }
+      }
       if (!session && !entry.date) throw new ServiceError("无课次评分必须提供日期", 400);
       const changes = {
         ...(entry.scoreA !== undefined ? { scoreA: normalizeScore(entry.scoreA, "A") } : {}),
@@ -95,13 +122,16 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
       const hasScores = Object.keys(changes).length > 0;
       const note = entry.note?.trim();
       if (!hasScores && !(note && session)) throw new ServiceError("请提供要修改的评分或课次备注", 400);
-      const initialScores = { scoreA: SCORE_RULES.default, scoreB: SCORE_RULES.default, scoreC: SCORE_RULES.default, ...changes };
+      const initialScores = { scoreA: null, scoreB: null, scoreC: null, ...changes };
       const metricDate = session?.date ?? entry.date!;
 
       if (hasScores && session) {
         const existing = await tx.sessionMetric.findUnique({
           where: { studentId_sessionId: { studentId: entry.studentId, sessionId: session.id } },
         });
+        if (entry.scoreA !== undefined && existing?.assessmentStatus) {
+          throw new ServiceError("该 A 由原始成绩计算，请修改原始得分与满分", 400);
+        }
         if (existing) await archiveMetricBeforeUpdate(existing.id, "update", tx);
         await tx.sessionMetric.upsert({
           where: { studentId_sessionId: { studentId: entry.studentId, sessionId: session.id } },
@@ -160,7 +190,7 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
       if (hasScores) logEntries.push({ studentId: entry.studentId, ...changes });
     }
 
-    if (session && input.attendances) {
+    if (session && input.attendances?.length) {
       for (const attendance of input.attendances) {
         if (typeof attendance.present !== "boolean") {
           throw new ServiceError("考勤状态必须是布尔值", 400);
@@ -181,13 +211,24 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
         });
       }
 
+    }
+
+    // A newly entered A/B/C row also needs D from existing explicit attendance.
+    // A note-only submission must not create a metric, and an empty attendance
+    // array must not accidentally recalculate/create rows for the entire class.
+    const metricStudentIds = [...new Set([
+      ...scores.filter((entry) => entry.scoreA !== undefined || entry.scoreB !== undefined || entry.scoreC !== undefined).map((entry) => entry.studentId),
+      ...(input.attendances ?? []).map((entry) => entry.studentId),
+    ])];
+    if (session && usesAttendance(session) && metricStudentIds.length) {
       await recalculateScoreDForStudents({
         semesterId: session.semesterId,
-        studentIds: input.attendances.map((attendance) => attendance.studentId),
+        studentIds: metricStudentIds,
         classId: session.classId,
         targetSessionId: session.id,
         targetDate: session.date,
         createMissingForTargetSession: true,
+        updateExistingInSemester: Boolean(input.attendances?.length),
       }, tx);
     }
 

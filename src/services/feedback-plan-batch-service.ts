@@ -33,6 +33,7 @@ import {
 } from "@/services/academic-scope-recycle-service";
 import { cloneFeedbackPlanDraft, createFeedbackPlan, updateFeedbackPlanDraft } from "@/services/feedback-plan/lifecycle";
 import { randomUUID } from "node:crypto";
+import { isRegularSession } from "@/lib/session-semantics";
 
 type BatchDb = PrismaClient | Prisma.TransactionClient;
 
@@ -299,6 +300,7 @@ export async function createFeedbackPlanBatch(raw: FeedbackPlanBatchCreateInput,
           id: true,
           code: true,
           classId: true,
+          type: true,
           groupLessonSession: { select: { groupLessonId: true } },
         },
       });
@@ -307,6 +309,9 @@ export async function createFeedbackPlanBatch(raw: FeedbackPlanBatchCreateInput,
       const session = childSessions[index];
       if (session && session.classId !== child.classId) {
         throw new ApiError("反馈批次课次与班级不一致", 409, "conflict", false);
+      }
+      if (session && !isRegularSession(session)) {
+        throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
       }
       if ((input.groupLessonId || child.intakeRunId) && !session) {
         throw new ApiError("班级组反馈必须为每个班指定真实课次", 409, "conflict", false);
