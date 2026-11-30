@@ -25,12 +25,17 @@ export interface StudentRisk {
 
 export interface RiskMetricPoint {
   sessionId: string;
-  composite: number;
+  composite: number | null;
   classAverage: number | null;
 }
 
-export function compositeScore(metric: { scoreA: number; scoreB: number; scoreC: number }) {
-  return +((metric.scoreA + metric.scoreB + metric.scoreC) / 3).toFixed(2);
+export function compositeScore(metric: { scoreA: number | null; scoreB: number | null; scoreC: number | null }) {
+  const { scoreA, scoreB, scoreC } = metric;
+  if (scoreA === null || scoreB === null || scoreC === null
+    || !Number.isFinite(scoreA) || !Number.isFinite(scoreB) || !Number.isFinite(scoreC)) {
+    return null;
+  }
+  return +((scoreA + scoreB + scoreC) / 3).toFixed(2);
 }
 
 export function usesEarlyRelativePerformance(occurredSessionCount: number) {
@@ -38,11 +43,12 @@ export function usesEarlyRelativePerformance(occurredSessionCount: number) {
 }
 
 export function recentPerformanceDropSignal(points: RiskMetricPoint[]): StudentRiskSignal | null {
-  if (points.length < ALERT_RULES.studentRisk.minimumRecentPerformancePoints) return null;
-  const recentCount = Math.max(1, Math.ceil(points.length * ALERT_RULES.studentRisk.recentPerformanceFraction));
-  const recent = points.slice(-recentCount);
-  const average = (values: RiskMetricPoint[]) => values.reduce((sum, point) => sum + point.composite, 0) / values.length;
-  const semesterAverage = average(points);
+  const completePoints = points.filter((point): point is RiskMetricPoint & { composite: number } => point.composite !== null);
+  if (completePoints.length < ALERT_RULES.studentRisk.minimumRecentPerformancePoints) return null;
+  const recentCount = Math.max(1, Math.ceil(completePoints.length * ALERT_RULES.studentRisk.recentPerformanceFraction));
+  const recent = completePoints.slice(-recentCount);
+  const average = (values: Array<RiskMetricPoint & { composite: number }>) => values.reduce((sum, point) => sum + point.composite, 0) / values.length;
+  const semesterAverage = average(completePoints);
   const recentAverage = average(recent);
   const rawGap = semesterAverage - recentAverage;
   if (rawGap < ALERT_RULES.studentRisk.minimumRecentPerformanceGap) return null;
@@ -50,13 +56,14 @@ export function recentPerformanceDropSignal(points: RiskMetricPoint[]): StudentR
   return {
     type: "sustained-decline",
     label: "近期评分回落",
-    evidence: `最近 ${recentCount}/${points.length} 次平均 ${recentAverage.toFixed(1)} 分，低于本学期个人平均 ${semesterAverage.toFixed(1)} 分，相差 ${gap} 分`,
+    evidence: `最近 ${recentCount}/${completePoints.length} 次平均 ${recentAverage.toFixed(1)} 分，低于本学期个人平均 ${semesterAverage.toFixed(1)} 分，相差 ${gap} 分`,
   };
 }
 
 export function persistentBelowAverageSignal(points: RiskMetricPoint[], occurredSessionCount: number): StudentRiskSignal | null {
-  if (occurredSessionCount <= 0 || points.length / occurredSessionCount < ALERT_RULES.studentRisk.minimumCoverageFraction) return null;
-  const comparable = points.filter((point) => point.classAverage !== null);
+  const completePoints = points.filter((point): point is RiskMetricPoint & { composite: number } => point.composite !== null);
+  if (occurredSessionCount <= 0 || completePoints.length / occurredSessionCount < ALERT_RULES.studentRisk.minimumCoverageFraction) return null;
+  const comparable = completePoints.filter((point) => point.classAverage !== null);
   if (comparable.length === 0) return null;
   const deviations = comparable.map((point) => point.composite - (point.classAverage ?? point.composite));
   const belowCount = deviations.filter((deviation) => deviation < 0).length;

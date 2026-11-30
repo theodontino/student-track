@@ -1,6 +1,22 @@
+import type { MetricDimension, SessionType } from "@/lib/session-semantics";
+
 export interface TeachingContext { semesterId: string; className: string; classId?: string; sessionCode: string; }
 export interface SemesterSummary { id: string; name: string; startDate?: string; endDate?: string; sessionCount?: number; }
-export interface SessionSummary { id?: string; code: string; date: string; semesterNumber: number; class?: string | null; attendanceCount?: number; }
+
+export type SessionPurpose = "all" | "classroom";
+export interface SessionSummary {
+  id?: string;
+  code: string;
+  date: string;
+  semesterNumber: number;
+  type?: SessionType;
+  lessonNumber?: number | null;
+  displayLabel?: string | null;
+  disabledMetrics?: string | readonly MetricDimension[];
+  metricDescriptors?: string | Partial<Record<MetricDimension, string>>;
+  class?: string | null;
+  attendanceCount?: number;
+}
 export interface StudentSummary { id: string; name: string; class: string; }
 export interface ClassSummary {
   id: string;

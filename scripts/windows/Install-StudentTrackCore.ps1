@@ -2,7 +2,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$ReleaseTag = "v1.3.2",
+    [string]$ReleaseTag = "v1.4.0-beta.1",
     [switch]$NoDesktopShortcut
 )
 

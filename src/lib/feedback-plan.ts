@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TranscriptLessonFactsSchema } from "@/lib/classroom-transcript";
 import { LessonFeedbackMaterialSchema, StudentAssessmentEvidenceSchema } from "@/lib/contracts/feedback";
 import { FeedbackGenerationApproachSchema } from "@/lib/feedback-generation-approach";
 import { containsRecipientPlaceholder, containsStudentDirectedAddress, stripFeedbackInternalBoundary } from "@/lib/feedback-text-safety";
@@ -152,6 +153,20 @@ const feedbackHistoryMetricSchema = z.object({
   scoreB: z.number().int().min(0).max(5).nullable(),
   scoreC: z.number().int().min(0).max(5).nullable(),
   scoreD: z.number().int().min(0).max(5).nullable(),
+  // Optional so snapshots created before 1.4.0 continue to parse with the
+  // historical REGULAR/all-metrics interpretation.
+  sessionConfigSnapshot: z.object({
+    type: z.enum(["REGULAR", "CHECKPOINT"]),
+    lessonNumber: z.number().int().nullable(),
+    displayLabel: z.string().nullable(),
+    disabledMetrics: z.array(z.enum(["A", "B", "C", "D"])),
+    metricDescriptors: z.object({
+      A: z.string(),
+      B: z.string(),
+      C: z.string(),
+      D: z.string(),
+    }),
+  }).optional(),
 });
 
 export const FeedbackHistorySnapshotSchema = z.object({
@@ -192,7 +207,7 @@ export const FeedbackEvidenceBundleV2Schema = z.object({
   version: z.literal(2),
   ...feedbackEvidenceBundleFields,
   // 课程公共材料只作为教学背景，不能被当成学生个人表现证据。
-  teachingBackground: z.array(z.string().max(3000)).max(100).default([]),
+  teachingBackground: z.array(z.string().max(3000)).max(500).default([]),
   historySnapshot: FeedbackHistorySnapshotSchema.nullable(),
 });
 
@@ -255,10 +270,41 @@ export type CommunicationPreference = z.infer<typeof CommunicationPreferenceSche
 export const FeedbackStudentContextSchema = z.object({
   version: z.literal(1),
   class: z.object({ id: z.string(), code: z.string(), name: z.string().nullable() }),
-  session: z.object({ id: z.string(), code: z.string(), date: z.string(), semesterNumber: z.number() }).nullable(),
+  session: z.object({
+    id: z.string(),
+    code: z.string(),
+    date: z.string(),
+    semesterNumber: z.number(),
+    // These fields are optional for historical frozen contexts. New contexts
+    // persist the complete session semantics so later config edits do not
+    // reinterpret already-frozen evidence.
+    type: z.enum(["REGULAR", "CHECKPOINT"]).optional(),
+    lessonNumber: z.number().int().nullable().optional(),
+    displayLabel: z.string().nullable().optional(),
+    disabledMetrics: z.array(z.enum(["A", "B", "C", "D"])).optional(),
+    metricDescriptors: z.object({
+      A: z.string(),
+      B: z.string(),
+      C: z.string(),
+      D: z.string(),
+    }).optional(),
+    sessionConfigSnapshot: z.object({
+      type: z.enum(["REGULAR", "CHECKPOINT"]),
+      lessonNumber: z.number().int().nullable(),
+      displayLabel: z.string().nullable(),
+      disabledMetrics: z.array(z.enum(["A", "B", "C", "D"])),
+      metricDescriptors: z.object({
+        A: z.string(),
+        B: z.string(),
+        C: z.string(),
+        D: z.string(),
+      }),
+    }).optional(),
+  }).nullable(),
   rangeStartSessionId: z.string().nullable(),
   rangeEndSessionId: z.string().nullable(),
   groupLessonId: z.string().nullable().optional(),
+  transcriptFacts: TranscriptLessonFactsSchema.nullable().optional(),
   lessonMaterial: LessonFeedbackMaterialSchema,
   outputRequirement: z.string().optional(),
   generationPreferences: FeedbackGenerationPreferencesSchema.optional(),

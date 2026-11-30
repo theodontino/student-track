@@ -11,11 +11,13 @@ import type { FeedbackIntakeRunClient } from "./feedback-task-types";
 import type { FeedbackTaskClassDraft, FeedbackTaskDraftV2 } from "./feedback-task-state";
 import { MaterialIntakeCard, type GroupMaterialSummary, type MaterialIssueSummary, type MaterialSourceKind, type MaterialSourceSummary } from "./MaterialIntakeCard";
 import { selectedMaterialIssueDecision } from "./material-issue-actions";
+import SemesterMaterialImport from "@/features/courses/SemesterMaterialImport";
+import type { FeedbackScriptLibraryResponse } from "@/lib/feedback-script-library";
 import styles from "./unified-feedback-workspace.module.css";
 
 export type { GroupMaterialSummary, MaterialIssueSummary, MaterialSourceKind, MaterialSourceStatus, MaterialSourceSummary } from "./MaterialIntakeCard";
 
-export type CommonMaterialOption = { value: string; label: string };
+export type CommonMaterialOption = { value: string; label: string; disabled?: boolean };
 
 export type TaskPreparationStageProps = {
   draft: FeedbackTaskDraftV2;
@@ -30,6 +32,10 @@ export type TaskPreparationStageProps = {
   commonMaterialChoice: string;
   commonMaterialAction: "group" | "session" | "unavailable";
   commonMaterialHelp: string;
+  commonMaterialLibraryStatus?: "idle" | "loading" | "loaded" | "error";
+  commonMaterialLibraryError?: string;
+  commonMaterialLibraryEntryCount?: number;
+  onRetryCommonMaterialLibrary?: () => void;
   sessionMaterial?: Pick<LessonFeedbackMaterial, "groupFeedbackRaw" | "assessmentBriefRaw"> | null;
   decisions?: FeedbackIntakeDecision[];
   onFiles: (files: File[]) => void;
@@ -40,6 +46,9 @@ export type TaskPreparationStageProps = {
   onContinue: () => void;
   manualFactsHref: string;
   semesterMaterialsHref?: string;
+  semesterId?: string;
+  semesterLibrary?: FeedbackScriptLibraryResponse;
+  onSemesterLibraryChange?: (response: FeedbackScriptLibraryResponse) => void;
   onIgnoreUnassigned?: () => void;
   onIgnoreUnassignedSource?: (source: NonNullable<MaterialIssueSummary["unassignedSource"]>) => void;
   onDecision?: (runId: string, decision: FeedbackIntakeDecision) => void;
@@ -133,6 +142,7 @@ function defaultMaterialSummary(run: FeedbackIntakeRunClient | null, entry: Feed
 
 export function TaskPreparationStage(props: TaskPreparationStageProps) {
   const materialSummary = props.materialSummary ?? defaultMaterialSummary(props.run, props.entry, props.studentTotal, props.decisions ?? []);
+  const commonMaterialLibraryStatus = props.commonMaterialLibraryStatus ?? "idle";
   const [sessionMaterialDialogOpen, setSessionMaterialDialogOpen] = useState(false);
   const [sessionMaterialSaving, setSessionMaterialSaving] = useState(false);
   const [sessionMaterialError, setSessionMaterialError] = useState("");
@@ -187,12 +197,15 @@ export function TaskPreparationStage(props: TaskPreparationStageProps) {
     />
     <section className={styles.compactMaterialStrategy}>
       <div><strong>本课课程背景（可选）</strong><span>{props.commonMaterialLabel}</span></div>
-      <label>本次课程材料<select value={props.commonMaterialChoice} disabled={props.busy || (props.commonMaterialAction === "unavailable" && props.commonMaterialOptions.length === 1)} onChange={(event) => props.onCommonMaterialChoice(event.target.value)}>{props.commonMaterialOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+      <label>本次课程材料<select value={props.commonMaterialChoice} disabled={props.busy || (props.commonMaterialAction === "unavailable" && props.commonMaterialOptions.length === 1)} onChange={(event) => props.onCommonMaterialChoice(event.target.value)}>{props.commonMaterialOptions.map((option) => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}</select></label>
       <small>{props.commonMaterialHelp}</small>
+      {commonMaterialLibraryStatus === "loading" && <small role="status">正在读取学期公共材料；读取完成前不会把未加载内容显示为空库。</small>}
+      {commonMaterialLibraryStatus === "error" && <div><StatusBanner tone="danger">读取学期公共材料失败{props.commonMaterialLibraryError ? `：${props.commonMaterialLibraryError}` : ""}</StatusBanner>{props.onRetryCommonMaterialLibrary && <Button variant="ghost" uiSize="sm" onClick={props.onRetryCommonMaterialLibrary} disabled={props.busy}>重试读取学期公共材料</Button>}</div>}
+      {commonMaterialLibraryStatus === "loaded" && props.commonMaterialLibraryEntryCount === 0 && <div><small>当前学期公共材料库没有可选择的课程材料。</small><Link className="ui-button ui-button--ghost ui-button--sm" href={props.semesterMaterialsHref ?? "/semesters"}>管理学期公共材料</Link></div>}
       {props.commonMaterialPreview && <details><summary>预览所选材料</summary><div className={styles.commonLessonPreview}>{props.commonMaterialPreview}</div></details>}
       {props.commonMaterialAction === "session" && props.onSaveSessionMaterial && <Button variant="ghost" uiSize="sm" onClick={openSessionMaterialDialog} disabled={props.busy}>{props.sessionMaterial ? "编辑本课背景" : "自定义本课背景"}</Button>}
-      {!props.commonMaterialOptions.some((option) => option.value.startsWith("library:")) && <Link className="ui-button ui-button--ghost ui-button--sm" href={props.semesterMaterialsHref ?? "/semesters"}>管理学期公共材料</Link>}
-      {props.commonMaterialAction === "group" && props.commonMaterialChoice.startsWith("library:") && <p>主按钮会同时确认并共享本讲材料，不需要再单独操作。</p>}
+      {props.commonMaterialAction === "group" && props.commonMaterialChoice.startsWith("library:") && <p>点击“确认事实并建立计划”后，会将所选学期材料保存为本讲新的共享修订；已有修订和历史计划快照会保留，其他关联班可以继承。</p>}
+      {props.semesterId && props.onSemesterLibraryChange && <details><summary>在当前工作台管理学期公共材料</summary><SemesterMaterialImport key={props.semesterId} compact semesterId={props.semesterId} initialLibrary={props.semesterLibrary} onLibraryChange={props.onSemesterLibraryChange} /></details>}
     </section>
     <Dialog open={sessionMaterialDialogOpen} title="自定义本课课程背景" onClose={() => { if (!sessionMaterialSaving) setSessionMaterialDialogOpen(false); }}>
       <form className="dialog-form" onSubmit={(event) => void saveSessionMaterial(event)}>

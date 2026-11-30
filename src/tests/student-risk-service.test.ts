@@ -42,6 +42,18 @@ describe("student risk rules", () => {
     expect(recentPerformanceDropSignal(dropped.slice(0, 4))).toBeNull();
   });
 
+  it("does not turn incomplete composites into zero-valued risk points", () => {
+    const incomplete = [
+      point(4, 4, 1),
+      { sessionId: "session-2", composite: null, classAverage: 4 },
+      { sessionId: "session-3", composite: null, classAverage: 4 },
+      { sessionId: "session-4", composite: null, classAverage: 4 },
+      { sessionId: "session-5", composite: null, classAverage: 4 },
+    ];
+    expect(recentPerformanceDropSignal(incomplete)).toBeNull();
+    expect(persistentBelowAverageSignal(incomplete, 5)).toBeNull();
+  });
+
   it("requires coverage, repeated below-average results, and a meaningful average gap", () => {
     const points = [point(2.5, 3.2, 1), point(2.8, 3.4, 2), point(3, 3.7, 3)];
     expect(persistentBelowAverageSignal(points, 5)).toMatchObject({ type: "persistent-below-average" });

@@ -108,9 +108,9 @@ describe("core transactional workflows", () => {
     expect(await prisma.sessionMetric.findUniqueOrThrow({ where: { id: metric.id } })).toMatchObject({ scoreA: 4, scoreB: 5, scoreC: 2 });
   });
 
-  it("uses neutral scores only for missing dimensions on first creation", async () => {
+  it("keeps missing dimensions null on first creation", async () => {
     await submitQuickScores({ sessionCode, scores: [{ studentId: studentIds[0], scoreB: 5 }] });
-    expect(await prisma.sessionMetric.findFirstOrThrow({ where: { sessionId, studentId: studentIds[0] } })).toMatchObject({ scoreA: 3, scoreB: 5, scoreC: 3 });
+    expect(await prisma.sessionMetric.findFirstOrThrow({ where: { sessionId, studentId: studentIds[0] } })).toMatchObject({ scoreA: null, scoreB: 5, scoreC: null });
   });
 
   it("rolls back partial scores, history, notes and attendance when a later attendance is invalid", async () => {

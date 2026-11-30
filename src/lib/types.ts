@@ -1,6 +1,7 @@
 // v0.13.1: 共享类型 — 各页面提取，避免重复定义
 
 import type { AttentionSignalCandidate } from "@/lib/attention-labels";
+import type { MetricDimension, SessionType } from "@/lib/session-semantics";
 
 export interface Semester {
   id: string;
@@ -18,7 +19,7 @@ export interface StudentItem {
   studentId: string;
   gender: string;
   labels: { id: string; name: string }[];
-  scores?: { scoreA: number; scoreB: number; scoreC: number; scoreD: number } | null;
+  scores?: { scoreA: number | null; scoreB: number | null; scoreC: number | null; scoreD: number | null } | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -27,18 +28,26 @@ export interface SessionInfo {
   id: string;
   code: string;
   semesterNumber: number;
+  type: SessionType;
+  lessonNumber: number | null;
+  displayLabel: string | null;
+  disabledMetrics: string | readonly MetricDimension[];
+  metricDescriptors: string | Partial<Record<MetricDimension, string>>;
   date: string;
   class: string | null;
   attendanceCount: number;
 }
 
 export interface CardScore {
+  assessmentStatus?: string | null;
+  /** CHECKPOINT rows outside the current ACTIVE roster are displayed read-only. */
+  editable?: boolean;
   studentId: string;
   studentName: string;
-  scoreA: number;
-  scoreB: number;
-  scoreC: number;
-  present: boolean;
+  scoreA: number | null;
+  scoreB: number | null;
+  scoreC: number | null;
+  present: boolean | null;
   note: string;
 }
 

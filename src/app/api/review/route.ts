@@ -44,6 +44,8 @@ export async function GET(request: NextRequest) {
     const drafts = await prisma.draftRecord.findMany({
       where: {
         status,
+        // Transcript drafts have their own editor and must never enter score review.
+        kind: { not: "classroom_transcript" },
         ...(draftId ? { id: draftId } : {}),
         ...(!hasProductCapability("wecomIntegration") ? { NOT: { id: { startsWith: "wcc-" } } } : {}),
       },
@@ -95,7 +97,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     return NextResponse.json(await processDraftReview({ draftId: body.draftId, action: body.action, edits: body.edits, semesterId: body.semesterId }));
   } catch (error) {
-    console.error("[/api/review] error:", error);
+    // Review errors may contain draft text; safeApiError records only diagnostic metadata.
     if (error instanceof ServiceError && error.status < 500) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }

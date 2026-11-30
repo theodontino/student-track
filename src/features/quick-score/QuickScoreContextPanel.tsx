@@ -63,7 +63,7 @@ export function QuickScoreContextPanel({ workspace }: { workspace: Workspace }) 
               >
                 {workspace.sessions.map((session) => (
                   <option key={session.code} value={session.code}>
-                    {session.code} — 第{session.semesterNumber}次课
+                    {session.code} — {session.displayLabel?.trim() || `第${session.lessonNumber ?? session.semesterNumber}次课`}{session.type === "CHECKPOINT" ? " · 检查点" : ""}
                   </option>
                 ))}
               </select>
@@ -99,7 +99,8 @@ export function QuickScoreContextPanel({ workspace }: { workspace: Workspace }) 
               className="border border-gray-300 rounded px-2 py-1 text-xs outline-none"
             />
             <span className="text-gray-400">
-              学期内第 {workspace.selectedSession.semesterNumber} 次课
+              {workspace.selectedSession.displayLabel?.trim() || (workspace.selectedSession.type === "CHECKPOINT" ? "检查点" : `授课 #${workspace.selectedSession.lessonNumber ?? workspace.selectedSession.semesterNumber}`)}
+              {workspace.selectedSession.type === "CHECKPOINT" && <span className="ml-1">· 检查点证据</span>}
               {workspace.selectedSession.class && <span className="ml-1">· {workspace.selectedSession.class}</span>}
               <span className="ml-1">· 考勤 {workspace.selectedSession.attendanceCount} 人</span>
             </span>

@@ -11,9 +11,9 @@ export async function seedTestFixture(databaseUrl = process.env.DATABASE_URL) {
 
   try {
     await prisma.semester.create({ data: TEST_FIXTURE.semester });
-    await prisma.class.create({ data: TEST_FIXTURE.class });
-    await prisma.class.create({ data: TEST_FIXTURE.classTwo });
-    await prisma.class.create({ data: TEST_FIXTURE.independentClass });
+    await prisma.class.create({ data: { ...TEST_FIXTURE.class, nextLessonNumber: Math.max(...TEST_FIXTURE.sessions.map((s) => s.semesterNumber)) + 1 } });
+    await prisma.class.create({ data: { ...TEST_FIXTURE.classTwo, nextLessonNumber: TEST_FIXTURE.groupSession.semesterNumber + 1 } });
+    await prisma.class.create({ data: { ...TEST_FIXTURE.independentClass, nextLessonNumber: TEST_FIXTURE.independentSession.semesterNumber + 1 } });
 
     for (const student of TEST_FIXTURE.students) {
       await prisma.student.create({ data: student });
@@ -57,6 +57,7 @@ export async function seedTestFixture(databaseUrl = process.env.DATABASE_URL) {
       await prisma.classSession.create({
         data: {
           ...session,
+          lessonNumber: session.semesterNumber,
           semesterId: TEST_FIXTURE.semester.id,
           classId: TEST_FIXTURE.class.id,
         },
@@ -70,13 +71,13 @@ export async function seedTestFixture(databaseUrl = process.env.DATABASE_URL) {
       });
     }
     await prisma.classSession.create({
-      data: { ...TEST_FIXTURE.groupSession, semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.classTwo.id },
+      data: { ...TEST_FIXTURE.groupSession, lessonNumber: TEST_FIXTURE.groupSession.semesterNumber, semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.classTwo.id },
     });
     await prisma.attendance.createMany({
       data: TEST_FIXTURE.groupStudents.map((student) => ({ sessionId: TEST_FIXTURE.groupSession.id, studentId: student.id, present: true })),
     });
     await prisma.classSession.create({
-      data: { ...TEST_FIXTURE.independentSession, semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id },
+      data: { ...TEST_FIXTURE.independentSession, lessonNumber: TEST_FIXTURE.independentSession.semesterNumber, semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id },
     });
     await prisma.attendance.create({
       data: { sessionId: TEST_FIXTURE.independentSession.id, studentId: TEST_FIXTURE.independentStudent.id, present: true },

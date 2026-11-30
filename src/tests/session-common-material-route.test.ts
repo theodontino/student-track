@@ -5,6 +5,7 @@ import { PUT } from "@/app/api/sessions/[id]/common-material/route";
 import { mergeEditedLessonMaterial, parseLessonFeedbackMaterial } from "@/lib/feedback-materials";
 import { prisma } from "@/lib/prisma";
 import { saveFeedbackScriptLibrary } from "@/services/feedback-script-library-service";
+import { EXPLICIT_NONE_MATERIAL_SNAPSHOT, getSessionCommonMaterial } from "@/services/common-material-service";
 
 const marker = "VITEST-SESSION-CUSTOM-MATERIAL";
 let semesterId = "";
@@ -96,7 +97,10 @@ describe("independent session common material route", () => {
 
     const cleared = await request({ lessonNumber: null });
     expect(cleared.status).toBe(200);
-    await expect(cleared.json()).resolves.toMatchObject({ material: null, commonMaterialConfirmedAt: null });
+    await expect(cleared.json()).resolves.toMatchObject({ material: null, commonMaterialConfirmedAt: null, selection: "explicit_none" });
+    const clearedRecord = await prisma.classSession.findUniqueOrThrow({ where: { id: sessionId } });
+    expect(clearedRecord.commonMaterialSnapshot).toBe(EXPLICIT_NONE_MATERIAL_SNAPSHOT);
+    await expect(getSessionCommonMaterial(sessionId)).resolves.toMatchObject({ material: null, selection: "explicit_none" });
   });
 
   it("stores an edited independent-session background as new custom material", async () => {

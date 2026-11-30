@@ -30,7 +30,10 @@ describe("business rules", () => {
   });
 
   it("calculates attendance D score including the empty-semester fallback", () => {
-    expect(calculateAttendanceScore(0, 0)).toBe(3);
+    expect(calculateAttendanceScore(0, 0)).toBeNull();
+    expect(normalizeDimensionScore(null)).toBeNull();
+    expect(normalizeScoreA("")).toBeNull();
+    expect(normalizeScoreA(0)).toBe(0);
     expect(calculateAttendanceScore(3, 4)).toBe(4);
     expect(calculateAttendanceScore(4, 4)).toBe(5);
   });

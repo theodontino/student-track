@@ -9,6 +9,8 @@ import { prepareFeedbackPlanCreation, updateFeedbackPlanDraft } from "./lifecycl
 import { buildFeedbackPlanFrozenInput, defaultLessonMaterial, resolveSession } from "./evidence";
 import { json, parseJson, parseGenerationConfigSnapshot } from "./model";
 import { getFeedbackPlan } from "./query";
+import { sessionConfigSnapshot } from "@/lib/session-semantics";
+import { isExplicitNoneMaterialSnapshot } from "@/services/common-material-service";
 
 export type StudentPlanCreateInput = Omit<FeedbackPlanBatchCreateInput, "plans"> & { scopes: FeedbackPlanBatchCreateInput["plans"] };
 
@@ -42,6 +44,12 @@ export async function createStudentFeedbackPlan(raw: StudentPlanCreateInput, db:
       const run = scope.intakeRunId ? await tx.feedbackIntakeRun.findUnique({ where: { id: scope.intakeRunId } }) : null;
       if (scope.intakeRunId && (!run || run.status !== "applied" || run.sessionCode !== session.code)) throw new ApiError("课堂材料尚未确认或课次不一致", 409, "conflict", false);
       const assessment = FeedbackPlanAssessmentEvidenceSchema.safeParse(parseJson<{ assessmentEvidence?: unknown }>(run?.appliedSummary, {}).assessmentEvidence);
+      const materialState = await tx.classSession.findUniqueOrThrow({ where: { id: session.id }, select: { commonMaterialSnapshot: true } });
+      // A shared plan selection must not silently undo another class's saved
+      // opt-out. The teacher can restore inheritance on that session first.
+      const lessonMaterial = isExplicitNoneMaterialSnapshot(materialState.commonMaterialSnapshot)
+        ? defaultLessonMaterial()
+        : sharedMaterial ? { ...sharedMaterial, sessionCode: session.code } : scope.lessonMaterial;
       const prepared = await prepareFeedbackPlanCreation({
         ...scope, type: input.type, semesterId: input.semesterId,
         outputRequirement: scope.outputRequirement ?? input.outputRequirement,
@@ -49,7 +57,7 @@ export async function createStudentFeedbackPlan(raw: StudentPlanCreateInput, db:
         generationPreferences: { ...preferences, ...scope.generationPreferences },
         intakeRunIds: run ? [run.id] : undefined,
         assessmentEvidence: assessment.success ? assessment.data : scope.assessmentEvidence,
-        lessonMaterial: sharedMaterial ? { ...sharedMaterial, sessionCode: session.code } : scope.lessonMaterial,
+        lessonMaterial,
       }, tx);
       const result = await buildFeedbackPlanFrozenInput(prepared.input, prepared.rangeStartSessionId, prepared.rangeEndSessionId, tx);
       const snapshot = FeedbackPlanInputSnapshotV2Schema.parse(result.inputSnapshot);
@@ -107,7 +115,21 @@ export async function copyHistoricalFeedbackBatch(input: { batchId: string; disp
       if (!klass) throw new ApiError("历史计划缺少班级归属，无法复制", 409, "conflict", false);
       snapshot.factSnapshot.items = snapshot.factSnapshot.items.map((fact) => ({ ...fact, context: {
         version: 1 as const, class: klass,
-        session: session ? { id: session.id, code: session.code, date: session.date, semesterNumber: session.semesterNumber } : null,
+        session: session ? (() => {
+          const config = sessionConfigSnapshot(session);
+          return {
+          id: session.id,
+          code: session.code,
+          date: session.date,
+          semesterNumber: session.semesterNumber,
+          type: session.type,
+          lessonNumber: session.lessonNumber,
+          displayLabel: session.displayLabel,
+          disabledMetrics: config.disabledMetrics,
+          metricDescriptors: config.metricDescriptors,
+          sessionConfigSnapshot: config,
+          };
+        })() : null,
         rangeStartSessionId: source.rangeStartSessionId, rangeEndSessionId: source.rangeEndSessionId,
         lessonMaterial: snapshot.lessonMaterial, outputRequirement: source.outputRequirement,
         generationPreferences: snapshot.generationPreferences, ...fact.context,

@@ -3,6 +3,7 @@ import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { GroupProgressIntentSchema, SessionCreationRequestKeySchema } from "@/lib/contracts/session-creation";
 import { createClassSession, deleteClassSession, getClassSessionCreationOptions } from "@/services/session-service";
 import { ServiceError } from "@/services/service-error";
+import { SessionConfigSchema } from "@/lib/session-semantics";
 
 function parseDate(value: unknown) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined;
@@ -42,6 +43,8 @@ export async function POST(
   try {
     const { id: semesterId } = await params;
     const body = await request.json().catch(() => ({}));
+    const config = SessionConfigSchema.safeParse(body.config ?? {});
+    if (!config.success) return NextResponse.json({ error: "课次类型或指标配置无效" }, { status: 400 });
     const classId: string | undefined = typeof body.classId === "string" ? body.classId : undefined;
     const classCode: string | undefined = body.classCode || body.className || undefined;
     const date = parseDate(body.date);
@@ -74,6 +77,7 @@ export async function POST(
       requestKey: parsedRequestKey.data,
       groupProgressIntent: parsedIntent?.data,
       commonMaterialLessonNumber,
+      config: config.data,
     });
     return NextResponse.json(session, { status: session.idempotentReplay ? 200 : 201 });
   } catch (error) {

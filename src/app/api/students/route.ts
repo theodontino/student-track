@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { ServiceError } from "@/services/service-error";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { getStudentSemesterSummaries } from "@/services/student-semester-summary-service";
+import { effectiveScores } from "@/lib/session-semantics";
 import {
   assertClassInSemester,
   projectStudentEnrollment,
@@ -59,33 +60,51 @@ export async function GET(request: NextRequest) {
     });
     const students = scopedStudents;
 
-    let scores: Map<string, { scoreA: number; scoreB: number; scoreC: number; scoreD: number }> | null = null;
+    let scores: Map<string, { scoreA: number | null; scoreB: number | null; scoreC: number | null; scoreD: number | null }> | null = null;
     const semesterResult = semesterSummary
       ? await getStudentSemesterSummaries(students.map((student) => student.id), { semesterId: resolvedSemesterId })
       : null;
 
     if (summary && students.length > 0) {
-      const latestMetrics = await prisma.sessionMetric.groupBy({
-        by: ["studentId"],
-        _max: { createdAt: true },
+      const metrics = await prisma.sessionMetric.findMany({
         where: {
           studentId: { in: students.map((s) => s.id) },
-          session: { semesterId: resolvedSemesterId, OR: [{ classId: null }, { class: { deletedAt: null } }] },
+          session: {
+            semesterId: resolvedSemesterId,
+            type: "REGULAR",
+            OR: [{ classId: null }, { class: { deletedAt: null } }],
+          },
+        },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: {
+          studentId: true,
+          scoreA: true,
+          scoreB: true,
+          scoreC: true,
+          scoreD: true,
+          session: {
+            select: {
+              type: true,
+              lessonNumber: true,
+              displayLabel: true,
+              disabledMetrics: true,
+              metricDescriptors: true,
+            },
+          },
         },
       });
-      const metricIds = latestMetrics
-        .map((m) => ({ studentId: m.studentId, createdAt: m._max.createdAt! }))
-        .filter((m) => m.createdAt);
-      if (metricIds.length > 0) {
-        const metrics = await prisma.sessionMetric.findMany({
-          where: {
-            OR: metricIds.map((m) => ({ studentId: m.studentId, createdAt: m.createdAt })),
-            session: { semesterId: resolvedSemesterId, OR: [{ classId: null }, { class: { deletedAt: null } }] },
-          },
-          select: { studentId: true, scoreA: true, scoreB: true, scoreC: true, scoreD: true },
-        });
-        scores = new Map(metrics.map((m) => [m.studentId, m]));
+      const latestByStudent = new Map<string, { scoreA: number | null; scoreB: number | null; scoreC: number | null; scoreD: number | null }>();
+      for (const metric of metrics) {
+        if (latestByStudent.has(metric.studentId)) continue;
+        const projected = effectiveScores({
+          scoreA: metric.scoreA,
+          scoreB: metric.scoreB,
+          scoreC: metric.scoreC,
+          scoreD: metric.scoreD,
+        }, metric.session);
+        latestByStudent.set(metric.studentId, projected);
       }
+      scores = latestByStudent;
     }
 
     return NextResponse.json(students.map((student) => ({

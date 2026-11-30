@@ -56,7 +56,7 @@ async function main() {
 
   await prisma.$transaction(async (tx) => {
     await tx.semester.create({ data: fixture.semester });
-    await tx.class.createMany({ data: fixture.classes.map((item) => ({ ...item, semesterId: fixture.semester.id })) });
+    await tx.class.createMany({ data: fixture.classes.map((item) => ({ ...item, semesterId: fixture.semester.id, nextLessonNumber: fixture.lessons.length + 1 })) });
     for (const student of fixture.students) {
       await tx.student.create({ data: { id: student.id, name: student.name, studentId: student.studentId, gender: student.gender } });
       await tx.studentClassEnrollment.create({
@@ -87,6 +87,7 @@ async function main() {
             code,
             date: lesson.date,
             semesterNumber: lesson.sequence,
+            lessonNumber: lesson.sequence,
             semesterId: fixture.semester.id,
             classId: fixture.classes[classIndex].id,
           },

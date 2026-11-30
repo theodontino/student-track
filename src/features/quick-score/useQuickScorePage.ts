@@ -45,7 +45,10 @@ export function useQuickScorePage() {
 
   useEffect(() => {
     if (contextHydrated && session.workspaceHydrated && !selectedSemesterId && reference.semesters.length > 0) {
-      teachingContext.setSemesterId(reference.semesters[0].id);
+      const defaultSemesterId = reference.semesters[0].id;
+      teachingContext.setContext((current) => current.semesterId
+        ? current
+        : { semesterId: defaultSemesterId, className: "", classId: "", sessionCode: "" });
     }
   }, [contextHydrated, reference.semesters, selectedSemesterId, session.workspaceHydrated, teachingContext]);
 

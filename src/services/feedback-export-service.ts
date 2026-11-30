@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { ApiError } from "@/lib/api-errors";
 import { assertProductCapability } from "@/lib/product-capability-guard";
 import { validateFeedbackPlanAttachments } from "@/services/feedback-attachment-service";
+import { averagePresent, effectiveScores, isRegularSession } from "@/lib/session-semantics";
 
 export interface FeedbackExportCard {
   id: string;
@@ -44,9 +45,9 @@ export interface WeComDraftPackageV1 {
   }>;
 }
 
-function average(values: number[]) {
-  if (values.length === 0) return "";
-  return +(values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1);
+function average(values: readonly (number | null | undefined)[]) {
+  const result = averagePresent(values);
+  return result === null ? "" : +result.toFixed(1);
 }
 
 function alertText(risks: StudentRisk[]) {
@@ -102,39 +103,82 @@ export async function buildFeedbackExportWorkbook(
 ) {
   const session = await prisma.classSession.findUnique({
     where: { code: sessionCode },
-    select: { id: true, classId: true, date: true, semesterNumber: true },
+    select: {
+      id: true,
+      classId: true,
+      date: true,
+      semesterNumber: true,
+      type: true,
+      lessonNumber: true,
+      displayLabel: true,
+      disabledMetrics: true,
+      metricDescriptors: true,
+    },
   });
   if (!session) throw new Error("课次不存在");
   if (!session.classId) throw new Error("该课次未关联班级");
+  if (!isRegularSession(session)) throw new ApiError("检查点课次不能导出反馈评分", 400, "invalid_request", false);
 
   const studentIds = cards.map((card) => card.id);
   const previousSessions = await prisma.classSession.findMany({
     where: {
       classId: session.classId,
+      type: "REGULAR",
       OR: [
         { date: { lt: session.date } },
         { date: session.date, semesterNumber: { lt: session.semesterNumber } },
       ],
     },
-    select: { id: true },
+    select: {
+      id: true,
+      type: true,
+      lessonNumber: true,
+      displayLabel: true,
+      disabledMetrics: true,
+      metricDescriptors: true,
+    },
     orderBy: [{ date: "desc" }, { semesterNumber: "desc" }, { createdAt: "desc" }],
   });
 
   const [currentMetrics, previousMetrics, students] = await Promise.all([
     prisma.sessionMetric.findMany({
       where: { sessionId: session.id, studentId: { in: studentIds } },
+      include: {
+        session: {
+          select: {
+            type: true,
+            lessonNumber: true,
+            displayLabel: true,
+            disabledMetrics: true,
+            metricDescriptors: true,
+          },
+        },
+      },
     }),
     prisma.sessionMetric.findMany({
       where: { sessionId: { in: previousSessions.map((item) => item.id) }, studentId: { in: studentIds } },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+      include: {
+        session: {
+          select: {
+            type: true,
+            lessonNumber: true,
+            displayLabel: true,
+            disabledMetrics: true,
+            metricDescriptors: true,
+          },
+        },
+      },
     }),
     prisma.student.findMany({ where: { id: { in: studentIds } }, select: { id: true, studentId: true, name: true } }),
   ]);
   const studentById = new Map(students.map((student) => [student.id, student]));
 
-  const currentByStudent = new Map(currentMetrics.map((metric) => [metric.studentId, metric]));
-  const previousByStudent = new Map<string, typeof previousMetrics[number]>();
-  for (const metric of previousMetrics) {
+  const currentEffectiveMetrics = currentMetrics.map((metric) => effectiveScores(metric, metric.session ?? session));
+  const previousEffectiveMetrics = previousMetrics.map((metric) => effectiveScores(metric, metric.session));
+  const currentByStudent = new Map(currentEffectiveMetrics.map((metric) => [metric.studentId, metric]));
+  const previousByStudent = new Map<string, typeof previousEffectiveMetrics[number]>();
+  for (const metric of previousEffectiveMetrics) {
     if (!previousByStudent.has(metric.studentId)) previousByStudent.set(metric.studentId, metric);
   }
   const risksByStudent = new Map<string, StudentRisk[]>();
@@ -161,9 +205,9 @@ export async function buildFeedbackExportWorkbook(
 
   rows.push({
     姓名: "班级均分",
-    本次学习测验: average(currentMetrics.map((metric) => metric.scoreA)),
-    本次精神纪律: average(currentMetrics.map((metric) => metric.scoreB)),
-    本次课后任务: average(currentMetrics.map((metric) => metric.scoreC)),
+    本次学习测验: average(currentEffectiveMetrics.map((metric) => metric.scoreA)),
+    本次精神纪律: average(currentEffectiveMetrics.map((metric) => metric.scoreB)),
+    本次课后任务: average(currentEffectiveMetrics.map((metric) => metric.scoreC)),
     上次学习测验: average([...previousByStudent.values()].map((metric) => metric.scoreA)),
     上次精神纪律: average([...previousByStudent.values()].map((metric) => metric.scoreB)),
     上次课后任务: average([...previousByStudent.values()].map((metric) => metric.scoreC)),
@@ -203,9 +247,9 @@ export async function buildFeedbackExportWorkbook(
     statusCounts.set(label, (statusCounts.get(label) ?? 0) + 1);
   }
   const currentAverages = [
-    ["学习测验", average(currentMetrics.map((metric) => metric.scoreA))],
-    ["精神纪律", average(currentMetrics.map((metric) => metric.scoreB))],
-    ["课后任务", average(currentMetrics.map((metric) => metric.scoreC))],
+    ["学习测验", average(currentEffectiveMetrics.map((metric) => metric.scoreA))],
+    ["精神纪律", average(currentEffectiveMetrics.map((metric) => metric.scoreB))],
+    ["课后任务", average(currentEffectiveMetrics.map((metric) => metric.scoreC))],
   ] as const;
   const overviewRows: Array<Array<string | number>> = [
     ["课后反馈导出概览"],

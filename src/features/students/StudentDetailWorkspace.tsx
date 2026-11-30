@@ -6,6 +6,7 @@ import { SemesterContextSelector } from "@/features/teaching-context/SemesterCon
 import { StudentPerformanceOverview } from "./StudentPerformanceOverview";
 import { StudentRecords } from "./StudentRecords";
 import { StudentTrendChart } from "./StudentTrendChart";
+import { StudentCheckpointEvidence } from "./StudentCheckpointEvidence";
 import { StudentTeachingMemory } from "./StudentTeachingMemory";
 import CommunicationPreferencePanel from "./CommunicationPreferencePanel";
 import { useStudentDetailWorkspace } from "./useStudentDetailWorkspace";
@@ -64,6 +65,7 @@ export default function StudentDetailWorkspace() {
 
       <StudentPerformanceOverview summary={summary} />
       <StudentTrendChart metrics={student.sessionMetrics} />
+      <StudentCheckpointEvidence key={`${student.id}:${selectedSemesterId}`} studentId={student.id} metrics={student.sessionMetrics} />
       <StudentTeachingMemory studentId={student.id} semesterId={selectedSemesterId || undefined} />
       <CommunicationPreferencePanel studentId={student.id} />
       <StudentRecords

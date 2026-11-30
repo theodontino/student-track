@@ -42,7 +42,7 @@ export async function seedCourseCycleFixture(databaseUrl = process.env.DATABASE_
         feedbackScriptLibraryUpdatedAt: new Date("2026-08-25T00:00:00.000Z"),
       },
     });
-    await prisma.class.createMany({ data: fixture.classes.map((item) => ({ ...item })) });
+    await prisma.class.createMany({ data: fixture.classes.map((item) => ({ ...item, nextLessonNumber: fixture.lessons.length })) });
 
     for (const student of fixture.students) {
       await prisma.student.create({
@@ -79,6 +79,7 @@ export async function seedCourseCycleFixture(databaseUrl = process.env.DATABASE_
             code: session.code,
             date: lesson.date,
             semesterNumber: session.semesterNumber,
+            lessonNumber: session.semesterNumber,
             semesterId: fixture.semester.id,
             classId: fixture.classes[session.classIndex].id,
           },
