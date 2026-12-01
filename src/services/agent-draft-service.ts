@@ -6,10 +6,16 @@ import { prisma } from "@/lib/prisma";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { processDraftReview } from "@/services/review-service";
 import { ServiceError } from "@/services/service-error";
+import { createHash } from "node:crypto";
+import { createClassroomInputDraft } from "@/services/classroom-input-service";
 
 export type DraftAgentOperation = Extract<AgentOperation, { operation:
-  "list_drafts" | "get_draft" | "review_draft"
+  "list_drafts" | "parse_classroom_text" | "get_draft" | "review_draft"
 }>;
+
+function classroomDraftId(sessionCode: string, requestKey: string) {
+  return `ag-classroom-${createHash("sha256").update(`${sessionCode}\0${requestKey}`).digest("hex").slice(0, 32)}`;
+}
 
 function parseStoredJson(value: string | null) {
   if (value === null) return null;
@@ -76,6 +82,34 @@ async function listDrafts(input: Extract<DraftAgentOperation, { operation: "list
 
 export async function runAgentDraftOperation(input: DraftAgentOperation) {
   try {
+    if (input.operation === "parse_classroom_text") {
+      const id = classroomDraftId(input.sessionCode, input.requestKey);
+      const existing = await prisma.draftRecord.findUnique({ where: { id } });
+      if (existing) {
+        if (existing.sessionCode !== input.sessionCode || existing.rawText !== input.rawText) {
+          throw new ApiError("同一创建键已用于其他课堂文本", 409, "conflict", false);
+        }
+        return { operation: input.operation, state: existing.status === "pending" ? "needs_attention" as const : "completed" as const,
+          resource: { draftId: existing.id, status: existing.status, duplicate: true },
+          next: ["get_draft", ...(existing.status === "pending" ? ["review_draft"] : [])], retryable: false };
+      }
+      let result;
+      try {
+        result = await createClassroomInputDraft({ sessionCode: input.sessionCode, rawText: input.rawText, draftId: id });
+      } catch (error) {
+        if (!(error && typeof error === "object" && "code" in error && error.code === "P2002")) throw error;
+        const raced = await prisma.draftRecord.findUnique({ where: { id } });
+        if (!raced || raced.sessionCode !== input.sessionCode || raced.rawText !== input.rawText) throw error;
+        return { operation: input.operation, state: "needs_attention" as const,
+          resource: { draftId: raced.id, status: raced.status, duplicate: true },
+          next: ["get_draft", "review_draft"], retryable: false };
+      }
+      await prisma.systemLog.create({ data: { action: "agent.parse_classroom_text", targetType: "DraftRecord", targetId: result.draftId,
+        detail: JSON.stringify({ origin: "agent" }) } }).catch(() => undefined);
+      return { operation: input.operation, state: "needs_attention" as const,
+        resource: { draftId: result.draftId, status: result.status, corrections: "corrections" in result ? result.corrections : [], warnings: "warnings" in result ? result.warnings : [], duplicate: false },
+        next: ["get_draft", "review_draft"], retryable: false };
+    }
     if (input.operation === "list_drafts") {
       return { operation: input.operation, state: "completed" as const,
         resource: await listDrafts(input), next: ["get_draft"], retryable: false };

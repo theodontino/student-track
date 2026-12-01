@@ -158,7 +158,7 @@ export async function runAgentOperation(input: AgentOperation) {
   if (input.operation === "list_session_facts" || input.operation === "submit_quick_scores" || input.operation === "set_attendance") {
     return runAgentSessionFactOperation(input);
   }
-  if (input.operation === "list_drafts" || input.operation === "get_draft" || input.operation === "review_draft") {
+  if (input.operation === "list_drafts" || input.operation === "parse_classroom_text" || input.operation === "get_draft" || input.operation === "review_draft") {
     return runAgentDraftOperation(input);
   }
   if (input.operation === "list_observations" || input.operation === "get_observation" || input.operation === "set_observation_status") {

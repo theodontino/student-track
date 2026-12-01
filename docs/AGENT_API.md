@@ -79,6 +79,7 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `save_checkpoint_assessments` | `sessionId`, `results` | 批量写入检查点原始成绩或未收集、缺考状态，由原有 Service 换算 A；相同内容重试返回 `duplicate: true`。 |
 | `update_session_configuration` | `sessionId`, `expectedConfigFingerprint`, `config` | 修改课次类型、标签或指标配置，须先 `get_session` 读取配置指纹；已有事实和共同课绑定仍限制改类型。 |
 | `list_drafts` | 无 | 按状态、学期、班级分页读取草案摘要；不包含原文，逐字稿草案走独立流程。 |
+| `parse_classroom_text` | `sessionCode`, `requestKey`, `rawText`, `teacherAcknowledgedExternalProcessing: true` | 把教师课堂口述解析为一个可恢复的待复核草案；不直接写入教学事实，同键同原文重试返回原草案。 |
 | `get_draft` | `draftId` | 按需返回单份草案原文、结构化结果和内容指纹。 |
 | `review_draft` | `draftId`, `action`, `expectedFingerprint` | 仅处理仍待复核、内容指纹未变化的草案；确认可附 `edits`，拒绝不得附修改。处理后先重读状态再决定后续动作。 |
 | `list_observations` | 无 | 按学期、班级、学生或状态分页读取教师沟通观察及其已确认的来源证据。 |
@@ -133,6 +134,8 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 检查点原始成绩的 `results.studentId` 使用 Student Track 内部学生 ID；`RECORDED` 必须有 `rawScore` 与 `maxScore`，`NOT_COLLECTED` 和 `ABSENT` 不得填分数。接口不接受直接写换算 A，且只允许当前学期班级的 ACTIVE 学生提交。`get_checkpoint_assessments` 的 `cursor` 是上一页的 `nextCursor`，未传 `includeHistory` 时不返回评分历史。修改课次配置前应调用 `get_session`，将其 `configFingerprint` 原样作为 `expectedConfigFingerprint`；如果配置已经变化，接口拒绝基于旧状态的修改。
 
 `review_draft` 前必须调用 `get_draft` 并复核原文与解析结果，再原样传回 `fingerprint`。普通草案确认后重发相同请求不会再次写入；接口返回当前已处理状态，调用方应重新读取。确认产生的 `warnings` 会使状态变为 `needs_attention`，不能把部分写入当作完全成功。企微草案仍受 Full 版能力限制；逐字稿草案和课堂文本解析仍有独立入口，不能用此操作替代。
+
+普通课堂口述先调用 `parse_classroom_text` 建立草案。`requestKey` 标识一次教师导入意图，网络重试须保持同一键和原文；同键换原文会被拒绝。解析会使用当前课次可见学生名单修正姓名并补齐考勤候选，但只有后续 `review_draft` 经教师复核确认后才形成评分、考勤、事件或沟通事实。
 
 逐字稿走独立的 `get_transcript_workspace`、`analyze_transcript`、`save_transcript_edits` 和 `review_transcript_draft`。调用方须先显示原文、引用和学生匹配，再使用读取到的草案指纹确认或拒绝；分析失败不代表课堂事实已写入。教学总结只供教师内部使用，不进入家长反馈正文。
 
