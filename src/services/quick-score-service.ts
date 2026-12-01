@@ -57,6 +57,10 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
   if (scores.length === 0 && !(input.sessionCode && input.attendances?.length)) {
     throw new ServiceError("请提交至少一项评分、考勤或备注修改", 400);
   }
+  if (new Set(scores.map((score) => score.studentId)).size !== scores.length
+      || (input.attendances && new Set(input.attendances.map((entry) => entry.studentId)).size !== input.attendances.length)) {
+    throw new ServiceError("同一学生不能在一次评分或考勤提交中重复出现", 400);
+  }
 
   const result = await prisma.$transaction(async (tx) => {
     const session = input.sessionCode
@@ -106,6 +110,7 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
     }
 
     const logEntries: QuickScoreEntry[] = [];
+    const changedStudentIds = new Set<string>();
 
     for (const entry of scores) {
       for (const dimension of ["A", "B", "C"] as const) {
@@ -132,30 +137,33 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
         if (entry.scoreA !== undefined && existing?.assessmentStatus) {
           throw new ServiceError("该 A 由原始成绩计算，请修改原始得分与满分", 400);
         }
-        if (existing) await archiveMetricBeforeUpdate(existing.id, "update", tx);
-        await tx.sessionMetric.upsert({
-          where: { studentId_sessionId: { studentId: entry.studentId, sessionId: session.id } },
-          create: {
-            studentId: entry.studentId,
-            date: metricDate,
-            sessionId: session.id,
-            ...initialScores,
-            operator: "quickScore",
-          },
-          update: changes,
-        });
+        if (!existing || Object.entries(changes).some(([key, value]) => existing[key as keyof typeof changes] !== value)) {
+          if (existing) await archiveMetricBeforeUpdate(existing.id, "update", tx);
+          await tx.sessionMetric.upsert({
+            where: { studentId_sessionId: { studentId: entry.studentId, sessionId: session.id } },
+            create: {
+              studentId: entry.studentId,
+              date: metricDate,
+              sessionId: session.id,
+              ...initialScores,
+              operator: "quickScore",
+            },
+            update: changes,
+          });
+          changedStudentIds.add(entry.studentId);
+          logEntries.push({ studentId: entry.studentId, ...changes });
+        }
       } else if (hasScores) {
         const existing = await tx.sessionMetric.findFirst({
           where: { studentId: entry.studentId, date: metricDate, sessionId: null },
           orderBy: { createdAt: "desc" },
         });
-        if (existing) {
+        if (existing && Object.entries(changes).some(([key, value]) => existing[key as keyof typeof changes] !== value)) {
           await archiveMetricBeforeUpdate(existing.id, "update", tx);
-          await tx.sessionMetric.update({
-            where: { id: existing.id },
-            data: changes,
-          });
-        } else {
+          await tx.sessionMetric.update({ where: { id: existing.id }, data: changes });
+          changedStudentIds.add(entry.studentId);
+          logEntries.push({ studentId: entry.studentId, ...changes });
+        } else if (!existing) {
           await tx.sessionMetric.create({
             data: {
               studentId: entry.studentId,
@@ -165,29 +173,25 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
               operator: "quickScore",
             },
           });
+          changedStudentIds.add(entry.studentId);
+          logEntries.push({ studentId: entry.studentId, ...changes });
         }
       }
 
       if (note && session) {
-        await tx.event.upsert({
-          where: {
-            studentId_sessionId_description: {
-              studentId: entry.studentId,
-              sessionId: session.id,
-              description: note,
-            },
-          },
-          create: {
+        const eventKey = { studentId: entry.studentId, sessionId: session.id, description: note };
+        const existingEvent = await tx.event.findUnique({ where: { studentId_sessionId_description: eventKey }, select: { id: true } });
+        if (!existingEvent) {
+          await tx.event.create({ data: {
             studentId: entry.studentId,
             sessionId: session.id,
             type: "课堂表现",
             description: note,
             rawText: note,
-          },
-          update: {},
-        });
+          } });
+          changedStudentIds.add(entry.studentId);
+        }
       }
-      if (hasScores) logEntries.push({ studentId: entry.studentId, ...changes });
     }
 
     if (session && input.attendances?.length) {
@@ -195,6 +199,11 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
         if (typeof attendance.present !== "boolean") {
           throw new ServiceError("考勤状态必须是布尔值", 400);
         }
+        const previous = await tx.attendance.findUnique({
+          where: { sessionId_studentId: { sessionId: session.id, studentId: attendance.studentId } },
+          select: { present: true },
+        });
+        if (previous?.present === attendance.present) continue;
         await tx.attendance.upsert({
           where: {
             sessionId_studentId: {
@@ -209,6 +218,7 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
           },
           update: { present: attendance.present },
         });
+        changedStudentIds.add(attendance.studentId);
       }
 
     }
@@ -220,8 +230,8 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
       ...scores.filter((entry) => entry.scoreA !== undefined || entry.scoreB !== undefined || entry.scoreC !== undefined).map((entry) => entry.studentId),
       ...(input.attendances ?? []).map((entry) => entry.studentId),
     ])];
-    if (session && usesAttendance(session) && metricStudentIds.length) {
-      await recalculateScoreDForStudents({
+    const derivedChanges = session && usesAttendance(session) && metricStudentIds.length
+      ? await recalculateScoreDForStudents({
         semesterId: session.semesterId,
         studentIds: metricStudentIds,
         classId: session.classId,
@@ -229,15 +239,15 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
         targetDate: session.date,
         createMissingForTargetSession: true,
         updateExistingInSemester: Boolean(input.attendances?.length),
-      }, tx);
-    }
+      }, tx)
+      : 0;
 
-    if (session) {
+    if (session && (changedStudentIds.size || derivedChanges)) {
       await invalidateFeedbackPlans({
         classId: session.classId ?? undefined,
         semesterId: session.semesterId,
         sessionId: session.id,
-        studentIds: submittedStudentIds,
+        studentIds: derivedChanges ? submittedStudentIds : [...changedStudentIds],
       }, tx);
     }
 
@@ -245,6 +255,7 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
       count: scores.length,
       attUpdated: session ? input.attendances?.length ?? 0 : 0,
       logEntries,
+      duplicate: changedStudentIds.size === 0 && derivedChanges === 0,
     };
   });
 
@@ -257,5 +268,5 @@ export async function submitQuickScores(input: SubmitQuickScoresInput) {
     });
   }
 
-  return { success: true, count: result.count, attUpdated: result.attUpdated };
+  return { success: true, count: result.count, attUpdated: result.attUpdated, duplicate: result.duplicate };
 }
