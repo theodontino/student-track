@@ -207,6 +207,7 @@ export async function reapplyGroupLessonSemesterMaterial(
   lessonId: string,
   replaceExisting: boolean,
   db: PrismaClient = prisma,
+  expectedUpdatedAt?: string,
 ) {
   return db.$transaction(async (tx) => {
     const lesson = await tx.groupLesson.findUnique({
@@ -216,6 +217,7 @@ export async function reapplyGroupLessonSemesterMaterial(
         title: true,
         sequence: true,
         materialSnapshot: true,
+        updatedAt: true,
         revision: true,
         confirmedAt: true,
         group: { select: { semesterId: true } },
@@ -225,9 +227,6 @@ export async function reapplyGroupLessonSemesterMaterial(
     if (!lesson) throw new ServiceError("共同课不存在", 404);
     await assertSemesterAvailable(lesson.group.semesterId, tx);
     const currentMaterial = parseMaterial(lesson.materialSnapshot);
-    if (lessonMaterialHasContent(currentMaterial) && !replaceExisting) {
-      throw new ServiceError("当前共同讲次已有内容，重新套用前需要明确确认", 409);
-    }
     const material = await getFeedbackScriptMaterial(tx, lesson.group.semesterId, lesson.sequence);
     if (!material) throw new ServiceError(`学期公共材料库中没有第 ${lesson.sequence} 课`, 404);
     const autoTitle = `第 ${lesson.sequence} 讲`;
@@ -236,16 +235,32 @@ export async function reapplyGroupLessonSemesterMaterial(
       && currentMaterial.lessonTitle
       && lesson.title === currentMaterial.lessonTitle,
     );
-    const updated = await tx.groupLesson.update({
-      where: { id: lesson.id },
-      data: {
-        materialSnapshot: materialJson(material),
-        ...((lesson.title === autoTitle || usesPreviousLibraryTitle) && material.lessonTitle ? { title: material.lessonTitle } : {}),
-      },
-      select: { id: true, title: true, sequence: true, revision: true, confirmedAt: true, materialSnapshot: true },
-    });
+    const nextSnapshot = materialJson(material);
+    const nextTitle = (lesson.title === autoTitle || usesPreviousLibraryTitle) && material.lessonTitle
+      ? material.lessonTitle : lesson.title;
+    const duplicate = lesson.materialSnapshot === nextSnapshot && lesson.title === nextTitle;
+    if (!duplicate && lessonMaterialHasContent(currentMaterial) && !replaceExisting) {
+      throw new ServiceError("当前共同讲次已有内容，重新套用前需要明确确认", 409);
+    }
+    if (!duplicate && expectedUpdatedAt && lesson.updatedAt.toISOString() !== expectedUpdatedAt) {
+      throw new ServiceError("共同课草稿已变化，请重新读取", 409);
+    }
+    if (!duplicate && expectedUpdatedAt) {
+      const changed = await tx.groupLesson.updateMany({ where: { id: lesson.id, updatedAt: lesson.updatedAt }, data: {
+        materialSnapshot: nextSnapshot, title: nextTitle,
+        updatedAt: new Date(Math.max(Date.now(), lesson.updatedAt.getTime() + 1)),
+      } });
+      if (changed.count !== 1) throw new ServiceError("共同课草稿已变化，请重新读取", 409);
+    }
+    const updated = duplicate || expectedUpdatedAt
+      ? await tx.groupLesson.findUniqueOrThrow({ where: { id: lesson.id }, select: {
+        id: true, title: true, sequence: true, revision: true, confirmedAt: true, materialSnapshot: true, updatedAt: true,
+      } })
+      : await tx.groupLesson.update({ where: { id: lesson.id }, data: { materialSnapshot: nextSnapshot, title: nextTitle },
+        select: { id: true, title: true, sequence: true, revision: true, confirmedAt: true, materialSnapshot: true, updatedAt: true } });
     return {
       ...updated,
+      duplicate,
       material: parseMaterial(updated.materialSnapshot),
       hasUnconfirmedChanges: !lesson.revisions[0] || lesson.revisions[0].materialSnapshot !== updated.materialSnapshot,
     };
@@ -286,12 +301,13 @@ export async function updateGroupLesson(lessonId: string, raw: GroupLessonUpdate
   });
 }
 
-export async function deleteGroupLesson(lessonId: string, db: PrismaClient = prisma) {
+export async function deleteGroupLesson(lessonId: string, db: PrismaClient = prisma, expectedUpdatedAt?: string) {
   return db.$transaction(async (tx) => {
     const lesson = await tx.groupLesson.findUnique({
       where: { id: lessonId },
       select: {
         id: true,
+        updatedAt: true,
         group: { select: { semesterId: true } },
         _count: { select: { sessionLinks: true, revisions: true } },
         revisions: { select: { _count: { select: { feedbackPlanBatches: true } } } },
@@ -304,7 +320,13 @@ export async function deleteGroupLesson(lessonId: string, db: PrismaClient = pri
       throw new ServiceError("共同课已被反馈批次引用，不能删除", 409);
     }
     if (lesson._count.revisions > 0) throw new ServiceError("共同课已有确认修订，不能删除", 409);
-    await tx.groupLesson.delete({ where: { id: lesson.id } });
+    if (expectedUpdatedAt) {
+      if (lesson.updatedAt.toISOString() !== expectedUpdatedAt) throw new ServiceError("共同课草稿已变化，请重新读取", 409);
+      const deleted = await tx.groupLesson.deleteMany({ where: { id: lesson.id, updatedAt: lesson.updatedAt } });
+      if (deleted.count !== 1) throw new ServiceError("共同课草稿已变化，请重新读取", 409);
+    } else {
+      await tx.groupLesson.delete({ where: { id: lesson.id } });
+    }
     return { success: true };
   });
 }
