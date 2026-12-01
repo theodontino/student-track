@@ -1,0 +1,50 @@
+# Agent 课后业务接口
+
+Student Track 1.4.0-beta.2 提供本机 HTTP 入口 `/api/agent/v1`。它把现有课后业务 Service 组织成外部 agent 可以发现和恢复的操作，不复制教学规则。OpenClaw 等工具只要能向本机回环地址发 JSON 请求，就可以使用同一入口；MCP、CLI、Skill 和定时触发可以在此之上另行包装。
+
+## 启用
+
+入口默认关闭。运行 Student Track 的进程必须设置：
+
+```text
+STUDENT_TRACK_AGENT_ENABLED=1
+STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
+```
+
+重启进程后，agent 使用 `Authorization: Bearer <token>` 请求 `http://127.0.0.1:3000/api/agent/v1`。Token 只能放在请求头，不写入 URL、任务正文、日志或仓库。`GET` 返回当前能力目录；`POST` 接收一个 JSON 操作。接口仅在原有回环来源检查之后运行，不能作为公网接口部署。关闭入口只需移除启用变量或设置为 `0`，网页工作流继续使用原有 Service。
+
+这个 Token 授权的是当前本机 Agent 入口的全部列出操作。配置它等于把相应课后事实、学生范围和反馈草稿委托给持有 Token 的本地 agent。当前网页的其他本地 API 仍沿用原有单机信任边界，Token 不是对整个 Student Track 的账户隔离。
+
+## 操作
+
+先 `GET` 能力目录，以返回的产品版本、操作名、输入字段、状态含义、错误码及恢复提示为准。当前 `POST` 操作如下：
+
+| 操作 | 必填输入 | 结果和下一步 |
+|---|---|---|
+| `list_semesters` | 无 | 可用学期与班级 ID；再调用 `list_work`。 |
+| `list_work` | `semesterId` | 最近的正常课、材料运行、计划状态及建议下一步；可选 `classId`、`sessionCode`、`limit`。 |
+| `prepare_intake` | `sessionCode`, `source` | 从 `inbox` 或 `existing_facts` 准备材料运行；扫描收件箱时还需 `teacherAcknowledgedExternalProcessing: true`，可用 `runId` 重读或追加同课次运行。 |
+| `get_intake` | `runId` | 材料状态、异常 ID/代码、已确认的反馈对象范围。 |
+| `confirm_intake` | `runId`, `studentIds` | 仅在运行没有任何异常时，确认事实和明确指定的 ACTIVE 学生范围；相同范围的重复调用返回原状态，换范围拒绝。 |
+| `create_plan` | `runId`, `requestKey`, `type`, `outputRequirement`, `generationApproach` | 从已确认运行建立或复用计划。`requestKey` 在重试时保持不变。 |
+| `get_plan` | `planId` | 当前生成进度、各条目状态及下一步；需要可复核正文时附 `includeText: true`，轮询时默认不传正文。 |
+| `start_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 启动未生成的条目；可附 `expectedPlanRevision` 防止基于旧计划操作。 |
+| `pause_generation` | `planId` | 请求暂停。 |
+| `continue_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 从暂停或进程中断状态继续。 |
+| `retry_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 重试失败条目；可附 `itemIds` 限定范围。 |
+
+`type` 使用现有 `class_update`、`event_micro`、`stage_trend`、`course_end`；`generationApproach` 只能是 `restricted` 或 `free`。`confirm_intake` 不接受 agent 自行解决冲突：材料身份、评分、考勤或 PDF 有异常时返回 `needs_attention`，由教师在现有页面复核。如果事实确认已成功而反馈对象范围仍未确认，响应会保留已完成状态并提示重读运行后继续，不能把已写入的事实当作失败重做。创建计划时使用该运行已确认的学生范围；不得把另一班学生加入计划。
+
+调用方在扫描收件箱或启动生成前，必须向教师显示“材料或学生反馈上下文可能交给当前配置的外部模型，数据可能离开本机”，得到授权后才传 `teacherAcknowledgedExternalProcessing: true`。这个字段记录调用方已完成提示的声明；Student Track 不接管外部 agent 的界面，也不代替教师判断材料是否适合提交。
+
+每次调用返回 `operation`、`state`（`completed`、`needs_attention` 或 `blocked`）、`resource`、`next` 和 `retryable`。资源使用稳定的 `runId`、`planId`、`sessionCode`。`next` 中的 `teacher_review` 表示需要教师在网页中复核，不是可调用操作。HTTP 错误还返回 `error.code`、`error.message` 和 `error.retryable`；调用方应按 ID 重读状态再决定重试。生成是异步的：`start_generation` 返回后反复 `get_plan`，遇到暂停或进程重启再调用 `continue_generation`，失败条目使用 `retry_generation`。业务操作来源以 `agent.*` 写入本机 SystemLog，日志不保存正文或 Token；日志写入失败不改变已经成功的业务结果。
+
+示例请求体：
+
+```json
+{"operation":"list_work","semesterId":"test-semester-1","classId":"test-class-1"}
+```
+
+## 边界
+
+此入口没有批准、导出、WCG 发送和定时调度操作。生成的正文仍需教师按现有工作流审核与批准；WCG 目前只接收已批准草稿，no-send 边界不变。跨仓 JSON、授权或发送语义如需改变，先通过 `protocol-st-wcg` 的 Issue/RFC 治理。Agent 入口不开放 STEP 直连或 Core 禁用的 Full 能力。

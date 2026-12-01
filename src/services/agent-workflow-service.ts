@@ -1,0 +1,285 @@
+import { ApiError } from "@/lib/api-errors";
+import type { AgentOperation } from "@/lib/agent-operations";
+import { isBlockingFeedbackIntakeIssue } from "@/lib/feedback-intake-rules";
+import { stripFeedbackInternalBoundary } from "@/lib/feedback-text-safety";
+import { prisma } from "@/lib/prisma";
+import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
+import {
+  createOrGetFeedbackIntakeRun,
+  filesFromInbox,
+  getFeedbackIntakeRun,
+  prepareFeedbackIntakeFromExistingFacts,
+  resolveFeedbackIntakeRun,
+  type FeedbackIntakeRunView,
+} from "@/services/feedback-intake-service";
+import {
+  continueFeedbackPlanGeneration,
+  isFeedbackPlanGenerationRunning,
+  pauseFeedbackPlanGeneration,
+  retryFeedbackPlanGeneration,
+  startFeedbackPlanGeneration,
+} from "@/services/feedback-plan-service";
+
+type AgentState = "completed" | "needs_attention" | "blocked";
+
+function response(operation: AgentOperation["operation"], state: AgentState, resource: unknown, next: string[]) {
+  return { operation, state, resource, next, retryable: false };
+}
+
+function issueCount(value: string) {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function intakeSummary(run: FeedbackIntakeRunView) {
+  const scope = run.appliedSummary.scopeConfirmation as { classId?: string; studentIds?: string[] } | undefined;
+  const blockingIssues = run.issues.filter(isBlockingFeedbackIntakeIssue);
+  return {
+    id: run.id,
+    sessionCode: run.sessionCode,
+    status: run.status,
+    sourceCount: run.sourceManifest.length,
+    issues: run.issues.map((issue) => ({ id: issue.id, code: issue.code, message: issue.message, severity: issue.severity, stage: issue.stage, studentId: issue.scoreConflict?.studentId ?? issue.assessmentDuplicate?.studentId ?? issue.attendanceConflict?.studentId ?? issue.reportedStudent?.studentId })),
+    blockingIssueCount: blockingIssues.length,
+    scope: scope ? { classId: scope.classId, studentIds: scope.studentIds } : null,
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+  };
+}
+
+async function requireIntake(runId: string) {
+  const run = await getFeedbackIntakeRun(runId);
+  if (!run) throw new ApiError("反馈材料运行不存在", 404, "not_found", false);
+  return run;
+}
+
+async function planSummary(planId: string, includeText = false) {
+  await assertFeedbackPlanAvailable(planId);
+  const plan = await prisma.feedbackPlan.findUnique({
+    where: { id: planId },
+    select: {
+      id: true, status: true, type: true, displayName: true, semesterId: true,
+      classId: true, sessionId: true, planRevision: true, generationApproach: true,
+      archivedAt: true, structureVersion: true, updatedAt: true,
+      items: { select: {
+        id: true, studentId: true, status: true, finalTextHash: true,
+        generationError: true, approvedAt: true, exportedAt: true,
+        student: { select: { name: true } },
+        ...(includeText ? { finalText: true } : {}),
+      } },
+    },
+  });
+  if (!plan) throw new ApiError("反馈计划不存在", 404, "not_found", false);
+  const counts = Object.fromEntries([...new Set(plan.items.map((item) => item.status))].map((status) => [status, plan.items.filter((item) => item.status === status).length]));
+  const running = isFeedbackPlanGenerationRunning(planId);
+  const failed = plan.items.some((item) => item.status === "generation_failed");
+  const reviewNeeded = plan.items.some((item) => ["needs_review", "stale"].includes(item.status));
+  const ready = plan.items.some((item) => item.status === "evidence_ready");
+  const unavailable = Boolean(plan.archivedAt) || plan.generationApproach === "legacy" || (plan.type !== "class_update" && plan.structureVersion === 1);
+  const next = unavailable ? ["teacher_review"]
+    : running ? ["get_plan", "pause_generation"]
+    : ["queued", "generating", "pause_requested", "paused"].includes(plan.status) ? ["continue_generation"]
+    : failed ? ["retry_generation", "get_plan"]
+    : ready ? ["start_generation"]
+    : reviewNeeded ? ["teacher_review"]
+    : ["get_plan"];
+  return {
+    plan: {
+      id: plan.id, status: plan.status, type: plan.type, displayName: plan.displayName,
+      semesterId: plan.semesterId, classId: plan.classId, sessionId: plan.sessionId,
+      planRevision: plan.planRevision, generationApproach: plan.generationApproach,
+      itemStatusCounts: counts,
+      items: plan.items.map((item) => ({
+        id: item.id, studentId: item.studentId, studentName: item.student?.name ?? null,
+        status: item.status,
+        ...(includeText ? { finalText: "finalText" in item && typeof item.finalText === "string" ? stripFeedbackInternalBoundary(item.finalText) : null } : {}),
+        finalTextHash: item.finalTextHash, generationError: item.generationError,
+        approvedAt: item.approvedAt, exportedAt: item.exportedAt,
+      })),
+      updatedAt: plan.updatedAt,
+    },
+    next,
+    state: unavailable || failed || reviewNeeded ? "needs_attention" as const : "completed" as const,
+  };
+}
+
+async function audit(operation: string, targetType: string, targetId: string) {
+  await prisma.systemLog.create({
+    data: { action: `agent.${operation}`, targetType, targetId, detail: JSON.stringify({ origin: "agent" }) },
+  }).catch(() => undefined);
+}
+
+export async function runAgentOperation(input: AgentOperation) {
+  if (input.operation === "list_semesters") {
+    const semesters = await prisma.semester.findMany({
+      where: { deletedAt: null }, orderBy: { createdAt: "desc" },
+      select: { id: true, name: true, startDate: true, endDate: true, classes: { where: { deletedAt: null }, select: { id: true, code: true, name: true } } },
+    });
+    return response(input.operation, "completed", { semesters }, ["list_work"]);
+  }
+
+  if (input.operation === "list_work") {
+    const semester = await prisma.semester.findFirst({ where: { id: input.semesterId, deletedAt: null }, select: { id: true } });
+    if (!semester) throw new ApiError("学期不存在", 404, "not_found", false);
+    if (input.classId) {
+      const klass = await prisma.class.findFirst({ where: { id: input.classId, semesterId: input.semesterId, deletedAt: null }, select: { id: true } });
+      if (!klass) throw new ApiError("班级不属于当前学期", 400, "invalid_request", false);
+    }
+    const sessions = await prisma.classSession.findMany({
+      where: { semesterId: input.semesterId, ...(input.classId ? { classId: input.classId } : {}), ...(input.sessionCode ? { code: input.sessionCode } : {}), type: "REGULAR", class: { deletedAt: null } },
+      orderBy: [{ date: "desc" }, { code: "desc" }], take: input.limit ?? 20,
+      select: {
+        id: true, code: true, date: true, lessonNumber: true, displayLabel: true, classId: true,
+        class: { select: { code: true, name: true } },
+        feedbackIntakeRuns: { orderBy: { updatedAt: "desc" }, take: 1, select: { id: true, status: true, issues: true, updatedAt: true } },
+      },
+    });
+    const sessionIds = sessions.map((session) => session.id);
+    const plans = sessionIds.length ? await prisma.feedbackPlan.findMany({
+      where: { archivedAt: null, OR: [
+        { sessionId: { in: sessionIds } },
+        { rangeEndSessionId: { in: sessionIds } },
+        { items: { some: { sessionId: { in: sessionIds } } } },
+      ] },
+      orderBy: { updatedAt: "desc" },
+      select: { id: true, status: true, updatedAt: true, sessionId: true, rangeEndSessionId: true, items: { select: { sessionId: true } } },
+    }) : [];
+    const planBySession = new Map<string, (typeof plans)[number]>();
+    for (const plan of plans) {
+      for (const sessionId of [plan.sessionId, plan.rangeEndSessionId, ...plan.items.map((item) => item.sessionId)]) {
+        if (sessionId && sessionIds.includes(sessionId) && !planBySession.has(sessionId)) planBySession.set(sessionId, plan);
+      }
+    }
+    return response(input.operation, "completed", { sessions: sessions.map((session) => {
+      const intake = session.feedbackIntakeRuns[0];
+      const plan = planBySession.get(session.id);
+      const intakeIssueCount = intake ? issueCount(intake.issues) : 0;
+      return {
+        id: session.id, code: session.code, date: session.date, lessonNumber: session.lessonNumber,
+        label: session.displayLabel, classId: session.classId, class: session.class,
+        intake: intake ? { id: intake.id, status: intake.status, issueCount: intakeIssueCount, updatedAt: intake.updatedAt } : null,
+        plan: plan ? { id: plan.id, status: plan.status, updatedAt: plan.updatedAt } : null,
+        next: plan ? "get_plan" : intake ? intakeIssueCount ? "get_intake" : intake.status === "applied" ? "create_plan" : "confirm_intake" : "prepare_intake",
+      };
+    }) }, ["prepare_intake", "get_intake", "get_plan"]);
+  }
+
+  if (input.operation === "prepare_intake") {
+    if (input.source === "inbox" && input.teacherAcknowledgedExternalProcessing !== true) throw new ApiError("扫描收件箱前须向教师说明材料可能交给外部模型处理", 400, "invalid_request", false);
+    const target = await prisma.classSession.findUnique({ where: { code: input.sessionCode }, select: { type: true } });
+    if (!target) throw new ApiError("课次不存在", 404, "not_found", false);
+    if (target.type !== "REGULAR") throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
+    if (input.runId) {
+      const existing = await requireIntake(input.runId);
+      if (existing.sessionCode !== input.sessionCode) throw new ApiError("材料运行属于另一课次", 409, "conflict", false);
+    }
+    const result = input.source === "existing_facts"
+      ? await prepareFeedbackIntakeFromExistingFacts({ sessionCode: input.sessionCode, runId: input.runId })
+      : await createOrGetFeedbackIntakeRun({ sessionCode: input.sessionCode, runId: input.runId, files: await filesFromInbox() });
+    await audit(input.operation, "FeedbackIntakeRun", result.run.id);
+    const summary = intakeSummary(result.run);
+    return response(input.operation, summary.blockingIssueCount ? "needs_attention" : "completed", { run: summary, duplicate: result.duplicate }, summary.blockingIssueCount ? ["get_intake"] : ["confirm_intake"]);
+  }
+
+  if (input.operation === "get_intake") {
+    const run = await requireIntake(input.runId);
+    const summary = intakeSummary(run);
+    return response(input.operation, summary.blockingIssueCount ? "needs_attention" : "completed", { run: summary }, summary.blockingIssueCount ? [] : [run.status === "applied" ? "create_plan" : "confirm_intake"]);
+  }
+
+  if (input.operation === "confirm_intake") {
+    const run = await requireIntake(input.runId);
+    if (run.issues.length) return response(input.operation, "needs_attention", { run: intakeSummary(run) }, ["get_intake"]);
+    const scope = run.appliedSummary.scopeConfirmation as { classId?: string; studentIds?: string[] } | undefined;
+    const requested = [...new Set(input.studentIds)].sort();
+    if (scope) {
+      if (JSON.stringify([...(scope.studentIds ?? [])].sort()) !== JSON.stringify(requested)) throw new ApiError("已确认反馈范围与本次请求不同", 409, "conflict", false);
+      return response(input.operation, "completed", { run: intakeSummary(run), duplicate: true }, ["create_plan"]);
+    }
+    const session = await prisma.classSession.findUnique({ where: { code: run.sessionCode }, select: { classId: true, semesterId: true, type: true } });
+    if (!session?.classId) throw new ApiError("课次未绑定班级", 409, "conflict", false);
+    if (session.type !== "REGULAR") throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
+    const activeCount = await prisma.student.count({ where: {
+      id: { in: requested },
+      enrollments: { some: { semesterId: session.semesterId, classId: session.classId, rosterStatus: "ACTIVE" } },
+    } });
+    if (activeCount !== requested.length) throw new ApiError("反馈对象必须属于当前班级的 ACTIVE 花名册", 409, "conflict", false);
+    if (run.status !== "applied") {
+      const confirmedFacts = await resolveFeedbackIntakeRun(run.id, { action: "confirm" });
+      if (confirmedFacts.issues.length || confirmedFacts.status !== "applied") return response(input.operation, "needs_attention", { run: intakeSummary(confirmedFacts) }, ["get_intake"]);
+      await audit("confirm_facts", "FeedbackIntakeRun", run.id);
+    }
+    let confirmed: FeedbackIntakeRunView;
+    try {
+      confirmed = await resolveFeedbackIntakeRun(run.id, { action: "confirm_scope", scope: { classId: session.classId, sessionCode: run.sessionCode, studentIds: requested } });
+    } catch (error) {
+      const current = await requireIntake(run.id);
+      if (current.status === "applied") return response(input.operation, "needs_attention", { run: intakeSummary(current), reason: "事实已确认，反馈对象范围尚未确认" }, ["get_intake", "confirm_intake"]);
+      throw error;
+    }
+    await audit(input.operation, "FeedbackIntakeRun", run.id);
+    return response(input.operation, "completed", { run: intakeSummary(confirmed) }, ["create_plan"]);
+  }
+
+  if (input.operation === "create_plan") {
+    const run = await requireIntake(input.runId);
+    if (run.status !== "applied" || !run.appliedSummary.scopeConfirmation) return response(input.operation, "blocked", { run: intakeSummary(run) }, ["get_intake", "confirm_intake"]);
+    const scope = run.appliedSummary.scopeConfirmation as { studentIds: string[] };
+    const session = await prisma.classSession.findUnique({ where: { code: run.sessionCode }, select: { id: true, semesterId: true, classId: true } });
+    if (!session) throw new ApiError("课次不存在", 404, "not_found", false);
+    const existingPlans = await prisma.feedbackPlan.findMany({
+      where: { semesterId: session.semesterId, inputSnapshot: { contains: input.requestKey } },
+      select: { id: true, type: true, displayName: true, outputRequirement: true, generationApproach: true, sessionId: true, classId: true, inputSnapshot: true },
+    });
+    for (const existing of existingPlans) {
+      let snapshot: { draftRequestKey?: string; selectedStudentIds?: string[]; intakeSources?: Array<{ intakeRunId?: string }> } = {};
+      try { snapshot = JSON.parse(existing.inputSnapshot); } catch { continue; }
+      if (snapshot.draftRequestKey !== input.requestKey) continue;
+      const sameInput = existing.type === input.type
+        && existing.outputRequirement === input.outputRequirement
+        && existing.generationApproach === input.generationApproach
+        && existing.sessionId === session.id
+        && existing.classId === session.classId
+        && (!input.displayName || existing.displayName === input.displayName)
+        && JSON.stringify([...(snapshot.selectedStudentIds ?? [])].sort()) === JSON.stringify([...scope.studentIds].sort())
+        && snapshot.intakeSources?.some((source) => source.intakeRunId === run.id);
+      if (!sameInput) throw new ApiError("requestKey 已用于不同的反馈计划请求", 409, "conflict", false);
+      const detail = await planSummary(existing.id);
+      return response(input.operation, detail.state, { ...detail.plan, duplicate: true }, detail.next);
+    }
+    const result = await resolveFeedbackIntakeRun(run.id, {
+      action: "create_plan",
+      plan: { requestKey: input.requestKey, displayName: input.displayName, type: input.type, outputRequirement: input.outputRequirement, generationApproach: input.generationApproach, studentIds: scope.studentIds },
+    });
+    if (!("plan" in result) || !result.plan) throw new ApiError("反馈计划未建立", 500, "internal_error", true);
+    await audit(input.operation, "FeedbackPlan", result.plan.id);
+    const detail = await planSummary(result.plan.id);
+    return response(input.operation, detail.state, detail.plan, detail.next);
+  }
+
+  if (input.operation === "get_plan") {
+    const detail = await planSummary(input.planId, input.includeText);
+    return response(input.operation, detail.state, detail.plan, detail.next);
+  }
+
+  const before = await planSummary(input.planId);
+  if (input.operation === "start_generation") {
+    if (before.plan.items.length && before.plan.items.every((item) => item.status !== "evidence_ready")) return response(input.operation, before.state, { plan: before.plan, duplicate: true }, before.next);
+    await startFeedbackPlanGeneration({ planId: input.planId, expectedPlanRevision: input.expectedPlanRevision });
+  } else if (input.operation === "pause_generation") {
+    await pauseFeedbackPlanGeneration(input.planId);
+  } else if (input.operation === "continue_generation") {
+    if (!["queued", "generating", "pause_requested", "paused"].includes(before.plan.status)) return response(input.operation, before.state, { plan: before.plan, duplicate: true }, before.next);
+    await continueFeedbackPlanGeneration(input.planId);
+  } else {
+    if (!before.plan.items.some((item) => item.status === "generation_failed")) return response(input.operation, before.state, { plan: before.plan, duplicate: true }, before.next);
+    await retryFeedbackPlanGeneration({ planId: input.planId, itemIds: input.itemIds });
+  }
+  await audit(input.operation, "FeedbackPlan", input.planId);
+  const detail = await planSummary(input.planId);
+  return response(input.operation, detail.state, detail.plan, detail.next);
+}

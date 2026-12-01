@@ -14,6 +14,10 @@ npm run dev
 
 启动后访问 `http://127.0.0.1:3000`。
 
+### 本机 Agent 入口
+
+默认不启用。需要外部 agent 调用课后业务时，在运行 Student Track 的环境中配置 `STUDENT_TRACK_AGENT_ENABLED=1` 和至少 32 字符的随机 `STUDENT_TRACK_AGENT_TOKEN`，重启服务后按 `docs/AGENT_API.md` 读取能力目录。关闭时设回 `0` 并重启；无需数据库迁移，已有网页和反馈计划不受影响。不要在命令行参数、URL、日志或仓库中保存真实 Token。
+
 ### Windows Core 安装与启动
 
 #### 给教师的新 Windows 电脑：钉钉离线完整包（推荐）

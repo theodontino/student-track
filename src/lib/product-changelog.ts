@@ -6,6 +6,15 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version: "1.4.0-beta.2",
+    title: "Agent 课后业务入口试验版",
+    changes: [
+      "启用本地 Agent 入口后，外部工具可以按学期和班级查找课后课次，读取材料异常与反馈计划状态。",
+      "无异常的材料运行可按明确学生范围确认；计划使用稳定请求标识避免重复创建，生成支持查询、暂停、继续和失败重试。",
+      "入口默认关闭并要求独立凭据；家长发送、定时任务与跨仓协议保持现有边界。",
+    ],
+  },
+  {
     version: "1.4.0-beta.1",
     title: "教学节点与评分语义试验版",
     changes: [
