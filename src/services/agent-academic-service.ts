@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { assertClassAvailable, assertSemesterAvailable, assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { ServiceError } from "@/services/service-error";
 import { createClassSession, getClassSessionCreationOptions } from "@/services/session-service";
+import { sessionConfigFingerprint } from "@/lib/session-config-fingerprint";
 
 export type AcademicAgentOperation = Extract<AgentOperation, { operation:
   "get_semester" | "list_classes" | "list_students" | "get_student" |
@@ -135,7 +136,8 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
       });
       if (!session) throw new ApiError("课次不存在", 404, "not_found", false);
       const { disabledMetrics, metricDescriptors, _count, ...details } = session;
-      return completed(input.operation, { ...details, disabledMetrics: parseJson(disabledMetrics), metricDescriptors: parseJson(metricDescriptors), factCounts: _count }, ["list_work"]);
+      return completed(input.operation, { ...details, disabledMetrics: parseJson(disabledMetrics), metricDescriptors: parseJson(metricDescriptors),
+        configFingerprint: sessionConfigFingerprint(session), factCounts: _count }, ["list_work"]);
     }
 
     if (input.operation === "preview_session_creation") {

@@ -33,6 +33,9 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `list_session_facts` | `sessionId`, `kind` | 分页读取已确认的 `scores`、`attendance`、`events` 或 `communications`；事件原文只在 `includeRawText: true` 时返回。 |
 | `submit_quick_scores` | `sessionId`, `scores` | 原子写入评分、课堂备注和可选考勤；相同内容重试返回 `duplicate: true`，不会新增评分历史。 |
 | `set_attendance` | `sessionId`, `updates` | 更新至少一名学生的考勤和衍生 D；相同内容重试返回 `duplicate: true`。 |
+| `get_checkpoint_assessments` | `sessionId` | 分页读取检查点名单、原始成绩、状态和换算 A；需要历史时传 `includeHistory: true`。 |
+| `save_checkpoint_assessments` | `sessionId`, `results` | 批量写入检查点原始成绩或未收集、缺考状态，由原有 Service 换算 A；相同内容重试返回 `duplicate: true`。 |
+| `update_session_configuration` | `sessionId`, `expectedConfigFingerprint`, `config` | 修改课次类型、标签或指标配置，须先 `get_session` 读取配置指纹；已有事实和共同课绑定仍限制改类型。 |
 | `list_drafts` | 无 | 按状态、学期、班级分页读取草案摘要；不包含原文，逐字稿草案走独立流程。 |
 | `get_draft` | `draftId` | 按需返回单份草案原文、结构化结果和内容指纹。 |
 | `review_draft` | `draftId`, `action`, `expectedFingerprint` | 仅处理仍待复核、内容指纹未变化的草案；确认可附 `edits`，拒绝不得附修改。处理后先重读状态再决定后续动作。 |
@@ -62,6 +65,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 修改教师沟通观察前先读取 `get_observation`，将其 `statusChangedAt` 原样作为 `expectedStatusChangedAt` 传回。另一处修改后接口返回冲突，调用方须重读证据和状态再决定。观察只来自已确认沟通及相关事实；这里的状态不是对家长的发送指令。
 
 `list_session_facts` 的 `kind` 一次只查一类事实，`cursor` 仅用于同一课次和类别。`submit_quick_scores` 的每个 `scores` 条目至少要有评分或备注；A/B/C 的有效范围及检查点只读规则继续由原有 Service 校验。评分、备注和考勤的同值重试不会反复生成历史或使反馈计划失效；实际内容变化仍会触发原有失效规则。
+
+检查点原始成绩的 `results.studentId` 使用 Student Track 内部学生 ID；`RECORDED` 必须有 `rawScore` 与 `maxScore`，`NOT_COLLECTED` 和 `ABSENT` 不得填分数。接口不接受直接写换算 A，且只允许当前学期班级的 ACTIVE 学生提交。`get_checkpoint_assessments` 的 `cursor` 是上一页的 `nextCursor`，未传 `includeHistory` 时不返回评分历史。修改课次配置前应调用 `get_session`，将其 `configFingerprint` 原样作为 `expectedConfigFingerprint`；如果配置已经变化，接口拒绝基于旧状态的修改。
 
 `review_draft` 前必须调用 `get_draft` 并复核原文与解析结果，再原样传回 `fingerprint`。普通草案确认后重发相同请求不会再次写入；接口返回当前已处理状态，调用方应重新读取。确认产生的 `warnings` 会使状态变为 `needs_attention`，不能把部分写入当作完全成功。企微草案仍受 Full 版能力限制；逐字稿草案和课堂文本解析仍有独立入口，不能用此操作替代。
 
