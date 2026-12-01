@@ -6,9 +6,10 @@ import { allocateLessonNumber } from "./session-service";
 import { assertSessionAvailable } from "./academic-scope-recycle-service";
 import { invalidateFeedbackPlans } from "./feedback-plan-invalidation-service";
 import { recalculateScoreDForStudents } from "@/lib/scoreD";
+import { sessionConfigFingerprint } from "@/lib/session-config-fingerprint";
 
 /** Current views follow the new config; historical plans and raw scores remain intact. */
-export async function updateSessionConfiguration(sessionId: string, raw: unknown) {
+export async function updateSessionConfiguration(sessionId: string, raw: unknown, expectedConfigFingerprint?: string) {
   const parsed = SessionConfigSchema.safeParse(raw);
   if (!parsed.success) throw new ServiceError("课次配置无效", 400);
   const input = parsed.data;
@@ -36,6 +37,9 @@ export async function updateSessionConfiguration(sessionId: string, raw: unknown
     const beforeSnapshot = JSON.stringify(sessionConfigSnapshot(session));
     const afterSnapshot = JSON.stringify(sessionConfigSnapshot(data));
     if (beforeSnapshot === afterSnapshot) return session;
+    if (expectedConfigFingerprint && sessionConfigFingerprint(session) !== expectedConfigFingerprint) {
+      throw new ServiceError("课次配置已变化，请重新读取后修改", 409);
+    }
     const metrics = await tx.sessionMetric.findMany({ where: { sessionId }, select: { id: true } });
     for (const metric of metrics) await archiveMetricBeforeUpdate(metric.id, "update", tx);
     const updated = await tx.classSession.update({ where: { id: sessionId }, data });

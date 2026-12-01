@@ -201,7 +201,7 @@ async function assertActiveAssessmentRoster(
   }
 }
 
-async function loadCheckpointAssessmentResponse(db: AssessmentDb, sessionId: string): Promise<CheckpointAssessmentResponse> {
+async function loadCheckpointAssessmentResponse(db: AssessmentDb, sessionId: string, includeHistory = true): Promise<CheckpointAssessmentResponse> {
   const session = await loadCheckpointSession(db, sessionId);
   const historicalStudentRows = await db.sessionMetricHistory.findMany({
     where: { sessionId: session.id },
@@ -233,7 +233,7 @@ async function loadCheckpointAssessmentResponse(db: AssessmentDb, sessionId: str
   });
   const studentIds = students.map((student) => student.id);
   const metrics = await db.sessionMetric.findMany({ where: { sessionId: session.id, studentId: { in: studentIds } } });
-  const actualHistories = studentIds.length
+  const actualHistories = includeHistory && studentIds.length
     ? await db.sessionMetricHistory.findMany({ where: { sessionId: session.id, studentId: { in: studentIds } }, orderBy: { archivedAt: "desc" } })
     : [];
   const metricByStudent = new Map(metrics.map((metric) => [metric.studentId, metric]));
@@ -287,8 +287,8 @@ async function loadCheckpointAssessmentResponse(db: AssessmentDb, sessionId: str
   };
 }
 
-export async function getCheckpointAssessments(sessionId: string, db: AssessmentDb = prisma) {
-  return loadCheckpointAssessmentResponse(db, sessionId);
+export async function getCheckpointAssessments(sessionId: string, db: AssessmentDb = prisma, includeHistory = true) {
+  return loadCheckpointAssessmentResponse(db, sessionId, includeHistory);
 }
 
 export async function saveCheckpointAssessments(

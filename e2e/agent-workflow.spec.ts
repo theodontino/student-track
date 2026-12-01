@@ -70,6 +70,22 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(attendanceFacts.resource.items).toEqual(expect.arrayContaining([
     expect.objectContaining({ studentId: TEST_FIXTURE.independentStudent.id, present: false }),
   ]));
+  const checkpoint = await call({ operation: "create_session", semesterId: TEST_FIXTURE.semester.id,
+    classId: TEST_FIXTURE.independentClass.id, date: "2026-08-19",
+    requestKey: "test-agent-workflow-checkpoint-20260819", config: { type: "CHECKPOINT" } });
+  const checkpointId = checkpoint.resource.id as string;
+  const checkpointRoster = await call({ operation: "get_checkpoint_assessments", sessionId: checkpointId });
+  expect(checkpointRoster.resource.roster).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: TEST_FIXTURE.independentStudent.id, editable: true }),
+  ]));
+  const assessmentInput = { operation: "save_checkpoint_assessments", sessionId: checkpointId,
+    results: [{ studentId: TEST_FIXTURE.independentStudent.id, assessmentStatus: "RECORDED", rawScore: 83, maxScore: 100 }] };
+  expect((await call(assessmentInput)).resource.updated).toBe(1);
+  expect((await call(assessmentInput)).resource.duplicate).toBe(true);
+  const checkpointDetail = await call({ operation: "get_session", sessionId: checkpointId });
+  expect((await call({ operation: "update_session_configuration", sessionId: checkpointId,
+    expectedConfigFingerprint: checkpointDetail.resource.configFingerprint,
+    config: { displayLabel: "合成检查点" } })).resource.config.displayLabel).toBe("合成检查点");
   const draftQueue = await call({ operation: "list_drafts", status: "pending", semesterId: TEST_FIXTURE.semester.id });
   expect(draftQueue.resource.drafts.some((item: { id: string }) => item.id === TEST_FIXTURE.draft.id)).toBe(true);
   const draft = await call({ operation: "get_draft", draftId: TEST_FIXTURE.draft.id });
