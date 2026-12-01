@@ -53,6 +53,8 @@ export async function listFeedbackPlans(input: {
   status?: string;
   archived?: boolean;
   type?: string;
+  limit?: number;
+  cursor?: string;
 }, db: PrismaClient = prisma) {
   if (input.sessionId) {
     const target = await db.classSession.findUnique({ where: { id: input.sessionId }, select: { type: true } })
@@ -89,7 +91,9 @@ export async function listFeedbackPlans(input: {
       ...(input.archived === true ? { archivedAt: { not: null } } : input.archived === false ? { archivedAt: null } : {}),
       ...(input.type ? { type: input.type } : {}),
     },
-    orderBy: { updatedAt: "desc" },
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+    ...(input.limit ? { take: input.limit } : {}),
+    ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
     include: {
       session: { select: { id: true, code: true, date: true, semesterNumber: true } },
       rangeEndSession: { select: { id: true, code: true, date: true, semesterNumber: true } },

@@ -13,6 +13,7 @@ import { runAgentAcademicMaintenanceOperation } from "@/services/agent-academic-
 import { runAgentRecycleOperation } from "@/services/agent-recycle-service";
 import { runAgentGroupLessonOperation } from "@/services/agent-group-lesson-service";
 import { runAgentFeedbackReviewOperation } from "@/services/agent-feedback-review-service";
+import { runAgentFeedbackPlanHistoryOperation } from "@/services/agent-feedback-plan-history-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -90,7 +91,8 @@ async function planSummary(planId: string, includeText = false) {
   const reviewNeeded = plan.items.some((item) => ["needs_review", "stale"].includes(item.status));
   const ready = plan.items.some((item) => item.status === "evidence_ready");
   const unavailable = Boolean(plan.archivedAt) || plan.generationApproach === "legacy" || (plan.type !== "class_update" && plan.structureVersion === 1);
-  const next = unavailable ? ["teacher_review"]
+  const next = plan.archivedAt ? ["unarchive_plan"]
+    : unavailable ? ["teacher_review"]
     : running ? ["get_plan", "pause_generation"]
     : ["queued", "generating", "pause_requested", "paused"].includes(plan.status) ? ["continue_generation"]
     : failed ? ["retry_generation", "get_plan"]
@@ -101,7 +103,7 @@ async function planSummary(planId: string, includeText = false) {
     plan: {
       id: plan.id, status: plan.status, type: plan.type, displayName: plan.displayName,
       semesterId: plan.semesterId, classId: plan.classId, sessionId: plan.sessionId,
-      planRevision: plan.planRevision, generationApproach: plan.generationApproach,
+      planRevision: plan.planRevision, generationApproach: plan.generationApproach, archivedAt: plan.archivedAt,
       itemStatusCounts: counts,
       items: plan.items.map((item) => ({
         id: item.id, studentId: item.studentId, studentName: item.student?.name ?? null,
@@ -124,6 +126,9 @@ async function audit(operation: string, targetType: string, targetId: string) {
 }
 
 export async function runAgentOperation(input: AgentOperation) {
+  if (input.operation === "list_plans" || input.operation === "archive_plan" || input.operation === "unarchive_plan") {
+    return runAgentFeedbackPlanHistoryOperation(input);
+  }
   if (input.operation === "get_plan_item" || input.operation === "edit_plan_item") {
     return runAgentFeedbackReviewOperation(input);
   }

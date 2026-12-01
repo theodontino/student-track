@@ -601,19 +601,37 @@ export async function deleteFeedbackPlan(id: string, db: PrismaClient = prisma) 
   });
 }
 
-export async function archiveFeedbackPlan(id: string, db: PrismaClient = prisma) {
-  const plan = await db.feedbackPlan.findUnique({ where: { id }, select: { id: true, batchId: true, status: true, type: true, structureVersion: true } });
+export async function archiveFeedbackPlan(id: string, db: PrismaClient = prisma, expectedUpdatedAt?: string) {
+  const plan = await db.feedbackPlan.findUnique({ where: { id }, select: { id: true, batchId: true, status: true, type: true, structureVersion: true, archivedAt: true, updatedAt: true } });
   if (!plan) throw new ApiError("反馈计划不存在", 404, "not_found", false);
   if (plan.batchId) throw new ApiError("班级组子计划不能单独归档，请从班级组计划操作", 409, "conflict", false);
   if (!(plan.structureVersion === 1 && plan.type !== "class_update") && ["generating", "queued", "pause_requested"].includes(plan.status)) {
     throw new ApiError("生成中的反馈计划不能直接归档，请先暂停并等待进行中任务完成", 409, "conflict", false);
   }
+  if (expectedUpdatedAt) {
+    if (plan.archivedAt) return { ...await db.feedbackPlan.findUniqueOrThrow({ where: { id } }), duplicate: true };
+    if (plan.updatedAt.toISOString() !== expectedUpdatedAt) throw new ApiError("反馈计划已变化，请重新读取", 409, "conflict", false);
+    const changed = await db.feedbackPlan.updateMany({ where: { id, updatedAt: plan.updatedAt, archivedAt: null }, data: {
+      archivedAt: new Date(), updatedAt: new Date(Math.max(Date.now(), plan.updatedAt.getTime() + 1)),
+    } });
+    if (changed.count !== 1) throw new ApiError("反馈计划已变化，请重新读取", 409, "conflict", false);
+    return { ...await db.feedbackPlan.findUniqueOrThrow({ where: { id } }), duplicate: false };
+  }
   return db.feedbackPlan.update({ where: { id }, data: { archivedAt: new Date() } });
 }
 
-export async function unarchiveFeedbackPlan(id: string, db: PrismaClient = prisma) {
-  const plan = await db.feedbackPlan.findUnique({ where: { id }, select: { id: true, batchId: true } });
+export async function unarchiveFeedbackPlan(id: string, db: PrismaClient = prisma, expectedUpdatedAt?: string) {
+  const plan = await db.feedbackPlan.findUnique({ where: { id }, select: { id: true, batchId: true, archivedAt: true, updatedAt: true } });
   if (!plan) throw new ApiError("反馈计划不存在", 404, "not_found", false);
   if (plan.batchId) throw new ApiError("班级组子计划不能单独取消归档，请从班级组计划操作", 409, "conflict", false);
+  if (expectedUpdatedAt) {
+    if (!plan.archivedAt) return { ...await db.feedbackPlan.findUniqueOrThrow({ where: { id } }), duplicate: true };
+    if (plan.updatedAt.toISOString() !== expectedUpdatedAt) throw new ApiError("反馈计划已变化，请重新读取", 409, "conflict", false);
+    const changed = await db.feedbackPlan.updateMany({ where: { id, updatedAt: plan.updatedAt, archivedAt: plan.archivedAt }, data: {
+      archivedAt: null, updatedAt: new Date(Math.max(Date.now(), plan.updatedAt.getTime() + 1)),
+    } });
+    if (changed.count !== 1) throw new ApiError("反馈计划已变化，请重新读取", 409, "conflict", false);
+    return { ...await db.feedbackPlan.findUniqueOrThrow({ where: { id } }), duplicate: false };
+  }
   return db.feedbackPlan.update({ where: { id }, data: { archivedAt: null } });
 }
