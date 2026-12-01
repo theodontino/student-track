@@ -11,6 +11,7 @@ import { runAgentObservationOperation } from "@/services/agent-observation-servi
 import { runAgentSessionConfigurationOperation } from "@/services/agent-session-configuration-service";
 import { runAgentAcademicMaintenanceOperation } from "@/services/agent-academic-maintenance-service";
 import { runAgentRecycleOperation } from "@/services/agent-recycle-service";
+import { runAgentGroupLessonOperation } from "@/services/agent-group-lesson-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -151,6 +152,9 @@ export async function runAgentOperation(input: AgentOperation) {
   if (input.operation === "list_recycle_bin" || input.operation === "preview_recycle_scope"
     || input.operation === "recycle_scope" || input.operation === "restore_scope") {
     return runAgentRecycleOperation(input);
+  }
+  if (input.operation === "list_class_groups" || input.operation === "get_class_group" || input.operation === "get_group_lesson") {
+    return runAgentGroupLessonOperation(input);
   }
   if (input.operation === "list_semesters") {
     const semesters = await prisma.semester.findMany({

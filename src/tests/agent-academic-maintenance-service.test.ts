@@ -1,11 +1,14 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
+import { createEmptyLessonFeedbackMaterial } from "@/lib/feedback-materials";
+import { createClassGroup, createGroupLesson } from "@/services/group-lesson-service";
 
 let semesterId = "";
 let firstClassId = "";
 let secondClassId = "";
 let studentId = "";
+let groupId = "";
 
 afterAll(async () => {
   if (studentId) {
@@ -14,6 +17,7 @@ afterAll(async () => {
     await prisma.student.deleteMany({ where: { id: studentId } });
   }
   const classIds = [firstClassId, secondClassId].filter(Boolean);
+  if (groupId) await prisma.classGroup.deleteMany({ where: { id: groupId } });
   await prisma.systemLog.deleteMany({ where: { targetId: { in: classIds } } });
   await prisma.class.deleteMany({ where: { id: { in: classIds } } });
   if (semesterId) {
@@ -105,6 +109,17 @@ describe("agent academic maintenance", () => {
       .rejects.toMatchObject({ status: 409, code: "conflict" });
     expect(await runAgentOperation({ operation: "get_student", semesterId, studentId }))
       .toMatchObject({ resource: { labels: expect.arrayContaining([expect.objectContaining({ name: "test-agent-关注" })]) } });
+
+    const group = await createClassGroup(semesterId, { name: "合成共同课组", classIds: [firstClassId, secondClassId], leadClassId: firstClassId });
+    groupId = group.id;
+    const lesson = await createGroupLesson(groupId, { title: "合成共同讲次", sequence: 1, material: createEmptyLessonFeedbackMaterial() });
+    expect(await runAgentOperation({ operation: "list_class_groups", semesterId }))
+      .toMatchObject({ resource: { groups: expect.arrayContaining([expect.objectContaining({ id: groupId, classCount: 2, lessonCount: 1 })]) } });
+    expect(await runAgentOperation({ operation: "get_class_group", groupId }))
+      .toMatchObject({ resource: { classes: expect.arrayContaining([expect.objectContaining({ id: firstClassId })]),
+        lessons: expect.arrayContaining([expect.objectContaining({ id: lesson.id })]) } });
+    expect(await runAgentOperation({ operation: "get_group_lesson", lessonId: lesson.id }))
+      .toMatchObject({ resource: { groupId, sequence: 1, hasUnconfirmedChanges: true } });
 
     const classImpact = await runAgentOperation({ operation: "preview_recycle_scope", kind: "class", scopeId: secondClassId });
     const classImpactFingerprint = (classImpact.resource as { impactFingerprint: string }).impactFingerprint;
