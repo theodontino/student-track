@@ -15,6 +15,7 @@ import { prisma } from "@/lib/prisma";
 import { assertSemesterAvailable, assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { getFeedbackScriptMaterial } from "@/services/feedback-script-library-service";
 import { ServiceError } from "@/services/service-error";
+import { groupLessonLinkFingerprint } from "@/lib/group-lesson-link-fingerprint";
 
 import { invalidateFeedbackPlans } from "@/services/feedback-plan-invalidation-service";
 
@@ -338,7 +339,7 @@ export async function confirmGroupLesson(lessonId: string, db: PrismaClient = pr
   });
 }
 
-export async function linkGroupLessonSession(lessonId: string, raw: GroupLessonSessionWriteInput, db: PrismaClient = prisma) {
+export async function linkGroupLessonSession(lessonId: string, raw: GroupLessonSessionWriteInput, db: PrismaClient = prisma, expectedLinkFingerprint?: string) {
   const input = GroupLessonSessionWriteSchema.parse(raw);
   return db.$transaction(async (tx) => {
     const lesson = await tx.groupLesson.findUnique({
@@ -351,11 +352,25 @@ export async function linkGroupLessonSession(lessonId: string, raw: GroupLessonS
     if (!session) throw new ServiceError("课次不存在", 404);
     if (session.type === "CHECKPOINT") throw new ServiceError("检查点不能关联共同课", 409);
     await assertSessionAvailable(session.id, tx);
-    if (session.semesterId !== lesson.group.semesterId || !session.classId || !lesson.group.memberships.some((item) => item.classId === session.classId)) {
+    const existing = await tx.groupLessonSession.findUnique({ where: { sessionId: session.id }, select: {
+      groupLessonId: true, syncStatus: true, differenceSummary: true, comparable: true, updatedAt: true,
+    } });
+    if (session.semesterId !== lesson.group.semesterId || !session.classId
+      || (!lesson.group.memberships.some((item) => item.classId === session.classId) && existing?.groupLessonId !== lessonId)) {
       throw new ServiceError("课次不属于该班级组", 409);
     }
-    const existing = await tx.groupLessonSession.findUnique({ where: { sessionId: session.id }, select: { groupLessonId: true } });
     if (existing && existing.groupLessonId !== lessonId) throw new ServiceError("该课次已经关联其他共同课", 409);
+    const nextDifference = input.differenceSummary || null;
+    const nextComparable = input.syncStatus === "not_applicable" ? false : input.comparable;
+    if (expectedLinkFingerprint) {
+      if (existing && existing.syncStatus === input.syncStatus && existing.differenceSummary === nextDifference
+        && existing.comparable === nextComparable) {
+        return { ...await tx.groupLessonSession.findUniqueOrThrow({ where: { sessionId: session.id } }), duplicate: true };
+      }
+      if (groupLessonLinkFingerprint(session.id, existing) !== expectedLinkFingerprint) {
+        throw new ServiceError("共同课课次关联已变化，请重新读取", 409);
+      }
+    }
     const duplicate = await tx.groupLessonSession.findFirst({
       where: { groupLessonId: lessonId, sessionId: { not: session.id }, session: { classId: session.classId } },
       select: { id: true },
@@ -367,18 +382,18 @@ export async function linkGroupLessonSession(lessonId: string, raw: GroupLessonS
         groupLessonId: lessonId,
         sessionId: session.id,
         syncStatus: input.syncStatus,
-        differenceSummary: input.differenceSummary || null,
-        comparable: input.syncStatus === "not_applicable" ? false : input.comparable,
+        differenceSummary: nextDifference,
+        comparable: nextComparable,
       },
       update: {
         syncStatus: input.syncStatus,
-        differenceSummary: input.differenceSummary || null,
-        comparable: input.syncStatus === "not_applicable" ? false : input.comparable,
+        differenceSummary: nextDifference,
+        comparable: nextComparable,
         confirmedAt: new Date(),
       },
     });
     if (!existing) await invalidateSessionFeedbackPlans(session.id, tx);
-    return link;
+    return { ...link, duplicate: false };
   });
 }
 
@@ -531,7 +546,7 @@ export async function getSessionGroupProgress(sessionId: string, db: GroupLesson
   };
 }
 
-export async function setSessionGroupProgress(input: { sessionId: string; groupLessonId: string | null }, db: PrismaClient = prisma) {
+export async function setSessionGroupProgress(input: { sessionId: string; groupLessonId: string | null }, db: PrismaClient = prisma, expectedLinkFingerprint?: string) {
   await assertSessionAvailable(input.sessionId, db);
   return db.$transaction(async (tx) => {
     const session = await tx.classSession.findUnique({
@@ -546,6 +561,10 @@ export async function setSessionGroupProgress(input: { sessionId: string; groupL
           select: {
             id: true,
             groupLessonId: true,
+            syncStatus: true,
+            differenceSummary: true,
+            comparable: true,
+            updatedAt: true,
             groupLesson: { select: { groupId: true } },
           },
         },
@@ -553,6 +572,20 @@ export async function setSessionGroupProgress(input: { sessionId: string; groupL
     });
     if (!session?.classId) throw new ServiceError("课次不存在或未关联班级", 404);
     if (session.type === "CHECKPOINT") throw new ServiceError("检查点不能关联共同课", 409);
+    const sessionId = session.id;
+    async function result(duplicate: boolean) {
+      const progress = await getSessionGroupProgress(sessionId, tx);
+      const link = await tx.groupLessonSession.findUnique({ where: { sessionId }, select: {
+        groupLessonId: true, syncStatus: true, differenceSummary: true, comparable: true, updatedAt: true,
+      } });
+      return { progress, duplicate, linkFingerprint: groupLessonLinkFingerprint(sessionId, link) };
+    }
+    if ((session.groupLessonSession?.groupLessonId ?? null) === input.groupLessonId) {
+      return result(true);
+    }
+    if (expectedLinkFingerprint && groupLessonLinkFingerprint(session.id, session.groupLessonSession) !== expectedLinkFingerprint) {
+      throw new ServiceError("共同课课次关联已变化，请重新读取", 409);
+    }
     if (!input.groupLessonId) {
       const historicalGroupId = session.groupLessonSession?.groupLesson.groupId;
       const currentGroupId = session.class?.classGroupMembership?.groupId;
@@ -561,7 +594,7 @@ export async function setSessionGroupProgress(input: { sessionId: string; groupL
       }
       const removed = await tx.groupLessonSession.deleteMany({ where: { sessionId: session.id } });
       if (removed.count > 0) await invalidateSessionFeedbackPlans(session.id, tx);
-      return { progress: await getSessionGroupProgress(session.id, tx) };
+      return result(false);
     }
     const lesson = await tx.groupLesson.findUnique({
       where: { id: input.groupLessonId },
@@ -575,9 +608,6 @@ export async function setSessionGroupProgress(input: { sessionId: string; groupL
         historicalGroupId ? "历史课次只能在原班级组内调整共同进度" : "共同课不属于当前班级组",
         409,
       );
-    }
-    if (session.groupLessonSession?.groupLessonId === lesson.id) {
-      return { progress: await getSessionGroupProgress(session.id, tx) };
     }
     const duplicate = await tx.groupLessonSession.findFirst({
       where: { groupLessonId: lesson.id, sessionId: { not: session.id }, session: { classId: session.classId } },
@@ -599,7 +629,7 @@ export async function setSessionGroupProgress(input: { sessionId: string; groupL
       await tx.groupLessonSession.create({ data: { groupLessonId: lesson.id, sessionId: session.id, syncStatus: "synced", comparable: true } });
     }
     await invalidateSessionFeedbackPlans(session.id, tx);
-    return { progress: await getSessionGroupProgress(session.id, tx) };
+    return result(false);
   });
 }
 

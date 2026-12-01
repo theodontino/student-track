@@ -209,6 +209,20 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(updatedLesson.resource.title).toBe("合成共同讲次修订");
   expect((await call({ operation: "confirm_group_lesson", lessonId: sharedLesson.resource.id,
     expectedUpdatedAt: updatedLesson.resource.updatedAt })).resource.revision).toBe(1);
+  const sharedSession = await call({ operation: "create_session", semesterId: agentSemesterId, classId: agentClassId,
+    date: "2026-02-01", requestKey: "test-agent-workflow-group-session-20260201",
+    groupProgressIntent: { type: "independent" }, commonMaterialLessonNumber: null });
+  const unlinkedSession = await call({ operation: "get_session", sessionId: sharedSession.resource.id });
+  const linkedProgress = await call({ operation: "set_session_group_progress", sessionId: sharedSession.resource.id,
+    groupLessonId: sharedLesson.resource.id, expectedLinkFingerprint: unlinkedSession.resource.groupLessonLinkFingerprint });
+  expect(linkedProgress.resource.progress.status).toBe("linked");
+  expect((await call({ operation: "set_group_lesson_link_details", lessonId: sharedLesson.resource.id,
+    expectedLinkFingerprint: linkedProgress.resource.linkFingerprint,
+    link: { sessionId: sharedSession.resource.id, syncStatus: "partially_synced",
+      differenceSummary: "合成进度差异", comparable: false } })).resource.syncStatus).toBe("partially_synced");
+  const progressDetail = await call({ operation: "get_session_group_progress", sessionId: sharedSession.resource.id });
+  expect((await call({ operation: "set_session_group_progress", sessionId: sharedSession.resource.id,
+    groupLessonId: null, expectedLinkFingerprint: progressDetail.resource.linkFingerprint })).resource.progress.status).toBe("independent");
 
   const unsupported = await request.post(endpoint, { headers, data: { operation: "send", planId } });
   expect(unsupported.status()).toBe(400);

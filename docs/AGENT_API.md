@@ -33,6 +33,9 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `create_group_lesson` | `groupId`, `requestKey`, `lesson` | 建立一讲共同课草稿；空材料时沿用同号学期材料库，重试保持同一讲。 |
 | `update_group_lesson` | `lessonId`, `expectedUpdatedAt`, `changes` | 修改标题、讲次序号或材料草稿；已关联真实课次后不能改序号。 |
 | `confirm_group_lesson` | `lessonId`, `expectedUpdatedAt` | 将非空材料草稿确认为可复用的不可变修订；同稿重试返回原修订。 |
+| `get_session_group_progress` | `sessionId` | 按需读取课次当前或历史共同进度，并返回关联指纹。 |
+| `set_session_group_progress` | `sessionId`, `groupLessonId`, `expectedLinkFingerprint` | 将课次关联到允许的共同讲次、在原历史组内调整，或传 `null` 解除；解除前创建并校验备份。 |
+| `set_group_lesson_link_details` | `lessonId`, `expectedLinkFingerprint`, `link` | 明确保存真实课次的同步状态、差异说明和可比较性；同值重试不重复写入。 |
 | `list_classes` | `semesterId` | 当前学期班级、人数和课次数；可用 `limit`、`cursor` 分页。 |
 | `list_students` | `semesterId` | 在读学生的档案与班级归属；可用 `classId`、`scope: "all"`、`limit`、`cursor` 筛选分页。 |
 | `get_student` | `semesterId`, `studentId` | 学生档案、当前学期归属与标签；正文和历史另按需查询。 |
@@ -90,6 +93,9 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 班级组创建使用独立 `requestKey`；修改和删除前用 `get_class_group.updatedAt` 复核。修改须提交完整成员列表；直接删除只适用于没有共同讲次的组，并在删除前创建及校验数据库备份。组内班级的历史课次不会因为换组而改写。
 
 共同课创建也使用独立 `requestKey`。修改或确认前先读取 `get_group_lesson.updatedAt`；确认只冻结当前材料草稿，后续修改仍须建立新的确认修订，不能回写已经使用旧修订的反馈计划。
+
+调整真实课次的共同进度前，从 `get_session.groupLessonLinkFingerprint` 或 `get_session_group_progress.linkFingerprint` 读取当前关联指纹。若关联或同步信息已变化，须重新读取。历史课次只能在原班级组内调整共同讲次；解除不搬移评分、考勤、事件或反馈正文，并在执行前创建和校验数据库备份。
+同步状态修改使用 `set_group_lesson_link_details` 和同一关联指纹；状态不是 `synced` 时需填写差异说明。已关联的历史课次即使班级后来离组，仍可修订该原关联的同步信息。
 
 修改教师任务前先读取 `get_teacher_task`，将其 `updatedAt` 原样作为 `expectedUpdatedAt` 传回。如果教师或另一个 agent 已修改任务，接口返回冲突，调用方重新读取后再决定；任务状态变化会沿用现有反馈计划的审核失效规则。
 

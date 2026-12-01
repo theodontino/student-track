@@ -6,13 +6,16 @@ import type { GroupLessonCreateInput } from "@/lib/contracts/group-lessons";
 import { prisma } from "@/lib/prisma";
 import { assertSemesterAvailable } from "@/services/academic-scope-recycle-service";
 import { ServiceError } from "@/services/service-error";
-import { confirmGroupLesson, createClassGroup, createGroupLesson, deleteClassGroup, updateClassGroup, updateGroupLesson } from "@/services/group-lesson-service";
+import { confirmGroupLesson, createClassGroup, createGroupLesson, deleteClassGroup, linkGroupLessonSession, updateClassGroup, updateGroupLesson } from "@/services/group-lesson-service";
 import { createDatabaseBackup, verifyDatabaseBackup } from "@/services/database-backup-service";
+import { getSessionGroupProgress, setSessionGroupProgress } from "@/services/group-lesson-service";
+import { groupLessonLinkFingerprint } from "@/lib/group-lesson-link-fingerprint";
 
 type GroupAgentOperation = Extract<AgentOperation, { operation:
   "list_class_groups" | "get_class_group" | "get_group_lesson" |
   "create_class_group" | "update_class_group" | "delete_empty_class_group" |
-  "create_group_lesson" | "update_group_lesson" | "confirm_group_lesson"
+  "create_group_lesson" | "update_group_lesson" | "confirm_group_lesson" |
+  "get_session_group_progress" | "set_session_group_progress" | "set_group_lesson_link_details"
 }>;
 
 function stableId(requestKey: string) {
@@ -32,7 +35,7 @@ function groupResult(group: { id: string; semesterId: string; name: string; lead
     lessonIds: group.lessons.map((item) => item.id), duplicate };
 }
 
-async function audit(operation: string, targetType: "ClassGroup" | "GroupLesson", targetId: string) {
+async function audit(operation: string, targetType: "ClassGroup" | "GroupLesson" | "ClassSession", targetId: string) {
   await prisma.systemLog.create({ data: { action: `agent.${operation}`, targetType, targetId,
     detail: JSON.stringify({ origin: "agent" }) } }).catch(() => undefined);
 }
@@ -141,6 +144,36 @@ export async function runAgentGroupLessonOperation(input: GroupAgentOperation) {
       if (!duplicate) await audit(input.operation, "GroupLesson", input.lessonId);
       return completed(input.operation, { lessonId: input.lessonId, revision: revision.revision,
         confirmedAt: revision.confirmedAt, duplicate }, ["get_group_lesson"]);
+    }
+    if (input.operation === "get_session_group_progress") {
+      const resource = await prisma.$transaction(async (tx) => {
+        const progress = await getSessionGroupProgress(input.sessionId, tx);
+        const link = await tx.groupLessonSession.findUnique({ where: { sessionId: input.sessionId }, select: {
+          groupLessonId: true, syncStatus: true, differenceSummary: true, comparable: true, updatedAt: true,
+        } });
+        return { progress, linkFingerprint: groupLessonLinkFingerprint(input.sessionId, link) };
+      });
+      return completed(input.operation, resource, ["set_session_group_progress"]);
+    }
+    if (input.operation === "set_session_group_progress") {
+      if (input.groupLessonId === null) {
+        const link = await prisma.groupLessonSession.findUnique({ where: { sessionId: input.sessionId }, select: { id: true } });
+        if (link) {
+          const backup = await createDatabaseBackup({ prefix: "pre-agent-group-progress-unlink" });
+          await verifyDatabaseBackup(backup.backupPath);
+        }
+      }
+      const result = await setSessionGroupProgress({ sessionId: input.sessionId, groupLessonId: input.groupLessonId }, prisma, input.expectedLinkFingerprint);
+      if (!result.duplicate) await audit(input.operation, "ClassSession", input.sessionId);
+      return completed(input.operation, result, ["get_session_group_progress"]);
+    }
+    if (input.operation === "set_group_lesson_link_details") {
+      const link = await linkGroupLessonSession(input.lessonId, input.link, prisma, input.expectedLinkFingerprint);
+      if (!link.duplicate) await audit(input.operation, "ClassSession", input.link.sessionId);
+      return completed(input.operation, { sessionId: link.sessionId, groupLessonId: link.groupLessonId,
+        syncStatus: link.syncStatus, differenceSummary: link.differenceSummary, comparable: link.comparable,
+        confirmedAt: link.confirmedAt, updatedAt: link.updatedAt, duplicate: link.duplicate,
+        linkFingerprint: groupLessonLinkFingerprint(link.sessionId, link) }, ["get_session_group_progress"]);
     }
     if (input.operation === "list_class_groups") {
       await assertSemesterAvailable(input.semesterId);
