@@ -9,6 +9,7 @@ import { runAgentSessionFactOperation } from "@/services/agent-session-fact-serv
 import { runAgentDraftOperation } from "@/services/agent-draft-service";
 import { runAgentObservationOperation } from "@/services/agent-observation-service";
 import { runAgentSessionConfigurationOperation } from "@/services/agent-session-configuration-service";
+import { runAgentAcademicMaintenanceOperation } from "@/services/agent-academic-maintenance-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -141,12 +142,16 @@ export async function runAgentOperation(input: AgentOperation) {
   if (input.operation === "get_checkpoint_assessments" || input.operation === "save_checkpoint_assessments" || input.operation === "update_session_configuration") {
     return runAgentSessionConfigurationOperation(input);
   }
+  if (input.operation === "create_semester" || input.operation === "create_class" || input.operation === "create_student"
+    || input.operation === "transfer_student" || input.operation === "set_student_roster_status") {
+    return runAgentAcademicMaintenanceOperation(input);
+  }
   if (input.operation === "list_semesters") {
     const semesters = await prisma.semester.findMany({
       where: { deletedAt: null }, orderBy: { createdAt: "desc" },
       select: { id: true, name: true, startDate: true, endDate: true, classes: { where: { deletedAt: null }, select: { id: true, code: true, name: true } } },
     });
-    return response(input.operation, "completed", { semesters }, ["list_work"]);
+    return response(input.operation, "completed", { semesters }, ["create_semester", "get_semester", "list_work"]);
   }
 
   if (input.operation === "list_work") {
