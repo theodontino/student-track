@@ -21,6 +21,8 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("list_observations");
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("reapply_group_lesson_material");
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("delete_unconfirmed_group_lesson");
+  expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("get_transcript_workspace");
+  expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("get_teaching_summary");
   expect(catalog.requestSchema.oneOf.length).toBeGreaterThan(20);
   expect(catalog.outOfScope).toContain("send");
 
@@ -93,6 +95,19 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect((await call(sessionInput)).resource).toMatchObject({ id: session.id, idempotentReplay: true });
   const sessionDetail = await call({ operation: "get_session", sessionId: session.id });
   expect(sessionDetail.resource.code).toBe(session.code);
+  const library = await call({ operation: "get_script_library", semesterId: TEST_FIXTURE.semester.id, sessionCode: session.code });
+  expect(library.resource).toHaveProperty("recommendedLessonNumber");
+  const transcript = await call({ operation: "get_transcript_workspace", sessionId: session.id });
+  expect(transcript.resource.session.id).toBe(session.id);
+  expect(transcript.resource.draft).toBeNull();
+  const summary = await call({ operation: "get_teaching_summary", request: {
+    scope: { type: "session", sessionCode: session.code }, includeCommunications: false,
+  } });
+  expect(summary.resource.facts).toBeDefined();
+  const missingTranscriptConsent = await request.post(endpoint, { headers, data: {
+    operation: "analyze_transcript", sessionId: session.id, rawText: "合成课堂记录",
+  } });
+  expect(missingTranscriptConsent.status()).toBe(400);
   const sessions = await call({ operation: "list_sessions", semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id });
   expect(sessions.resource.sessions.some((item: { id: string }) => item.id === session.id)).toBe(true);
   const scoreInput = { operation: "submit_quick_scores", sessionId: session.id, scores: [{
@@ -104,6 +119,9 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(scoreFacts.resource.items).toEqual(expect.arrayContaining([
     expect.objectContaining({ studentId: TEST_FIXTURE.independentStudent.id, scoreA: 4 }),
   ]));
+  const metricHistory = await call({ operation: "get_student_metric_history",
+    semesterId: TEST_FIXTURE.semester.id, studentId: TEST_FIXTURE.independentStudent.id });
+  expect(Array.isArray(metricHistory.resource.items)).toBe(true);
   const attendanceInput = { operation: "set_attendance", sessionId: session.id,
     updates: [{ studentId: TEST_FIXTURE.independentStudent.id, present: false }] };
   expect((await call(attendanceInput)).resource.duplicate).toBe(false);
@@ -224,6 +242,17 @@ test("an external agent can recover one synthetic after-class workflow by stable
   const staleArchive = await request.post(endpoint, { headers, data: { operation: "archive_plan", planId,
     expectedUpdatedAt: beforeArchive.resource.updatedAt } });
   expect(staleArchive.status()).toBe(409);
+  const sourceForClone = await call({ operation: "get_plan", planId });
+  const cloneInput = { operation: "clone_plan_draft", planId,
+    requestKey: "test-agent-workflow-plan-clone-20260818",
+    expectedPlanRevision: sourceForClone.resource.planRevision, displayName: "合成修正计划" };
+  const cloned = await call(cloneInput);
+  expect(cloned.resource).toMatchObject({ basedOnPlanId: planId, status: "draft", duplicate: false });
+  expect((await call(cloneInput)).resource).toMatchObject({ id: cloned.resource.id, duplicate: true });
+  const changedClone = await request.post(endpoint, { headers, data: { ...cloneInput, displayName: "另一份修正计划" } });
+  expect(changedClone.status()).toBe(409);
+  const cloneDetail = await call({ operation: "get_plan", planId: cloned.resource.id });
+  expect(cloneDetail.resource.items.every((item: { finalTextHash: string | null }) => item.finalTextHash === null)).toBe(true);
 
   const groupInput = { operation: "create_class_group", requestKey: "test-agent-workflow-group-20260818",
     semesterId: agentSemesterId, group: { name: "合成并行班", classIds: [agentClassId, agentClassTwo.resource.id], leadClassId: agentClassId } };
@@ -277,4 +306,45 @@ test("an external agent can recover one synthetic after-class workflow by stable
 
   const unsupported = await request.post(endpoint, { headers, data: { operation: "send", planId } });
   expect(unsupported.status()).toBe(400);
+});
+
+test("an agent can recover and review a classroom transcript draft", async ({ request }) => {
+  const endpoint = "/api/agent/v1";
+  const call = async (data: Record<string, unknown>) => {
+    const response = await request.post(endpoint, { headers, data });
+    expect(response.ok(), JSON.stringify(await response.json())).toBeTruthy();
+    return response.json();
+  };
+  const semester = await call({ operation: "create_semester", requestKey: "test-agent-transcript-semester",
+    name: "合成逐字稿学期", startDate: "2026-01-01", endDate: "2026-12-31" });
+  const klass = await call({ operation: "create_class", requestKey: "test-agent-transcript-class",
+    semesterId: semester.resource.id, code: "TEST-AGENT-TRANSCRIPT" });
+  await call({ operation: "create_student", requestKey: "test-agent-transcript-student",
+    semesterId: semester.resource.id, classId: klass.resource.id, studentNumber: "TEST-AGENT-TRANSCRIPT-S1",
+    name: "张三", gender: "未知" });
+  const session = await call({ operation: "create_session", requestKey: "test-agent-transcript-session",
+    semesterId: semester.resource.id, classId: klass.resource.id, date: "2026-06-10" });
+  const rawText = "今天讲解关系式法。\n张三回答了物质的量的关系，老师请他补充单位。\n课后完成练习一。";
+  const analysis = await call({ operation: "analyze_transcript", sessionId: session.resource.id,
+    rawText, teacherAcknowledgedExternalProcessing: true });
+  expect(analysis.resource.analysisState).toBe("ready");
+  const workspace = await call({ operation: "get_transcript_workspace", sessionId: session.resource.id,
+    draftId: analysis.resource.draftId });
+  expect(workspace.resource.current).toBeNull();
+  const firstDraft = workspace.resource.draft;
+  expect(firstDraft.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  const edits = { lessonFacts: firstDraft.analysis.lessonFacts.map((fact: Record<string, unknown>) => ({
+    ...fact, text: "合成教师核对后的课堂内容",
+  })), studentEvents: firstDraft.analysis.studentEvents };
+  await call({ operation: "save_transcript_edits", sessionId: session.resource.id,
+    draftId: firstDraft.id, edits });
+  const stale = await request.post(endpoint, { headers, data: { operation: "review_transcript_draft",
+    draftId: firstDraft.id, action: "confirm", expectedFingerprint: firstDraft.fingerprint } });
+  expect(stale.status()).toBe(409);
+  const revised = await call({ operation: "get_transcript_workspace", sessionId: session.resource.id,
+    draftId: firstDraft.id });
+  await call({ operation: "review_transcript_draft", draftId: firstDraft.id,
+    action: "confirm", expectedFingerprint: revised.resource.draft.fingerprint });
+  const confirmed = await call({ operation: "get_transcript_workspace", sessionId: session.resource.id });
+  expect(confirmed.resource.current.lessonFacts[0].text).toBe("合成教师核对后的课堂内容");
 });
