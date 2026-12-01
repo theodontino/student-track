@@ -96,6 +96,15 @@ describe("agent academic maintenance", () => {
       .rejects.toMatchObject({ status: 409, code: "conflict" });
     const revisedStudent = await runAgentOperation({ operation: "get_student", semesterId, studentId });
     expect(revisedStudent).toMatchObject({ resource: { name: "李四", studentId: "TEST-AGENT-S1-NEW" } });
+    const labelsInput = { operation: "set_student_labels" as const, semesterId, studentId,
+      expectedUpdatedAt: (revisedStudent.resource as { updatedAt: Date }).updatedAt.toISOString(),
+      labelNames: ["test-agent-关注", "test-agent-课堂"] };
+    expect(await runAgentOperation(labelsInput)).toMatchObject({ resource: { duplicate: false, labels: ["test-agent-关注", "test-agent-课堂"] } });
+    expect(await runAgentOperation(labelsInput)).toMatchObject({ resource: { duplicate: true } });
+    await expect(runAgentOperation({ ...labelsInput, labelNames: [] }))
+      .rejects.toMatchObject({ status: 409, code: "conflict" });
+    expect(await runAgentOperation({ operation: "get_student", semesterId, studentId }))
+      .toMatchObject({ resource: { labels: expect.arrayContaining([expect.objectContaining({ name: "test-agent-关注" })]) } });
 
     const classImpact = await runAgentOperation({ operation: "preview_recycle_scope", kind: "class", scopeId: secondClassId });
     const classImpactFingerprint = (classImpact.resource as { impactFingerprint: string }).impactFingerprint;

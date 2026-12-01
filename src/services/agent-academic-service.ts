@@ -114,7 +114,7 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
       });
       if (!student) throw new ApiError("学生不存在", 404, "not_found", false);
       const { studentLabels, enrollments, ...profile } = student;
-      return completed(input.operation, { ...profile, enrollment: enrollments[0] ?? null, labels: studentLabels.map(({ label }) => label) }, ["update_student", "transfer_student", "set_student_roster_status", "list_sessions"]);
+      return completed(input.operation, { ...profile, enrollment: enrollments[0] ?? null, labels: studentLabels.map(({ label }) => label) }, ["update_student", "set_student_labels", "transfer_student", "set_student_roster_status", "list_sessions"]);
     }
 
     if (input.operation === "list_sessions") {

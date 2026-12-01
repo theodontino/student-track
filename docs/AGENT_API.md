@@ -33,6 +33,7 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `update_semester` | `semesterId`, `expectedProfileFingerprint`, `changes` | 修改学期名称或起止日期，须先 `get_semester` 读取资料指纹。 |
 | `update_class` | `classId`, `expectedProfileFingerprint`, `changes` | 修改班级编号或名称，须先 `get_class` 读取资料指纹。 |
 | `update_student` | `semesterId`, `studentId`, `expectedUpdatedAt`, `changes` | 修改学生全局档案的姓名、业务学号或性别，须先 `get_student` 读取修订时间。 |
+| `set_student_labels` | `semesterId`, `studentId`, `expectedUpdatedAt`, `labelNames` | 用完整标签名列表替换学生标签；空列表清空，须先 `get_student` 读取修订时间。 |
 | `list_recycle_bin` | 无 | 查询 30 天回收站中的班级和学期。 |
 | `preview_recycle_scope` | `kind`, `scopeId` | 读取班级或学期回收影响及 `impactFingerprint`。 |
 | `recycle_scope` | `kind`, `scopeId`, `expectedImpactFingerprint` | 影响未变化时移入 30 天回收站；重复调用返回 `duplicate: true`。 |
@@ -75,7 +76,7 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 
 创建学期、班级或学生时也必须为每个新建意图生成独立 `requestKey`，网络重试保持原键；同类型复用该键提交不同内容会返回冲突。`create_student.studentNumber` 是展示用的唯一业务学号，其他操作的 `studentId` 是内部稳定 ID。转班前从 `get_student.enrollment.classId` 读取 `expectedClassId`；修改名单状态前从 `get_student.enrollment.statusEffectiveAt` 读取 `expectedStatusEffectiveAt`。转班不改变名单状态或旧课次，状态修改不转班。
 
-修改学期或班级前，分别从 `get_semester` 或 `get_class` 读取 `profileFingerprint`；修改学生档案前从 `get_student` 读取 `updatedAt`。修改后指纹或时间不匹配会返回冲突。回收操作必须先调用 `preview_recycle_scope`，让 agent 呈现受影响记录数量，并带回 `impactFingerprint`；范围或数量变化时须重新预览。回收只是 30 天内可恢复的软删除；这里不提供永久清除。
+修改学期或班级前，分别从 `get_semester` 或 `get_class` 读取 `profileFingerprint`；修改学生档案或标签前从 `get_student` 读取 `updatedAt`。修改后指纹或时间不匹配会返回冲突。标签调用提交完整列表，不能只提交增量；内部关注标签仍不得进入家长反馈。回收操作必须先调用 `preview_recycle_scope`，让 agent 呈现受影响记录数量，并带回 `impactFingerprint`；范围或数量变化时须重新预览。回收只是 30 天内可恢复的软删除；这里不提供永久清除。
 
 修改教师任务前先读取 `get_teacher_task`，将其 `updatedAt` 原样作为 `expectedUpdatedAt` 传回。如果教师或另一个 agent 已修改任务，接口返回冲突，调用方重新读取后再决定；任务状态变化会沿用现有反馈计划的审核失效规则。
 
