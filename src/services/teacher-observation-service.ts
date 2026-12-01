@@ -103,6 +103,7 @@ export interface ListTeacherObservationOptions {
   studentIds?: string[];
   statuses?: ObservationStatus[];
   limit?: number;
+  cursor?: string;
 }
 
 export async function listTeacherObservations(
@@ -144,8 +145,9 @@ export async function listTeacherObservations(
         some: { communication: { session: availableSessionWhere } },
       },
     },
-    orderBy: [{ status: "asc" }, { lastDetectedAt: "desc" }],
+    orderBy: [{ status: "asc" }, { lastDetectedAt: "desc" }, { id: "desc" }],
     take: Math.max(1, Math.min(options.limit ?? 50, 1000)),
+    ...(options.cursor ? { cursor: { id: options.cursor }, skip: 1 } : {}),
     include: {
       student: {
         select: {
@@ -228,6 +230,7 @@ export async function updateTeacherObservationStatus(
   id: string,
   status: ObservationStatus,
   db: PrismaClient = prisma,
+  expectedStatusChangedAt?: string,
 ) {
   const validatedStatus = ObservationStatusSchema.parse(status);
   const current = await db.teacherObservation.findUnique({ where: { id } });
@@ -236,15 +239,19 @@ export async function updateTeacherObservationStatus(
   if (!visible) {
     throw new ApiError("观察所属范围位于回收站，当前不可用", 409, "scope_in_recycle_bin", false);
   }
+  if (expectedStatusChangedAt && current.statusChangedAt.toISOString() !== expectedStatusChangedAt) {
+    throw new ApiError("观察状态已变化，请重新读取", 409, "conflict", false);
+  }
   if (current.status === validatedStatus) {
     return visible;
   }
-  await db.$transaction([
-    db.teacherObservation.update({
-      where: { id },
-      data: { status: validatedStatus, statusChangedAt: new Date() },
-    }),
-    db.systemLog.create({
+  await db.$transaction(async (tx) => {
+    const changed = await tx.teacherObservation.updateMany({
+      where: { id, statusChangedAt: current.statusChangedAt },
+      data: { status: validatedStatus, statusChangedAt: new Date(Math.max(Date.now(), current.statusChangedAt.getTime() + 1)) },
+    });
+    if (changed.count !== 1) throw new ApiError("观察状态已变化，请重新读取", 409, "conflict", false);
+    await tx.systemLog.create({
       data: {
         action: "teacher_observation.status_changed",
         targetType: "TeacherObservation",
@@ -252,7 +259,7 @@ export async function updateTeacherObservationStatus(
         targetName: current.title,
         detail: JSON.stringify({ previousStatus: current.status, status: validatedStatus }),
       },
-    }),
-  ]);
+    });
+  });
   return (await listTeacherObservations({ observationId: id, statuses: [validatedStatus] }, db))[0] ?? null;
 }

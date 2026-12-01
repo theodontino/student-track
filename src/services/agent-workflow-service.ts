@@ -7,6 +7,7 @@ import { runAgentAcademicOperation } from "@/services/agent-academic-service";
 import { runAgentTeacherTaskOperation } from "@/services/agent-teacher-task-service";
 import { runAgentSessionFactOperation } from "@/services/agent-session-fact-service";
 import { runAgentDraftOperation } from "@/services/agent-draft-service";
+import { runAgentObservationOperation } from "@/services/agent-observation-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -132,6 +133,9 @@ export async function runAgentOperation(input: AgentOperation) {
   }
   if (input.operation === "list_drafts" || input.operation === "get_draft" || input.operation === "review_draft") {
     return runAgentDraftOperation(input);
+  }
+  if (input.operation === "list_observations" || input.operation === "get_observation" || input.operation === "set_observation_status") {
+    return runAgentObservationOperation(input);
   }
   if (input.operation === "list_semesters") {
     const semesters = await prisma.semester.findMany({

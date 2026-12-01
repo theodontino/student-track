@@ -3,6 +3,7 @@ import packageMetadata from "../../package.json";
 import { GroupProgressIntentSchema, SessionCreationRequestKeySchema } from "@/lib/contracts/session-creation";
 import { SessionConfigSchema } from "@/lib/session-semantics";
 import { DraftStructuredResultSchema } from "@/lib/contracts/classroom-parse";
+import { ObservationStatusSchema } from "@/lib/contracts/teaching-summary";
 
 const id = z.string().trim().min(1).max(200);
 const pageSize = z.number().int().min(1).max(100).optional();
@@ -30,6 +31,9 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("list_drafts"), status: z.enum(["pending", "confirmed", "rejected", "superseded"]).optional(), semesterId: id.optional(), classId: id.optional(), limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("get_draft"), draftId: id }),
   z.object({ operation: z.literal("review_draft"), draftId: id, action: z.enum(["confirm", "reject"]), expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/), edits: DraftStructuredResultSchema.optional() }),
+  z.object({ operation: z.literal("list_observations"), semesterId: id.optional(), classId: id.optional(), studentIds: z.array(id).min(1).max(100).optional(), statuses: z.array(ObservationStatusSchema).min(1).max(5).optional(), limit: pageSize, cursor: id.optional() }),
+  z.object({ operation: z.literal("get_observation"), observationId: id }),
+  z.object({ operation: z.literal("set_observation_status"), observationId: id, status: ObservationStatusSchema, expectedStatusChangedAt: z.iso.datetime() }),
   z.object({ operation: z.literal("list_teacher_tasks"), semesterId: id.optional(), classId: id.optional(), status: z.enum(["pending", "completed", "cancelled"]).optional(), limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("get_teacher_task"), taskId: id }),
   z.object({ operation: z.literal("set_teacher_task_status"), taskId: id, status: z.enum(["pending", "completed", "cancelled"]), expectedUpdatedAt: z.iso.datetime() }),
@@ -84,6 +88,9 @@ export const agentCapabilities = {
     { name: "list_drafts", input: { status: "pending | confirmed | rejected | superseded, default pending", semesterId: "optional", classId: "optional with semesterId", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read a bounded review queue without raw text", next: ["get_draft"] },
     { name: "get_draft", input: { draftId: "required" }, effect: "read one draft with raw text, parsed result and fingerprint", next: ["review_draft"] },
     { name: "review_draft", input: { draftId: "required", action: "confirm | reject", expectedFingerprint: "fingerprint from get_draft", edits: "optional reviewed structured result for pending confirmation" }, effect: "confirm or reject a pending draft once; re-read after an uncertain response", next: ["get_draft", "list_session_facts"] },
+    { name: "list_observations", input: { semesterId: "optional", classId: "optional with semesterId", studentIds: "optional 1..100 IDs", statuses: "optional new | read | deferred | handled | ignored", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read confirmed teacher communication observations with their evidence", next: ["get_observation"] },
+    { name: "get_observation", input: { observationId: "required" }, effect: "read one observation, evidence and status revision", next: ["set_observation_status"] },
+    { name: "set_observation_status", input: { observationId: "required", status: "new | read | deferred | handled | ignored", expectedStatusChangedAt: "revision from get_observation" }, effect: "change observation status only at the read revision; same-state retry is stable", next: ["get_observation"] },
     { name: "list_teacher_tasks", input: { semesterId: "optional", classId: "optional", status: "pending | completed | cancelled, default pending", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read teacher action list", next: ["get_teacher_task"] },
     { name: "get_teacher_task", input: { taskId: "required" }, effect: "read task details and revision", next: ["set_teacher_task_status"] },
     { name: "set_teacher_task_status", input: { taskId: "required", status: "pending | completed | cancelled", expectedUpdatedAt: "timestamp from get_teacher_task" }, effect: "change task state if its revision is current; same-state retry is stable", next: ["get_teacher_task"] },
