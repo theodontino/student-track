@@ -78,7 +78,10 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `get_intake` | `runId` | 材料状态、异常 ID/代码、已确认的反馈对象范围。 |
 | `confirm_intake` | `runId`, `studentIds` | 仅在运行没有任何异常时，确认事实和明确指定的 ACTIVE 学生范围；相同范围的重复调用返回原状态，换范围拒绝。 |
 | `create_plan` | `runId`, `requestKey`, `type`, `outputRequirement`, `generationApproach` | 从已确认运行建立或复用计划。`requestKey` 在重试时保持不变。 |
+| `list_plans` | 无 | 按学期、班级、课次、学生、日期、状态、归档状态和类型分页查找计划摘要；不返回正文。 |
 | `get_plan` | `planId` | 当前生成进度、各条目状态及下一步；需要可复核正文时附 `includeText: true`，轮询时默认不传正文。 |
+| `archive_plan` | `planId`, `expectedUpdatedAt` | 从活动历史隐藏计划，保留已生成、批准和导出记录；同状态重试不重复写入。 |
+| `unarchive_plan` | `planId`, `expectedUpdatedAt` | 将归档计划恢复到活动历史；同状态重试不重复写入。 |
 | `get_plan_item` | `itemId` | 按需读取单条反馈的正文、证据、结构、审核结果和 `itemRevision`，供 Agent 组织复核。 |
 | `edit_plan_item` | `itemId`, `patch.expectedItemRevision` | 在条目仍为所读修订时修改正文或结构并重新核验；不修改已批准、已导出的原文。结果须重读审核状态。 |
 | `start_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 启动未生成的条目；可附 `expectedPlanRevision` 防止基于旧计划操作。 |
@@ -112,6 +115,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 `review_draft` 前必须调用 `get_draft` 并复核原文与解析结果，再原样传回 `fingerprint`。普通草案确认后重发相同请求不会再次写入；接口返回当前已处理状态，调用方应重新读取。确认产生的 `warnings` 会使状态变为 `needs_attention`，不能把部分写入当作完全成功。企微草案仍受 Full 版能力限制；逐字稿草案和课堂文本解析仍有独立入口，不能用此操作替代。
 
 反馈生成后，从 `get_plan.items[].id` 取得条目 ID，再用 `get_plan_item` 按需读取证据、审核问题和正文。`edit_plan_item` 使用该条目的 `itemRevision`；修订号已变化时返回冲突，调用方重新读取后再决定。修改正文会重新运行现有程序核验；它不是批准，也不产生导出或家长发送。
+
+`list_plans` 的 `cursor` 只用于相同筛选条件，默认只列未归档计划。归档或取消归档前从 `get_plan.updatedAt` 取得修订时间；计划已变化时返回冲突，调用方重新读取。归档不删除正文或历史，生成中的计划仍按现有规则先暂停并等待完成。
 
 调用方在扫描收件箱或启动生成前，必须向教师显示“材料或学生反馈上下文可能交给当前配置的外部模型，数据可能离开本机”，得到授权后才传 `teacherAcknowledgedExternalProcessing: true`。这个字段记录调用方已完成提示的声明；Student Track 不接管外部 agent 的界面，也不代替教师判断材料是否适合提交。
 

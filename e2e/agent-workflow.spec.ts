@@ -192,6 +192,25 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(current.next).toContain("teacher_review");
   expect((await call({ operation: "start_generation", planId, teacherAcknowledgedExternalProcessing: true })).resource.duplicate).toBe(true);
   expect((await call({ operation: "continue_generation", planId, teacherAcknowledgedExternalProcessing: true })).resource.duplicate).toBe(true);
+  const history = await call({ operation: "list_plans", semesterId: TEST_FIXTURE.semester.id, limit: 10 });
+  expect(history.resource.plans).toEqual(expect.arrayContaining([expect.objectContaining({ id: planId })]));
+  const beforeArchive = await call({ operation: "get_plan", planId });
+  const archivedPlan = await call({ operation: "archive_plan", planId,
+    expectedUpdatedAt: beforeArchive.resource.updatedAt });
+  expect(archivedPlan.resource.archivedAt).toBeTruthy();
+  const archivedDetail = await call({ operation: "get_plan", planId, includeText: true });
+  expect(archivedDetail.resource.items[0].finalText).toBe(editedItem.resource.finalText);
+  expect((await call({ operation: "archive_plan", planId,
+    expectedUpdatedAt: beforeArchive.resource.updatedAt })).resource.duplicate).toBe(true);
+  expect((await call({ operation: "list_plans", semesterId: TEST_FIXTURE.semester.id, archived: false })).resource.plans)
+    .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: planId })]));
+  expect((await call({ operation: "list_plans", semesterId: TEST_FIXTURE.semester.id, archived: true })).resource.plans)
+    .toEqual(expect.arrayContaining([expect.objectContaining({ id: planId })]));
+  expect((await call({ operation: "unarchive_plan", planId,
+    expectedUpdatedAt: archivedPlan.resource.updatedAt })).resource.archivedAt).toBeNull();
+  const staleArchive = await request.post(endpoint, { headers, data: { operation: "archive_plan", planId,
+    expectedUpdatedAt: beforeArchive.resource.updatedAt } });
+  expect(staleArchive.status()).toBe(409);
 
   const groupInput = { operation: "create_class_group", requestKey: "test-agent-workflow-group-20260818",
     semesterId: agentSemesterId, group: { name: "合成并行班", classIds: [agentClassId, agentClassTwo.resource.id], leadClassId: agentClassId } };
