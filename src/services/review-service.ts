@@ -24,6 +24,7 @@ import { restrictStepResultToTeacherObservations } from "@/services/step-classro
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { assertProductCapability } from "@/lib/product-capability-guard";
 import { STEP_BRIDGE_RECEIPT_V1 } from "@/lib/contracts/step-direct-bridge";
+import { draftFingerprint } from "@/lib/draft-fingerprint";
 import { reviewTranscriptDraft } from "@/services/classroom-transcript-service";
 
 type ReviewAction = "confirm" | "reject";
@@ -37,6 +38,7 @@ interface ProcessDraftInput {
   draftId: string;
   action: ReviewAction;
   edits?: unknown;
+  expectedFingerprint?: string;
   /** The UI's selected semester, used to prevent confirming a draft in another term. */
   semesterId?: string;
 }
@@ -196,6 +198,9 @@ export async function processDraftReview(input: ProcessDraftInput, db: ReviewDb 
   const transactionBody = async (tx: Prisma.TransactionClient) => {
     const draft = await tx.draftRecord.findUnique({ where: { id: input.draftId } });
     if (!draft) throw new ServiceError("草稿不存在", 404);
+    if (input.expectedFingerprint && draftFingerprint(draft) !== input.expectedFingerprint) {
+      throw new ServiceError("草案内容已变化，请重新读取后复核", 409);
+    }
     if (draft.kind === "classroom_transcript") return reviewTranscriptDraft(input, draft, tx);
     const stepBridgeTransfer = await tx.stepBridgeTransfer.findUnique({
       where: { draftId: draft.id },

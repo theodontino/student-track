@@ -11,7 +11,7 @@ STUDENT_TRACK_AGENT_ENABLED=1
 STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 ```
 
-重启进程后，agent 使用 `Authorization: Bearer <token>` 请求 `http://127.0.0.1:3000/api/agent/v1`。Token 只能放在请求头，不写入 URL、任务正文、日志或仓库。`GET` 返回当前能力目录；`POST` 接收一个 JSON 操作。接口仅在原有回环来源检查之后运行，不能作为公网接口部署。关闭入口只需移除启用变量或设置为 `0`，网页工作流继续使用原有 Service。
+重启进程后，agent 使用 `Authorization: Bearer <token>` 请求 `http://127.0.0.1:3000/api/agent/v1`。Token 只能放在请求头，不写入 URL、任务正文、日志或仓库。`GET` 返回当前能力目录；`POST` 接收一个 JSON 操作，且必须附 `X-ST-Agent-Data-Disclosure: acknowledged`。调用方在首次业务请求前应向教师说明：返回的学生资料或草案原文可能进入 agent 配置的外部模型，并可能离开本机；该请求头是调用方已完成说明的声明，并不证明教师实际看到了提示。缺失时业务请求被拒绝。接口仅在原有回环来源检查之后运行，不能作为公网接口部署。关闭入口只需移除启用变量或设置为 `0`，网页工作流继续使用原有 Service。
 
 这个 Token 授权的是当前本机 Agent 入口的全部列出操作。配置它等于把相应课后事实、学生范围和反馈草稿委托给持有 Token 的本地 agent。当前网页的其他本地 API 仍沿用原有单机信任边界，Token 不是对整个 Student Track 的账户隔离。
 
@@ -30,6 +30,12 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `get_session` | `sessionId` | 课次结构、指标配置、共同课关联和事实条数，不返回事实正文。 |
 | `preview_session_creation` | `semesterId` | 建课前的班级组进度选项；可用 `classId`、`date`。 |
 | `create_session` | `semesterId`, `requestKey` | 按预览后的选择原子建立课次及初始名单；可用 `classId`、`date`、`groupProgressIntent`、`commonMaterialLessonNumber`、`config`。同一键重复请求返回原课次，内容不同则拒绝。 |
+| `list_session_facts` | `sessionId`, `kind` | 分页读取已确认的 `scores`、`attendance`、`events` 或 `communications`；事件原文只在 `includeRawText: true` 时返回。 |
+| `submit_quick_scores` | `sessionId`, `scores` | 原子写入评分、课堂备注和可选考勤；相同内容重试返回 `duplicate: true`，不会新增评分历史。 |
+| `set_attendance` | `sessionId`, `updates` | 更新至少一名学生的考勤和衍生 D；相同内容重试返回 `duplicate: true`。 |
+| `list_drafts` | 无 | 按状态、学期、班级分页读取草案摘要；不包含原文，逐字稿草案走独立流程。 |
+| `get_draft` | `draftId` | 按需返回单份草案原文、结构化结果和内容指纹。 |
+| `review_draft` | `draftId`, `action`, `expectedFingerprint` | 仅处理仍待复核、内容指纹未变化的草案；确认可附 `edits`，拒绝不得附修改。处理后先重读状态再决定后续动作。 |
 | `list_teacher_tasks` | 无 | 默认读取待办；可用 `semesterId`、`classId`、`status`、`limit`、`cursor` 筛选分页。 |
 | `get_teacher_task` | `taskId` | 任务详情与 `updatedAt` 修订时间。 |
 | `set_teacher_task_status` | `taskId`, `status`, `expectedUpdatedAt` | 在任务仍为所读修订时改为 `pending`、`completed` 或 `cancelled`；同状态重复请求返回 `duplicate: true`。 |
@@ -49,6 +55,10 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 列表操作的 `cursor` 是上一页返回的 `nextCursor`，只适用于相同筛选条件。`requestKey` 应由调用方为一次建课意图生成并在网络重试时保持不变；新课次使用新键。`get_student`、`get_session` 先只提供定位和状态，需要详细历史或事实时继续使用后续模块操作，不把简略资源当作完整业务记录。
 
 修改教师任务前先读取 `get_teacher_task`，将其 `updatedAt` 原样作为 `expectedUpdatedAt` 传回。如果教师或另一个 agent 已修改任务，接口返回冲突，调用方重新读取后再决定；任务状态变化会沿用现有反馈计划的审核失效规则。
+
+`list_session_facts` 的 `kind` 一次只查一类事实，`cursor` 仅用于同一课次和类别。`submit_quick_scores` 的每个 `scores` 条目至少要有评分或备注；A/B/C 的有效范围及检查点只读规则继续由原有 Service 校验。评分、备注和考勤的同值重试不会反复生成历史或使反馈计划失效；实际内容变化仍会触发原有失效规则。
+
+`review_draft` 前必须调用 `get_draft` 并复核原文与解析结果，再原样传回 `fingerprint`。普通草案确认后重发相同请求不会再次写入；接口返回当前已处理状态，调用方应重新读取。确认产生的 `warnings` 会使状态变为 `needs_attention`，不能把部分写入当作完全成功。企微草案仍受 Full 版能力限制；逐字稿草案和课堂文本解析仍有独立入口，不能用此操作替代。
 
 调用方在扫描收件箱或启动生成前，必须向教师显示“材料或学生反馈上下文可能交给当前配置的外部模型，数据可能离开本机”，得到授权后才传 `teacherAcknowledgedExternalProcessing: true`。这个字段记录调用方已完成提示的声明；Student Track 不接管外部 agent 的界面，也不代替教师判断材料是否适合提交。
 

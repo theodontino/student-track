@@ -2,10 +2,17 @@ import { z } from "zod";
 import packageMetadata from "../../package.json";
 import { GroupProgressIntentSchema, SessionCreationRequestKeySchema } from "@/lib/contracts/session-creation";
 import { SessionConfigSchema } from "@/lib/session-semantics";
+import { DraftStructuredResultSchema } from "@/lib/contracts/classroom-parse";
 
 const id = z.string().trim().min(1).max(200);
 const pageSize = z.number().int().min(1).max(100).optional();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const attendanceEntry = z.object({ studentId: id, present: z.boolean() });
+const quickScoreEntry = z.object({
+  studentId: id, scoreA: z.number().finite().nullable().optional(),
+  scoreB: z.number().finite().nullable().optional(), scoreC: z.number().finite().nullable().optional(),
+  note: z.string().trim().min(1).max(2000).optional(),
+});
 
 export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("list_semesters") }),
@@ -17,6 +24,12 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("get_session"), sessionId: id }),
   z.object({ operation: z.literal("preview_session_creation"), semesterId: id, classId: id.optional(), date: date.optional() }),
   z.object({ operation: z.literal("create_session"), semesterId: id, classId: id.optional(), date: date.optional(), requestKey: SessionCreationRequestKeySchema, groupProgressIntent: GroupProgressIntentSchema.optional(), commonMaterialLessonNumber: z.number().int().min(1).max(1000).nullable().optional(), config: SessionConfigSchema.optional() }),
+  z.object({ operation: z.literal("list_session_facts"), sessionId: id, kind: z.enum(["scores", "attendance", "events", "communications"]), limit: pageSize, cursor: id.optional(), includeRawText: z.boolean().optional() }),
+  z.object({ operation: z.literal("submit_quick_scores"), sessionId: id, scores: z.array(quickScoreEntry).min(1).max(100), attendances: z.array(attendanceEntry).max(100).optional() }),
+  z.object({ operation: z.literal("set_attendance"), sessionId: id, updates: z.array(attendanceEntry).min(1).max(100) }),
+  z.object({ operation: z.literal("list_drafts"), status: z.enum(["pending", "confirmed", "rejected", "superseded"]).optional(), semesterId: id.optional(), classId: id.optional(), limit: pageSize, cursor: id.optional() }),
+  z.object({ operation: z.literal("get_draft"), draftId: id }),
+  z.object({ operation: z.literal("review_draft"), draftId: id, action: z.enum(["confirm", "reject"]), expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/), edits: DraftStructuredResultSchema.optional() }),
   z.object({ operation: z.literal("list_teacher_tasks"), semesterId: id.optional(), classId: id.optional(), status: z.enum(["pending", "completed", "cancelled"]).optional(), limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("get_teacher_task"), taskId: id }),
   z.object({ operation: z.literal("set_teacher_task_status"), taskId: id, status: z.enum(["pending", "completed", "cancelled"]), expectedUpdatedAt: z.iso.datetime() }),
@@ -38,6 +51,8 @@ export const agentCapabilities = {
   version: "student-track.agent.v1",
   productVersion: packageMetadata.version,
   boundary: "local-loopback",
+  requiredHeaders: { POST: { "X-ST-Agent-Data-Disclosure": "acknowledged after teacher disclosure" } },
+  dataDisclosure: "Before any business POST, tell the teacher that returned student data or draft text may enter the agent's configured external model and may leave this computer.",
   requestSchema: z.toJSONSchema(AgentOperationSchema, { io: "input" }),
   states: {
     completed: "operation completed or returned a stable existing result",
@@ -63,6 +78,12 @@ export const agentCapabilities = {
     { name: "get_session", input: { sessionId: "required internal ID" }, effect: "read", next: ["list_work", "preview_session_creation"] },
     { name: "preview_session_creation", input: { semesterId: "required", classId: "optional", date: "YYYY-MM-DD, optional" }, effect: "read class/group progress choices", next: ["create_session"] },
     { name: "create_session", input: { semesterId: "required", classId: "optional; omit for school-wide session", date: "YYYY-MM-DD, optional", requestKey: "stable retry identity", groupProgressIntent: "required when group choice is ambiguous", commonMaterialLessonNumber: "optional 1..1000 or null", config: "optional session type and metric configuration" }, effect: "create or reuse one session and its initial roster", next: ["get_session", "list_work"] },
+    { name: "list_session_facts", input: { sessionId: "required", kind: "scores | attendance | events | communications", limit: "1..100, default 50", cursor: "optional nextCursor", includeRawText: "optional for event evidence" }, effect: "read one page of confirmed session facts", next: ["submit_quick_scores", "set_attendance"] },
+    { name: "submit_quick_scores", input: { sessionId: "required", scores: "1..100 score or note entries", attendances: "optional 0..100 updates in same transaction" }, effect: "write scores, notes and optional attendance; same-value retry is a no-op", next: ["list_session_facts"] },
+    { name: "set_attendance", input: { sessionId: "required", updates: "1..100 student attendance updates" }, effect: "write attendance and derived D scores; same-value retry is a no-op", next: ["list_session_facts"] },
+    { name: "list_drafts", input: { status: "pending | confirmed | rejected | superseded, default pending", semesterId: "optional", classId: "optional with semesterId", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read a bounded review queue without raw text", next: ["get_draft"] },
+    { name: "get_draft", input: { draftId: "required" }, effect: "read one draft with raw text, parsed result and fingerprint", next: ["review_draft"] },
+    { name: "review_draft", input: { draftId: "required", action: "confirm | reject", expectedFingerprint: "fingerprint from get_draft", edits: "optional reviewed structured result for pending confirmation" }, effect: "confirm or reject a pending draft once; re-read after an uncertain response", next: ["get_draft", "list_session_facts"] },
     { name: "list_teacher_tasks", input: { semesterId: "optional", classId: "optional", status: "pending | completed | cancelled, default pending", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read teacher action list", next: ["get_teacher_task"] },
     { name: "get_teacher_task", input: { taskId: "required" }, effect: "read task details and revision", next: ["set_teacher_task_status"] },
     { name: "set_teacher_task_status", input: { taskId: "required", status: "pending | completed | cancelled", expectedUpdatedAt: "timestamp from get_teacher_task" }, effect: "change task state if its revision is current; same-state retry is stable", next: ["get_teacher_task"] },

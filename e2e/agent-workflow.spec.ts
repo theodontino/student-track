@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { TEST_FIXTURE } from "../scripts/test-fixture-data";
 
-const headers = { Authorization: "Bearer test-agent-token-0123456789abcdef0123456789" };
+const tokenHeader = { Authorization: "Bearer test-agent-token-0123456789abcdef0123456789" };
+const headers = { ...tokenHeader, "X-ST-Agent-Data-Disclosure": "acknowledged" };
 
 test("an external agent can recover one synthetic after-class workflow by stable IDs", async ({ request }) => {
   const endpoint = "/api/agent/v1";
@@ -13,6 +14,8 @@ test("an external agent can recover one synthetic after-class workflow by stable
 
   expect((await request.get(endpoint)).status()).toBe(401);
   const catalog = await (await request.get(endpoint, { headers })).json();
+  const missingDisclosure = await request.post(endpoint, { headers: tokenHeader, data: { operation: "list_semesters" } });
+  expect(missingDisclosure.status()).toBe(400);
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("prepare_intake");
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("list_teacher_tasks");
   expect(catalog.requestSchema.oneOf.length).toBeGreaterThan(20);
@@ -47,6 +50,31 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(sessionDetail.resource.code).toBe(session.code);
   const sessions = await call({ operation: "list_sessions", semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id });
   expect(sessions.resource.sessions.some((item: { id: string }) => item.id === session.id)).toBe(true);
+  const scoreInput = { operation: "submit_quick_scores", sessionId: session.id, scores: [{
+    studentId: TEST_FIXTURE.independentStudent.id, scoreA: 4, note: "合成课堂练习已完成",
+  }] };
+  expect((await call(scoreInput)).resource.duplicate).toBe(false);
+  expect((await call(scoreInput)).resource.duplicate).toBe(true);
+  const scoreFacts = await call({ operation: "list_session_facts", sessionId: session.id, kind: "scores" });
+  expect(scoreFacts.resource.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ studentId: TEST_FIXTURE.independentStudent.id, scoreA: 4 }),
+  ]));
+  const attendanceInput = { operation: "set_attendance", sessionId: session.id,
+    updates: [{ studentId: TEST_FIXTURE.independentStudent.id, present: false }] };
+  expect((await call(attendanceInput)).resource.duplicate).toBe(false);
+  expect((await call(attendanceInput)).resource.duplicate).toBe(true);
+  const attendanceFacts = await call({ operation: "list_session_facts", sessionId: session.id, kind: "attendance" });
+  expect(attendanceFacts.resource.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ studentId: TEST_FIXTURE.independentStudent.id, present: false }),
+  ]));
+  const draftQueue = await call({ operation: "list_drafts", status: "pending", semesterId: TEST_FIXTURE.semester.id });
+  expect(draftQueue.resource.drafts.some((item: { id: string }) => item.id === TEST_FIXTURE.draft.id)).toBe(true);
+  const draft = await call({ operation: "get_draft", draftId: TEST_FIXTURE.draft.id });
+  expect(draft.resource.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  const staleReview = await request.post(endpoint, { headers, data: {
+    operation: "review_draft", draftId: TEST_FIXTURE.draft.id, action: "confirm", expectedFingerprint: "0".repeat(64),
+  } });
+  expect(staleReview.status()).toBe(409);
 
   const work = await call({ operation: "list_work", semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id });
   expect(work.resource.sessions.some((item: { id: string; next: string }) => item.id === session.id && item.next === "prepare_intake")).toBe(true);
