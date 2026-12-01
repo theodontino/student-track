@@ -108,26 +108,46 @@ export async function listSemesterClassGroups(semesterId: string, db: GroupLesso
   return groups.filter((group) => group.memberships.length > 0).map(groupView);
 }
 
-export async function createClassGroup(semesterId: string, raw: ClassGroupWriteInput, db: PrismaClient = prisma) {
+export async function createClassGroup(semesterId: string, raw: ClassGroupWriteInput, db: PrismaClient = prisma, stableId?: string) {
   const input = ClassGroupWriteSchema.parse(raw);
   return db.$transaction(async (tx) => {
     await assertSemesterAvailable(semesterId, tx);
     await assertClassesAvailable(tx, semesterId, input.classIds);
     const group = await tx.classGroup.create({
-      data: { semesterId, name: input.name, leadClassId: input.leadClassId, memberships: { create: input.classIds.map((classId) => ({ classId })) } },
+      data: { ...(stableId ? { id: stableId } : {}), semesterId, name: input.name, leadClassId: input.leadClassId,
+        memberships: { create: input.classIds.map((classId) => ({ classId })) } },
       include: groupInclude,
     });
     return groupView(group);
   });
 }
 
-export async function updateClassGroup(groupId: string, raw: ClassGroupWriteInput, db: PrismaClient = prisma) {
+export async function updateClassGroup(groupId: string, raw: ClassGroupWriteInput, db: PrismaClient = prisma, expectedUpdatedAt?: string) {
   const input = ClassGroupWriteSchema.parse(raw);
   return db.$transaction(async (tx) => {
-    const existing = await tx.classGroup.findUnique({ where: { id: groupId }, select: { id: true, semesterId: true } });
+    const existing = await tx.classGroup.findUnique({ where: { id: groupId }, select: {
+      id: true, semesterId: true, name: true, leadClassId: true, updatedAt: true,
+      memberships: { select: { classId: true } },
+    } });
     if (!existing) throw new ServiceError("班级组不存在", 404);
     await assertSemesterAvailable(existing.semesterId, tx);
+    if (expectedUpdatedAt) {
+      const sameMembers = existing.memberships.length === input.classIds.length
+        && existing.memberships.every((item) => input.classIds.includes(item.classId));
+      if (existing.name === input.name && existing.leadClassId === input.leadClassId && sameMembers) {
+        const unchanged = await tx.classGroup.findUniqueOrThrow({ where: { id: groupId }, include: groupInclude });
+        return groupView(unchanged);
+      }
+      if (existing.updatedAt.toISOString() !== expectedUpdatedAt) throw new ServiceError("班级组资料已变化，请重新读取", 409);
+    }
     await assertClassesAvailable(tx, existing.semesterId, input.classIds, groupId);
+    if (expectedUpdatedAt) {
+      const changed = await tx.classGroup.updateMany({ where: { id: groupId, updatedAt: existing.updatedAt }, data: {
+        name: input.name, leadClassId: input.leadClassId,
+        updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)),
+      } });
+      if (changed.count !== 1) throw new ServiceError("班级组资料已变化，请重新读取", 409);
+    }
     await tx.classGroupMembership.deleteMany({ where: { groupId, classId: { notIn: input.classIds } } });
     for (const classId of input.classIds) {
       await tx.classGroupMembership.upsert({
@@ -136,18 +156,30 @@ export async function updateClassGroup(groupId: string, raw: ClassGroupWriteInpu
         update: { groupId },
       });
     }
-    const group = await tx.classGroup.update({ where: { id: groupId }, data: { name: input.name, leadClassId: input.leadClassId }, include: groupInclude });
+    const group = expectedUpdatedAt
+      ? await tx.classGroup.findUniqueOrThrow({ where: { id: groupId }, include: groupInclude })
+      : await tx.classGroup.update({ where: { id: groupId }, data: { name: input.name, leadClassId: input.leadClassId }, include: groupInclude });
     return groupView(group);
   });
 }
 
-export async function deleteClassGroup(groupId: string, db: PrismaClient = prisma) {
-  const group = await db.classGroup.findUnique({ where: { id: groupId }, select: { id: true, semesterId: true, _count: { select: { lessons: true } } } });
-  if (!group) throw new ServiceError("班级组不存在", 404);
-  await assertSemesterAvailable(group.semesterId, db);
-  if (group._count.lessons > 0) throw new ServiceError("班级组已有共同课，不能直接删除", 409);
-  await db.classGroup.delete({ where: { id: groupId } });
-  return { success: true };
+export async function deleteClassGroup(groupId: string, db: PrismaClient = prisma, expectedUpdatedAt?: string) {
+  return db.$transaction(async (tx) => {
+    const group = await tx.classGroup.findUnique({ where: { id: groupId }, select: {
+      id: true, semesterId: true, updatedAt: true, _count: { select: { lessons: true } },
+    } });
+    if (!group) throw new ServiceError("班级组不存在", 404);
+    await assertSemesterAvailable(group.semesterId, tx);
+    if (expectedUpdatedAt && group.updatedAt.toISOString() !== expectedUpdatedAt) throw new ServiceError("班级组资料已变化，请重新读取", 409);
+    if (group._count.lessons > 0) throw new ServiceError("班级组已有共同课，不能直接删除", 409);
+    if (expectedUpdatedAt) {
+      const deleted = await tx.classGroup.deleteMany({ where: { id: groupId, updatedAt: group.updatedAt } });
+      if (deleted.count !== 1) throw new ServiceError("班级组资料已变化，请重新读取", 409);
+    } else {
+      await tx.classGroup.delete({ where: { id: groupId } });
+    }
+    return { success: true };
+  });
 }
 
 export async function createGroupLesson(groupId: string, raw: GroupLessonCreateInput, db: PrismaClient = prisma) {

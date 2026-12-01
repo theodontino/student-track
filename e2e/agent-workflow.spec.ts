@@ -179,6 +179,20 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect((await call({ operation: "start_generation", planId, teacherAcknowledgedExternalProcessing: true })).resource.duplicate).toBe(true);
   expect((await call({ operation: "continue_generation", planId, teacherAcknowledgedExternalProcessing: true })).resource.duplicate).toBe(true);
 
+  const groupInput = { operation: "create_class_group", requestKey: "test-agent-workflow-group-20260818",
+    semesterId: agentSemesterId, group: { name: "合成并行班", classIds: [agentClassId, agentClassTwo.resource.id], leadClassId: agentClassId } };
+  const agentGroup = await call(groupInput);
+  const groupId = agentGroup.resource.id as string;
+  expect((await call(groupInput)).resource).toMatchObject({ id: groupId, duplicate: true });
+  expect((await call({ operation: "list_class_groups", semesterId: agentSemesterId })).resource.groups)
+    .toEqual(expect.arrayContaining([expect.objectContaining({ id: groupId })]));
+  const groupDetail = await call({ operation: "get_class_group", groupId });
+  const revisedGroup = await call({ operation: "update_class_group", groupId, expectedUpdatedAt: groupDetail.resource.updatedAt,
+    group: { name: "合成并行班修订", classIds: [agentClassId, agentClassTwo.resource.id], leadClassId: agentClassTwo.resource.id } });
+  expect(revisedGroup.resource.leadClassId).toBe(agentClassTwo.resource.id);
+  expect((await call({ operation: "delete_empty_class_group", groupId,
+    expectedUpdatedAt: revisedGroup.resource.updatedAt })).resource.deleted).toBe(true);
+
   const unsupported = await request.post(endpoint, { headers, data: { operation: "send", planId } });
   expect(unsupported.status()).toBe(400);
 });

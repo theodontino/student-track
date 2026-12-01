@@ -1,13 +1,33 @@
+import { createHash } from "node:crypto";
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { LessonFeedbackMaterialSchema } from "@/lib/contracts/feedback";
 import { prisma } from "@/lib/prisma";
 import { assertSemesterAvailable } from "@/services/academic-scope-recycle-service";
 import { ServiceError } from "@/services/service-error";
+import { createClassGroup, deleteClassGroup, updateClassGroup } from "@/services/group-lesson-service";
+import { createDatabaseBackup, verifyDatabaseBackup } from "@/services/database-backup-service";
 
 type GroupAgentOperation = Extract<AgentOperation, { operation:
-  "list_class_groups" | "get_class_group" | "get_group_lesson"
+  "list_class_groups" | "get_class_group" | "get_group_lesson" |
+  "create_class_group" | "update_class_group" | "delete_empty_class_group"
 }>;
+
+function stableId(requestKey: string) {
+  return `ag-class-group-${createHash("sha256").update(`class-group\0${requestKey}`).digest("hex").slice(0, 32)}`;
+}
+
+function groupResult(group: { id: string; semesterId: string; name: string; leadClassId: string | null;
+  updatedAt: Date; memberships: Array<{ classId: string }>; lessons: Array<{ id: string }> }, duplicate: boolean) {
+  return { id: group.id, semesterId: group.semesterId, name: group.name, leadClassId: group.leadClassId,
+    updatedAt: group.updatedAt, classIds: group.memberships.map((item) => item.classId).sort(),
+    lessonIds: group.lessons.map((item) => item.id), duplicate };
+}
+
+async function audit(operation: string, targetId: string) {
+  await prisma.systemLog.create({ data: { action: `agent.${operation}`, targetType: "ClassGroup", targetId,
+    detail: JSON.stringify({ origin: "agent" }) } }).catch(() => undefined);
+}
 
 function completed(operation: GroupAgentOperation["operation"], resource: unknown, next: string[]) {
   return { operation, state: "completed" as const, resource, next, retryable: false };
@@ -24,6 +44,53 @@ function material(value: string) {
 
 export async function runAgentGroupLessonOperation(input: GroupAgentOperation) {
   try {
+    if (input.operation === "create_class_group") {
+      const groupId = stableId(input.requestKey);
+      let created = false;
+      const existing = await prisma.classGroup.findUnique({ where: { id: groupId }, select: { id: true } });
+      if (!existing) {
+        try {
+          await createClassGroup(input.semesterId, input.group, prisma, groupId);
+          created = true;
+        } catch (error) {
+          const uniqueConflict = error && typeof error === "object" && "code" in error && error.code === "P2002";
+          if (!uniqueConflict && !(error instanceof ServiceError && error.status === 409)) throw error;
+        }
+      }
+      const group = await prisma.classGroup.findUnique({ where: { id: groupId }, select: {
+        id: true, semesterId: true, name: true, leadClassId: true, updatedAt: true,
+        memberships: { select: { classId: true } }, lessons: { select: { id: true } },
+      } });
+      if (!group) throw new ApiError("班级组名称或成员已被占用", 409, "conflict", false);
+      await assertSemesterAvailable(group.semesterId);
+      const sameMembers = group.memberships.length === input.group.classIds.length
+        && group.memberships.every((item) => input.group.classIds.includes(item.classId));
+      if (group.semesterId !== input.semesterId || group.name !== input.group.name
+        || group.leadClassId !== input.group.leadClassId || !sameMembers) {
+        throw new ApiError("同一创建键已用于其他班级组内容", 409, "conflict", false);
+      }
+      if (created) await audit(input.operation, groupId);
+      return completed(input.operation, groupResult(group, !created), ["get_class_group"]);
+    }
+    if (input.operation === "update_class_group") {
+      const group = await updateClassGroup(input.groupId, input.group, prisma, input.expectedUpdatedAt);
+      const duplicate = group.updatedAt.toISOString() === input.expectedUpdatedAt;
+      if (!duplicate) await audit(input.operation, input.groupId);
+      return completed(input.operation, groupResult(group, duplicate), ["get_class_group"]);
+    }
+    if (input.operation === "delete_empty_class_group") {
+      const group = await prisma.classGroup.findUnique({ where: { id: input.groupId }, select: {
+        updatedAt: true, _count: { select: { lessons: true } },
+      } });
+      if (!group) throw new ApiError("班级组不存在", 404, "not_found", false);
+      if (group.updatedAt.toISOString() !== input.expectedUpdatedAt) throw new ApiError("班级组资料已变化，请重新读取", 409, "conflict", false);
+      if (group._count.lessons > 0) throw new ApiError("班级组已有共同课，不能直接删除", 409, "conflict", false);
+      const backup = await createDatabaseBackup({ prefix: "pre-agent-class-group-delete" });
+      await verifyDatabaseBackup(backup.backupPath);
+      await deleteClassGroup(input.groupId, prisma, input.expectedUpdatedAt);
+      await audit(input.operation, input.groupId);
+      return completed(input.operation, { id: input.groupId, deleted: true }, ["list_class_groups"]);
+    }
     if (input.operation === "list_class_groups") {
       await assertSemesterAvailable(input.semesterId);
       const size = input.limit ?? 50;
@@ -70,6 +137,9 @@ export async function runAgentGroupLessonOperation(input: GroupAgentOperation) {
     return completed(input.operation, { ...profile, semesterId: group.semesterId, material: material(materialSnapshot),
       hasUnconfirmedChanges: !revisions[0] || revisions[0].materialSnapshot !== materialSnapshot }, ["get_session"]);
   } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+      throw new ApiError("班级组名称或成员已被占用", 409, "conflict", false);
+    }
     if (error instanceof ServiceError && error.status < 500) {
       throw new ApiError(error.message, error.status, error.status === 404 ? "not_found" : error.status === 409 ? "conflict" : "invalid_request", false);
     }

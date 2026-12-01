@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
 import { createEmptyLessonFeedbackMaterial } from "@/lib/feedback-materials";
-import { createClassGroup, createGroupLesson } from "@/services/group-lesson-service";
+import { createGroupLesson, deleteGroupLesson } from "@/services/group-lesson-service";
 
 let semesterId = "";
 let firstClassId = "";
@@ -110,8 +110,13 @@ describe("agent academic maintenance", () => {
     expect(await runAgentOperation({ operation: "get_student", semesterId, studentId }))
       .toMatchObject({ resource: { labels: expect.arrayContaining([expect.objectContaining({ name: "test-agent-关注" })]) } });
 
-    const group = await createClassGroup(semesterId, { name: "合成共同课组", classIds: [firstClassId, secondClassId], leadClassId: firstClassId });
-    groupId = group.id;
+    const groupInput = { operation: "create_class_group" as const, semesterId, requestKey: "test-agent-class-group-1",
+      group: { name: "合成共同课组", classIds: [firstClassId, secondClassId], leadClassId: firstClassId } };
+    const group = await runAgentOperation(groupInput);
+    groupId = (group.resource as { id: string }).id;
+    expect(await runAgentOperation(groupInput)).toMatchObject({ resource: { id: groupId, duplicate: true } });
+    await expect(runAgentOperation({ ...groupInput, group: { ...groupInput.group, name: "另一组" } }))
+      .rejects.toMatchObject({ status: 409, code: "conflict" });
     const lesson = await createGroupLesson(groupId, { title: "合成共同讲次", sequence: 1, material: createEmptyLessonFeedbackMaterial() });
     expect(await runAgentOperation({ operation: "list_class_groups", semesterId }))
       .toMatchObject({ resource: { groups: expect.arrayContaining([expect.objectContaining({ id: groupId, classCount: 2, lessonCount: 1 })]) } });
@@ -120,6 +125,23 @@ describe("agent academic maintenance", () => {
         lessons: expect.arrayContaining([expect.objectContaining({ id: lesson.id })]) } });
     expect(await runAgentOperation({ operation: "get_group_lesson", lessonId: lesson.id }))
       .toMatchObject({ resource: { groupId, sequence: 1, hasUnconfirmedChanges: true } });
+    const groupDetail = await runAgentOperation({ operation: "get_class_group", groupId });
+    const groupUpdatedAt = (groupDetail.resource as { updatedAt: Date }).updatedAt.toISOString();
+    expect(await runAgentOperation({ operation: "update_class_group", groupId, expectedUpdatedAt: groupUpdatedAt,
+      group: { name: "合成共同课组修订", classIds: [firstClassId, secondClassId], leadClassId: secondClassId } }))
+      .toMatchObject({ resource: { duplicate: false, leadClassId: secondClassId } });
+    await expect(runAgentOperation({ operation: "update_class_group", groupId, expectedUpdatedAt: groupUpdatedAt,
+      group: { name: "旧状态覆盖", classIds: [firstClassId, secondClassId], leadClassId: firstClassId } }))
+      .rejects.toMatchObject({ status: 409, code: "conflict" });
+    await expect(runAgentOperation({ operation: "delete_empty_class_group", groupId, expectedUpdatedAt: groupUpdatedAt }))
+      .rejects.toMatchObject({ status: 409, code: "conflict" });
+    const updatedGroup = await runAgentOperation({ operation: "get_class_group", groupId });
+    const revisedGroupUpdatedAt = (updatedGroup.resource as { updatedAt: Date }).updatedAt.toISOString();
+    await expect(runAgentOperation({ operation: "delete_empty_class_group", groupId,
+      expectedUpdatedAt: revisedGroupUpdatedAt })).rejects.toMatchObject({ status: 409, code: "conflict" });
+    await deleteGroupLesson(lesson.id);
+    expect(await runAgentOperation({ operation: "delete_empty_class_group", groupId,
+      expectedUpdatedAt: revisedGroupUpdatedAt })).toMatchObject({ resource: { deleted: true } });
 
     const classImpact = await runAgentOperation({ operation: "preview_recycle_scope", kind: "class", scopeId: secondClassId });
     const classImpactFingerprint = (classImpact.resource as { impactFingerprint: string }).impactFingerprint;
