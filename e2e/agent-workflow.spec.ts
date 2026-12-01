@@ -14,6 +14,8 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect((await request.get(endpoint)).status()).toBe(401);
   const catalog = await (await request.get(endpoint, { headers })).json();
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("prepare_intake");
+  expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("list_teacher_tasks");
+  expect(catalog.requestSchema.oneOf.length).toBeGreaterThan(20);
   expect(catalog.outOfScope).toContain("send");
 
   const semesters = await call({ operation: "list_semesters" });

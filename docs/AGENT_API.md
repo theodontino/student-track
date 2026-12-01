@@ -17,7 +17,7 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 
 ## 操作
 
-先 `GET` 能力目录，以返回的产品版本、操作名、输入字段、状态含义、错误码及恢复提示为准。当前 `POST` 操作如下：
+先 `GET` 能力目录，以返回的产品版本、操作名、`requestSchema` JSON Schema、状态含义、错误码及恢复提示为准。调用方可以直接用 `requestSchema` 构造和校验 `POST` 输入。当前操作如下：
 
 | 操作 | 必填输入 | 结果和下一步 |
 |---|---|---|
@@ -30,6 +30,9 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `get_session` | `sessionId` | 课次结构、指标配置、共同课关联和事实条数，不返回事实正文。 |
 | `preview_session_creation` | `semesterId` | 建课前的班级组进度选项；可用 `classId`、`date`。 |
 | `create_session` | `semesterId`, `requestKey` | 按预览后的选择原子建立课次及初始名单；可用 `classId`、`date`、`groupProgressIntent`、`commonMaterialLessonNumber`、`config`。同一键重复请求返回原课次，内容不同则拒绝。 |
+| `list_teacher_tasks` | 无 | 默认读取待办；可用 `semesterId`、`classId`、`status`、`limit`、`cursor` 筛选分页。 |
+| `get_teacher_task` | `taskId` | 任务详情与 `updatedAt` 修订时间。 |
+| `set_teacher_task_status` | `taskId`, `status`, `expectedUpdatedAt` | 在任务仍为所读修订时改为 `pending`、`completed` 或 `cancelled`；同状态重复请求返回 `duplicate: true`。 |
 | `list_work` | `semesterId` | 最近的正常课、材料运行、计划状态及建议下一步；可选 `classId`、`sessionCode`、`limit`。 |
 | `prepare_intake` | `sessionCode`, `source` | 从 `inbox` 或 `existing_facts` 准备材料运行；扫描收件箱时还需 `teacherAcknowledgedExternalProcessing: true`，可用 `runId` 重读或追加同课次运行。 |
 | `get_intake` | `runId` | 材料状态、异常 ID/代码、已确认的反馈对象范围。 |
@@ -44,6 +47,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 `type` 使用现有 `class_update`、`event_micro`、`stage_trend`、`course_end`；`generationApproach` 只能是 `restricted` 或 `free`。`confirm_intake` 不接受 agent 自行解决冲突：材料身份、评分、考勤或 PDF 有异常时返回 `needs_attention`，由教师在现有页面复核。如果事实确认已成功而反馈对象范围仍未确认，响应会保留已完成状态并提示重读运行后继续，不能把已写入的事实当作失败重做。创建计划时使用该运行已确认的学生范围；不得把另一班学生加入计划。
 
 列表操作的 `cursor` 是上一页返回的 `nextCursor`，只适用于相同筛选条件。`requestKey` 应由调用方为一次建课意图生成并在网络重试时保持不变；新课次使用新键。`get_student`、`get_session` 先只提供定位和状态，需要详细历史或事实时继续使用后续模块操作，不把简略资源当作完整业务记录。
+
+修改教师任务前先读取 `get_teacher_task`，将其 `updatedAt` 原样作为 `expectedUpdatedAt` 传回。如果教师或另一个 agent 已修改任务，接口返回冲突，调用方重新读取后再决定；任务状态变化会沿用现有反馈计划的审核失效规则。
 
 调用方在扫描收件箱或启动生成前，必须向教师显示“材料或学生反馈上下文可能交给当前配置的外部模型，数据可能离开本机”，得到授权后才传 `teacherAcknowledgedExternalProcessing: true`。这个字段记录调用方已完成提示的声明；Student Track 不接管外部 agent 的界面，也不代替教师判断材料是否适合提交。
 
