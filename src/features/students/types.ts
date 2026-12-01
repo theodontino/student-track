@@ -43,6 +43,8 @@ export interface StudentImportResult {
   mode?: "analyze" | "preview" | "committed";
   semesterId?: string;
   fingerprint?: string;
+  previewStateFingerprint?: string;
+  previewRowsFingerprint?: string;
   selectionKey?: string;
   blocked?: boolean;
   changes?: Array<Record<string, unknown>>;
@@ -51,6 +53,8 @@ export interface StudentImportResult {
   studentsCreated?: number;
   enrollmentsUpdated?: number;
   classesTouched?: number;
+  profilesUpdated?: number;
+  duplicate?: boolean;
   successCount?: number;
   errorCount?: number;
   errors?: string[];

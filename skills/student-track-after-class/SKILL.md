@@ -1,6 +1,6 @@
 ---
 name: student-track-after-class
-description: Use a local Student Track agent connection to find post-class work, prepare materials, generate feedback drafts, and resume interrupted plans. Use for a teacher's Student Track tasks; do not treat WCG draft filling as sending.
+description: Use a local Student Track agent connection to import or update student rosters and complete post-class work. Use for a teacher's Student Track tasks; do not treat WCG draft filling as sending.
 ---
 
 # Student Track 课后事务
@@ -8,6 +8,8 @@ description: Use a local Student Track agent connection to find post-class work,
 Use `st-agent catalog` to discover operations, then `st-agent catalog <operation>` for its current input schema. Send one JSON operation through `st-agent call` on stdin, or use the `student_track_catalog` and `student_track_call` MCP tools. Keep the Bearer Token in the process environment, never in a prompt, command argument, task body or log.
 
 Before a business call, explain to the teacher that returned student information and draft text may enter the agent's configured model and leave this computer. Only after that disclosure set `STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED=1`. Before inbox scanning, transcript analysis, teaching-summary generation or feedback generation, obtain the operation-specific teacher authorization required by the API. A scheduled trigger does not supply this authorization by itself.
+
+For a student roster, normalize the teacher-provided spreadsheet or table into rows with `studentNumber`, `name`, `classCode`, and optional `gender` and `className`. Call `preview_student_roster_import` first and present its summary and changes in teacher language: new classes, new students, profile updates, transfers, and inactive students that will become active. Do not commit a blocked preview or silently discard rows. Only after the teacher confirms that preview, call `commit_student_roster_import` with the same rows and both fingerprints returned by the preview. A conflict means the source or current roster changed; preview again instead of forcing the old decision.
 
 For a class session, use `list_work` to locate pending work. Read the session and material state before changing it. `prepare_intake` can scan the inbox or reuse confirmed facts. If `get_intake` reports an identity, score, attendance or PDF conflict, stop that decision and present the issue to the teacher in Student Track; do not guess a match or silently exclude a student. For a clean run, confirm the explicit student scope, create or reuse a plan with a stable `requestKey`, then start generation. Poll `get_plan` without text until the work stops; use `continue_generation` after interruption and `retry_generation` only for failed items.
 

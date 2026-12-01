@@ -56,6 +56,8 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `create_semester` | `requestKey`, `name`, `startDate`, `endDate` | 建立学期；同一键和内容的重试返回原学期，不同内容返回冲突。 |
 | `create_class` | `requestKey`, `semesterId`, `code` | 在学期内建立班级；可附 `name`，同键重试保持幂等。 |
 | `create_student` | `requestKey`, `semesterId`, `classId`, `studentNumber`, `name`, `gender` | 原子建立跨学期学生档案及本学期班级归属；`studentNumber` 是业务学号，`gender` 为男、女或未知。 |
+| `preview_student_roster_import` | `semesterId`, `rows` | 预览整批名单将新增的班级和学生、档案更新、转班及恢复在读，不写入数据；返回名单与当前状态指纹。 |
+| `commit_student_roster_import` | `semesterId`, `rows`, 两个预览指纹, `teacherConfirmedPreview: true` | 教师确认预览后原子导入；名单或现有学生状态变化时拒绝旧预览，相同结果重试不重复创建。 |
 | `update_semester` | `semesterId`, `expectedProfileFingerprint`, `changes` | 修改学期名称或起止日期，须先 `get_semester` 读取资料指纹。 |
 | `update_class` | `classId`, `expectedProfileFingerprint`, `changes` | 修改班级编号或名称，须先 `get_class` 读取资料指纹。 |
 | `update_student` | `semesterId`, `studentId`, `expectedUpdatedAt`, `changes` | 修改学生全局档案的姓名、业务学号或性别，须先 `get_student` 读取修订时间。 |
@@ -110,6 +112,8 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 列表操作的 `cursor` 是上一页返回的 `nextCursor`，只适用于相同筛选条件。`requestKey` 应由调用方为一次建课意图生成并在网络重试时保持不变；新课次使用新键。`get_student`、`get_session` 先只提供定位和状态，需要详细历史或事实时继续使用后续模块操作，不把简略资源当作完整业务记录。
 
 创建学期、班级或学生时也必须为每个新建意图生成独立 `requestKey`，网络重试保持原键；同类型复用该键提交不同内容会返回冲突。`create_student.studentNumber` 是展示用的唯一业务学号，其他操作的 `studentId` 是内部稳定 ID。转班前从 `get_student.enrollment.classId` 读取 `expectedClassId`；修改名单状态前从 `get_student.enrollment.statusEffectiveAt` 读取 `expectedStatusEffectiveAt`。转班不改变名单状态或旧课次，状态修改不转班。
+
+整批名单导入使用结构化行，必填业务学号、姓名和班级编号，可附性别和班级名称。先向教师展示 `preview_student_roster_import` 的变更摘要；`commit_student_roster_import` 必须原样带回同一批行、`rowsFingerprint` 和 `previewFingerprint`，并声明教师已经确认。导入会沿用网页现有规则建立缺失班级和学期归属、更新明确提供的学生档案、执行转班并把名单中已有的停读学生恢复为在读；这些变化都会在预览中单独列出。重复行、同一学号多班、姓名或性别冲突以及回收站班级会阻断整批写入。
 
 修改学期或班级前，分别从 `get_semester` 或 `get_class` 读取 `profileFingerprint`；修改学生档案或标签前从 `get_student` 读取 `updatedAt`。修改后指纹或时间不匹配会返回冲突。标签调用提交完整列表，不能只提交增量；内部关注标签仍不得进入家长反馈。回收操作必须先调用 `preview_recycle_scope`，让 agent 呈现受影响记录数量，并带回 `impactFingerprint`；范围或数量变化时须重新预览。回收只是 30 天内可恢复的软删除；这里不提供永久清除。
 

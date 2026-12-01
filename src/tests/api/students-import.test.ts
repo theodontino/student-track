@@ -47,6 +47,8 @@ describe("/api/students/import", () => {
     commitForm.append("semesterId", TEST_FIXTURE.semester.id);
     commitForm.append("mode", "confirm");
     commitForm.append("previewFingerprint", preview.fingerprint);
+    commitForm.append("previewStateFingerprint", preview.previewStateFingerprint);
+    commitForm.append("previewRowsFingerprint", preview.previewRowsFingerprint);
     commitForm.append("previewSelectionKey", preview.selectionKey);
     const committed = await POST(new NextRequest("http://localhost:3000/api/students/import", { method: "POST", body: commitForm }));
     expect(committed.status).toBe(200);
@@ -85,6 +87,8 @@ describe("/api/students/import", () => {
       commitForm.append("semesterId", TEST_FIXTURE.semester.id);
       commitForm.append("mode", "confirm");
       commitForm.append("previewFingerprint", preview.fingerprint);
+      commitForm.append("previewStateFingerprint", preview.previewStateFingerprint);
+      commitForm.append("previewRowsFingerprint", preview.previewRowsFingerprint);
       commitForm.append("previewSelectionKey", preview.selectionKey);
       commitForm.append("previewSemesterId", preview.semesterId);
       const committed = await POST(new NextRequest("http://localhost:3000/api/students/import", { method: "POST", body: commitForm }));
@@ -137,6 +141,8 @@ describe("/api/students/import", () => {
     mismatchedForm.append("mode", "confirm");
     mismatchedForm.append("selectedClassCodes", JSON.stringify(["TEST-UNSELECTED"]));
     mismatchedForm.append("previewFingerprint", preview.fingerprint);
+    mismatchedForm.append("previewStateFingerprint", preview.previewStateFingerprint);
+    mismatchedForm.append("previewRowsFingerprint", preview.previewRowsFingerprint);
     mismatchedForm.append("previewSelectionKey", preview.selectionKey);
     mismatchedForm.append("previewSemesterId", preview.semesterId);
     const mismatched = await POST(new NextRequest("http://localhost:3000/api/students/import", { method: "POST", body: mismatchedForm }));
@@ -150,6 +156,8 @@ describe("/api/students/import", () => {
     confirmForm.append("mode", "confirm");
     confirmForm.append("selectedClassCodes", JSON.stringify([wideClassCode]));
     confirmForm.append("previewFingerprint", preview.fingerprint);
+    confirmForm.append("previewStateFingerprint", preview.previewStateFingerprint);
+    confirmForm.append("previewRowsFingerprint", preview.previewRowsFingerprint);
     confirmForm.append("previewSelectionKey", preview.selectionKey);
     confirmForm.append("previewSemesterId", preview.semesterId);
     const committed = await POST(new NextRequest("http://localhost:3000/api/students/import", { method: "POST", body: confirmForm }));
