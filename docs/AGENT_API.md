@@ -41,6 +41,14 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `list_classes` | `semesterId` | 当前学期班级、人数和课次数；可用 `limit`、`cursor` 分页。 |
 | `list_students` | `semesterId` | 在读学生的档案与班级归属；可用 `classId`、`scope: "all"`、`limit`、`cursor` 筛选分页。 |
 | `get_student` | `semesterId`, `studentId` | 学生档案、当前学期归属与标签；正文和历史另按需查询。 |
+| `get_student_metric_history` | `semesterId`, `studentId` | 分页读取该学期已有课次的评分修改历史；不把无课次的旧记录猜测归入学期。 |
+| `get_script_library` | `semesterId` | 读取学期公共材料库和可选课次的推荐讲次。 |
+| `get_transcript_workspace` | `sessionId` | 读取当前课次的逐字稿事实、草案和所选草案指纹。 |
+| `analyze_transcript` | `sessionId`, `rawText`, `teacherAcknowledgedExternalProcessing: true` | 交给当前模型分析逐字稿，产生待复核草案；失败也保留原文供恢复。 |
+| `save_transcript_edits` | `sessionId`, `draftId`, `edits` | 用完整候选列表修订待复核逐字稿，采用现有内容并发保护。 |
+| `review_transcript_draft` | `draftId`, `action`, `expectedFingerprint` | 根据原文与候选复核确认或拒绝；指纹变化时须重新读取。 |
+| `get_teaching_summary` | `request` | 读取实时事实及仍有效的内部教学总结缓存。 |
+| `generate_teaching_summary` | `request`, `teacherAcknowledgedExternalProcessing: true` | 根据现有规则生成或复用教师内部教学解读。 |
 | `create_semester` | `requestKey`, `name`, `startDate`, `endDate` | 建立学期；同一键和内容的重试返回原学期，不同内容返回冲突。 |
 | `create_class` | `requestKey`, `semesterId`, `code` | 在学期内建立班级；可附 `name`，同键重试保持幂等。 |
 | `create_student` | `requestKey`, `semesterId`, `classId`, `studentNumber`, `name`, `gender` | 原子建立跨学期学生档案及本学期班级归属；`studentNumber` 是业务学号，`gender` 为男、女或未知。 |
@@ -82,6 +90,7 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `get_plan` | `planId` | 当前生成进度、各条目状态及下一步；需要可复核正文时附 `includeText: true`，轮询时默认不传正文。 |
 | `update_plan_draft` | `planId`, `patch.expectedPlanRevision` | 生成前按计划修订号修改反馈范围、要求或生成设置；生成开始后冻结，不原位改动。 |
 | `rename_plan` | `planId`, `expectedPlanRevision`, `displayName` | 按修订号重命名计划；同名重复请求返回 `duplicate: true`。 |
+| `clone_plan_draft` | `planId`, `requestKey`, `expectedPlanRevision` | 按源计划的冻结事实和设置建立修正草稿，不复制正文、批准或导出；同键重试返回原草稿。 |
 | `archive_plan` | `planId`, `expectedUpdatedAt` | 从活动历史隐藏计划，保留已生成、批准和导出记录；同状态重试不重复写入。 |
 | `unarchive_plan` | `planId`, `expectedUpdatedAt` | 将归档计划恢复到活动历史；同状态重试不重复写入。 |
 | `get_plan_item` | `itemId` | 按需读取单条反馈的正文、证据、结构、审核结果和 `itemRevision`，供 Agent 组织复核。 |
@@ -116,11 +125,15 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 
 `review_draft` 前必须调用 `get_draft` 并复核原文与解析结果，再原样传回 `fingerprint`。普通草案确认后重发相同请求不会再次写入；接口返回当前已处理状态，调用方应重新读取。确认产生的 `warnings` 会使状态变为 `needs_attention`，不能把部分写入当作完全成功。企微草案仍受 Full 版能力限制；逐字稿草案和课堂文本解析仍有独立入口，不能用此操作替代。
 
+逐字稿走独立的 `get_transcript_workspace`、`analyze_transcript`、`save_transcript_edits` 和 `review_transcript_draft`。调用方须先显示原文、引用和学生匹配，再使用读取到的草案指纹确认或拒绝；分析失败不代表课堂事实已写入。教学总结只供教师内部使用，不进入家长反馈正文。
+
 反馈生成后，从 `get_plan.items[].id` 取得条目 ID，再用 `get_plan_item` 按需读取证据、审核问题和正文。`edit_plan_item` 使用该条目的 `itemRevision`；修订号已变化时返回冲突，调用方重新读取后再决定。修改正文会重新运行现有程序核验；它不是批准，也不产生导出或家长发送。
 
 `list_plans` 的 `cursor` 只用于相同筛选条件，默认只列未归档计划。归档或取消归档前从 `get_plan.updatedAt` 取得修订时间；计划已变化时返回冲突，调用方重新读取。归档不删除正文或历史，生成中的计划仍按现有规则先暂停并等待完成。
 
 草稿配置修改使用 `get_plan.planRevision`，`patch` 与现有反馈计划草稿结构相同。可调整反馈要求、类型、生成偏好和冻结事实范围内的学生对象；新增不在冻结事实范围内的学生须新建计划。启动生成后配置被冻结，需要修订时另建计划；只修改名称使用 `rename_plan`。
+
+`clone_plan_draft` 使用源计划当前 `planRevision` 和独立 `requestKey`。网络重试保持原键及输入；同键改换来源、名称或生成方式会返回冲突。复制沿用冻结事实但不复制已生成正文、批准和导出状态；复制旧生成方式计划时必须指定 `generationApproach` 为 `restricted` 或 `free`。
 
 调用方在扫描收件箱或启动生成前，必须向教师显示“材料或学生反馈上下文可能交给当前配置的外部模型，数据可能离开本机”，得到授权后才传 `teacherAcknowledgedExternalProcessing: true`。这个字段记录调用方已完成提示的声明；Student Track 不接管外部 agent 的界面，也不代替教师判断材料是否适合提交。
 

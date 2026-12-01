@@ -6,6 +6,8 @@ import { DraftStructuredResultSchema } from "@/lib/contracts/classroom-parse";
 import { ObservationStatusSchema } from "@/lib/contracts/teaching-summary";
 import { ClassGroupWriteSchema, GroupLessonCreateSchema, GroupLessonSessionWriteSchema, GroupLessonUpdateSchema } from "@/lib/contracts/group-lessons";
 import { FeedbackPlanDraftPatchSchema, FeedbackPlanItemPatchSchema } from "@/lib/feedback-plan";
+import { TranscriptEditsSchema } from "@/lib/classroom-transcript";
+import { TeachingSummaryRequestSchema } from "@/lib/contracts/teaching-summary";
 
 const id = z.string().trim().min(1).max(200);
 const pageSize = z.number().int().min(1).max(100).optional();
@@ -38,6 +40,14 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("list_classes"), semesterId: id, limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("list_students"), semesterId: id, classId: id.optional(), scope: z.enum(["active", "all"]).optional(), limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("get_student"), semesterId: id, studentId: id }),
+  z.object({ operation: z.literal("get_student_metric_history"), semesterId: id, studentId: id, limit: pageSize, cursor: id.optional() }),
+  z.object({ operation: z.literal("get_script_library"), semesterId: id, sessionCode: id.optional() }),
+  z.object({ operation: z.literal("get_transcript_workspace"), sessionId: id, draftId: id.optional() }),
+  z.object({ operation: z.literal("analyze_transcript"), sessionId: id, rawText: z.string().trim().min(1).max(200000), teacherAcknowledgedExternalProcessing: z.literal(true) }),
+  z.object({ operation: z.literal("save_transcript_edits"), sessionId: id, draftId: id, edits: TranscriptEditsSchema }),
+  z.object({ operation: z.literal("review_transcript_draft"), draftId: id, action: z.enum(["confirm", "reject"]), expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/), edits: TranscriptEditsSchema.optional() }),
+  z.object({ operation: z.literal("get_teaching_summary"), request: TeachingSummaryRequestSchema }),
+  z.object({ operation: z.literal("generate_teaching_summary"), request: TeachingSummaryRequestSchema, teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("create_semester"), requestKey: SessionCreationRequestKeySchema, name: z.string().trim().min(1).max(120), startDate: date, endDate: date }),
   z.object({ operation: z.literal("create_class"), requestKey: SessionCreationRequestKeySchema, semesterId: id, code: z.string().trim().min(1).max(80), name: z.string().trim().max(120).nullable().optional() }),
   z.object({ operation: z.literal("create_student"), requestKey: SessionCreationRequestKeySchema, semesterId: id, classId: id, studentNumber: z.string().trim().min(1).max(80), name: z.string().trim().min(1).max(120), gender: z.enum(["男", "女", "未知"]) }),
@@ -79,6 +89,7 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("get_plan"), planId: id, includeText: z.boolean().optional() }),
   z.object({ operation: z.literal("update_plan_draft"), planId: id, patch: FeedbackPlanDraftPatchSchema }),
   z.object({ operation: z.literal("rename_plan"), planId: id, expectedPlanRevision: z.number().int().positive(), displayName: z.string().trim().min(1).max(120) }),
+  z.object({ operation: z.literal("clone_plan_draft"), planId: id, requestKey: z.string().trim().min(8).max(200), expectedPlanRevision: z.number().int().positive(), displayName: z.string().trim().min(1).max(120).optional(), generationApproach: z.enum(["restricted", "free"]).optional() }),
   z.object({ operation: z.literal("archive_plan"), planId: id, expectedUpdatedAt: z.iso.datetime() }),
   z.object({ operation: z.literal("unarchive_plan"), planId: id, expectedUpdatedAt: z.iso.datetime() }),
   z.object({ operation: z.literal("get_plan_item"), itemId: id }),
@@ -134,6 +145,14 @@ export const agentCapabilities = {
     { name: "list_classes", input: { semesterId: "required", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read", next: ["get_class", "create_student", "list_students", "list_sessions"] },
     { name: "list_students", input: { semesterId: "required", classId: "optional", scope: "active | all, default active", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read", next: ["create_student", "get_student"] },
     { name: "get_student", input: { semesterId: "required", studentId: "required internal ID" }, effect: "read", next: ["update_student", "transfer_student", "set_student_roster_status", "list_sessions"] },
+    { name: "get_student_metric_history", input: { semesterId: "required", studentId: "required", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read archived metric versions in the selected semester", next: ["get_session", "list_session_facts"] },
+    { name: "get_script_library", input: { semesterId: "required", sessionCode: "optional current session" }, effect: "read semester public material and recommended lesson number", next: ["get_group_lesson", "get_session"] },
+    { name: "get_transcript_workspace", input: { sessionId: "required", draftId: "optional" }, effect: "read confirmed transcript facts and one draft with original text", next: ["analyze_transcript", "save_transcript_edits", "review_transcript_draft"] },
+    { name: "analyze_transcript", input: { sessionId: "required", rawText: "classroom transcript", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "create a reviewable transcript draft using the configured model", next: ["get_transcript_workspace", "review_transcript_draft"] },
+    { name: "save_transcript_edits", input: { sessionId: "required", draftId: "required", edits: "complete reviewed candidates" }, effect: "revise pending transcript candidates without changing confirmed facts", next: ["get_transcript_workspace", "review_transcript_draft"] },
+    { name: "review_transcript_draft", input: { draftId: "required", action: "confirm | reject", expectedFingerprint: "from current draft", edits: "optional complete candidates" }, effect: "confirm or reject a transcript draft with source revision protection", next: ["get_transcript_workspace", "list_session_facts"] },
+    { name: "get_teaching_summary", input: { request: "session or date scope and communication flag" }, effect: "read deterministic facts and valid cached teacher analysis", next: ["generate_teaching_summary", "list_observations"] },
+    { name: "generate_teaching_summary", input: { request: "session or date scope", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "generate or reuse teacher-only analysis", next: ["get_teaching_summary", "list_observations"] },
     { name: "create_semester", input: { requestKey: "stable retry identity", name: "required", startDate: "YYYY-MM-DD", endDate: "YYYY-MM-DD" }, effect: "create or reuse one semester", next: ["get_semester", "create_class"] },
     { name: "create_class", input: { requestKey: "stable retry identity", semesterId: "required", code: "unique within semester", name: "optional" }, effect: "create or reuse one class", next: ["list_classes", "create_student"] },
     { name: "create_student", input: { requestKey: "stable retry identity", semesterId: "required", classId: "required", studentNumber: "globally unique business student ID", name: "required", gender: "男 | 女 | 未知" }, effect: "create or reuse a stable student profile and semester enrollment atomically", next: ["get_student"] },
@@ -175,6 +194,7 @@ export const agentCapabilities = {
     { name: "get_plan", input: { planId: "required", includeText: "optional, false by default" }, effect: "read current result and progress", next: ["start_generation", "pause_generation", "continue_generation", "retry_generation", "get_plan_item"] },
     { name: "update_plan_draft", input: { planId: "required", patch: "draft changes with expectedPlanRevision from get_plan" }, effect: "revise plan scope or generation settings before generation freezes it", next: ["get_plan"] },
     { name: "rename_plan", input: { planId: "required", expectedPlanRevision: "revision from get_plan", displayName: "new plan name" }, effect: "rename a plan at the read revision; same-name retry is unchanged", next: ["get_plan"] },
+    { name: "clone_plan_draft", input: { planId: "source plan", requestKey: "stable retry identity", expectedPlanRevision: "revision from get_plan", displayName: "optional", generationApproach: "required when copying a legacy plan" }, effect: "create one new draft from frozen facts and settings, without generated text or approvals", next: ["get_plan", "update_plan_draft"] },
     { name: "archive_plan", input: { planId: "required", expectedUpdatedAt: "revision from get_plan" }, effect: "hide a plan from active history without removing results", next: ["get_plan", "list_plans", "unarchive_plan"] },
     { name: "unarchive_plan", input: { planId: "required", expectedUpdatedAt: "revision from get_plan" }, effect: "restore an archived plan to active history", next: ["get_plan", "list_plans"] },
     { name: "get_plan_item", input: { itemId: "item ID from get_plan" }, effect: "read one item's final text, evidence, composition, audit and revision for review", next: ["edit_plan_item"] },

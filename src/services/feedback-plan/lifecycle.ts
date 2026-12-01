@@ -451,12 +451,15 @@ export async function renameFeedbackPlan(
 export async function cloneFeedbackPlanDraft(
   rawInput: FeedbackPlanCloneDraftInput & { planId: string },
   db: FeedbackPlanDb = prisma,
-  options: { allowBatchClone?: boolean } = {},
+  options: { allowBatchClone?: boolean; stableId?: string; expectedPlanRevision?: number } = {},
 ) {
   const input = { planId: rawInput.planId, ...FeedbackPlanCloneDraftSchema.parse(rawInput) };
   const execute = async (tx: FeedbackPlanDb) => {
     const source = await storedFeedbackPlanDraft(input.planId, tx);
     if (!source) throw new ApiError("反馈计划不存在", 404, "not_found", false);
+    if (options.expectedPlanRevision && source.planRevision !== options.expectedPlanRevision) {
+      throw new ApiError("来源反馈计划已变化，请重新读取", 409, "conflict", false);
+    }
     if (source.batchId && !options.allowBatchClone) {
       throw new ApiError("班级组子计划不能单独修正，请从班级组计划建立修正计划", 409, "conflict", false);
     }
@@ -513,6 +516,7 @@ export async function cloneFeedbackPlanDraft(
       : null;
     const clone = await tx.feedbackPlan.create({
       data: {
+        ...(options.stableId ? { id: options.stableId } : {}),
         structureVersion: source.type === "class_update" ? 1 : 2,
         displayName,
         basedOnPlanId: source.id,

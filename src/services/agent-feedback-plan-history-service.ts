@@ -1,11 +1,12 @@
+import { createHash } from "node:crypto";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { prisma } from "@/lib/prisma";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import { archiveFeedbackPlan, listFeedbackPlans, unarchiveFeedbackPlan } from "@/services/feedback-plan-service";
-import { renameFeedbackPlan, updateFeedbackPlanDraft } from "@/services/feedback-plan-service";
+import { cloneFeedbackPlanDraft, renameFeedbackPlan, updateFeedbackPlanDraft } from "@/services/feedback-plan-service";
 import { ApiError } from "@/lib/api-errors";
 
-type HistoryOperation = Extract<AgentOperation, { operation: "list_plans" | "archive_plan" | "unarchive_plan" | "update_plan_draft" | "rename_plan" }>;
+type HistoryOperation = Extract<AgentOperation, { operation: "list_plans" | "archive_plan" | "unarchive_plan" | "update_plan_draft" | "rename_plan" | "clone_plan_draft" }>;
 
 async function audit(operation: string, planId: string) {
   await prisma.systemLog.create({ data: { action: `agent.${operation}`, targetType: "FeedbackPlan", targetId: planId,
@@ -31,6 +32,38 @@ export async function runAgentFeedbackPlanHistoryOperation(input: HistoryOperati
       next: ["get_plan"], retryable: false };
   }
   await assertFeedbackPlanAvailable(input.planId);
+  if (input.operation === "clone_plan_draft") {
+    const keyHash = createHash("sha256").update(`plan-clone\0${input.requestKey}`).digest("hex").slice(0, 24);
+    const contentHash = createHash("sha256").update(JSON.stringify([input.planId, input.expectedPlanRevision,
+      input.displayName ?? null, input.generationApproach ?? null])).digest("hex").slice(0, 24);
+    const prefix = `ag-plan-clone-${keyHash}-`;
+    const cloneId = `${prefix}${contentHash}`;
+    const prior = await prisma.feedbackPlan.findFirst({ where: { id: { startsWith: prefix } }, select: { id: true } });
+    if (prior && prior.id !== cloneId) throw new ApiError("同一创建键已用于其他修正计划内容", 409, "conflict", false);
+    let created = false;
+    if (!prior) {
+      try {
+        await cloneFeedbackPlanDraft({ planId: input.planId, displayName: input.displayName,
+          generationApproach: input.generationApproach }, prisma,
+        { stableId: cloneId, expectedPlanRevision: input.expectedPlanRevision });
+        created = true;
+      } catch (error) {
+        if (!(error && typeof error === "object" && "code" in error && error.code === "P2002")) throw error;
+      }
+    }
+    const clone = await prisma.feedbackPlan.findUnique({ where: { id: cloneId }, select: {
+      id: true, basedOnPlanId: true, displayName: true, status: true, planRevision: true, updatedAt: true,
+      items: { select: { id: true } },
+    } });
+    if (!clone) throw new ApiError("修正计划创建冲突，请重新读取", 409, "conflict", false);
+    if (clone.basedOnPlanId !== input.planId) throw new ApiError("修正计划来源不匹配", 409, "conflict", false);
+    if (created) await audit(input.operation, cloneId);
+    return { operation: input.operation, state: "completed" as const,
+      resource: { id: clone.id, basedOnPlanId: clone.basedOnPlanId, displayName: clone.displayName,
+        status: clone.status, planRevision: clone.planRevision, updatedAt: clone.updatedAt,
+        itemIds: clone.items.map((item) => item.id), duplicate: !created },
+      next: ["get_plan", "update_plan_draft"], retryable: false };
+  }
   if (input.operation === "update_plan_draft") {
     const plan = await updateFeedbackPlanDraft(input.planId, input.patch);
     await audit(input.operation, input.planId);

@@ -14,6 +14,7 @@ import { runAgentRecycleOperation } from "@/services/agent-recycle-service";
 import { runAgentGroupLessonOperation } from "@/services/agent-group-lesson-service";
 import { runAgentFeedbackReviewOperation } from "@/services/agent-feedback-review-service";
 import { runAgentFeedbackPlanHistoryOperation } from "@/services/agent-feedback-plan-history-service";
+import { runAgentClassroomMaterialOperation } from "@/services/agent-classroom-material-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -127,8 +128,14 @@ async function audit(operation: string, targetType: string, targetId: string) {
 }
 
 export async function runAgentOperation(input: AgentOperation) {
+  if (input.operation === "get_student_metric_history" || input.operation === "get_script_library"
+    || input.operation === "get_transcript_workspace" || input.operation === "analyze_transcript"
+    || input.operation === "save_transcript_edits" || input.operation === "review_transcript_draft"
+    || input.operation === "get_teaching_summary" || input.operation === "generate_teaching_summary") {
+    return runAgentClassroomMaterialOperation(input);
+  }
   if (input.operation === "list_plans" || input.operation === "archive_plan" || input.operation === "unarchive_plan"
-    || input.operation === "update_plan_draft" || input.operation === "rename_plan") {
+    || input.operation === "update_plan_draft" || input.operation === "rename_plan" || input.operation === "clone_plan_draft") {
     return runAgentFeedbackPlanHistoryOperation(input);
   }
   if (input.operation === "get_plan_item" || input.operation === "edit_plan_item") {
