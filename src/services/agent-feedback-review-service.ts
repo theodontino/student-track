@@ -4,8 +4,9 @@ import { prisma } from "@/lib/prisma";
 import { toFeedbackPlanItemView } from "@/services/feedback-plan/view";
 import { patchFeedbackPlanItem } from "@/services/feedback-plan/review";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
+import { buildWeComDraftPackage } from "@/services/feedback-export-service";
 
-type ReviewOperation = Extract<AgentOperation, { operation: "get_plan_item" | "edit_plan_item" }>;
+type ReviewOperation = Extract<AgentOperation, { operation: "get_plan_item" | "edit_plan_item" | "get_wcg_draft_package" }>;
 
 async function itemView(itemId: string) {
   const item = await prisma.feedbackPlanItem.findUnique({
@@ -29,6 +30,12 @@ async function itemView(itemId: string) {
 }
 
 export async function runAgentFeedbackReviewOperation(input: ReviewOperation) {
+  if (input.operation === "get_wcg_draft_package") {
+    await assertFeedbackPlanAvailable(input.planId);
+    const resource = await buildWeComDraftPackage(prisma, input.planId, { itemIds: input.itemIds });
+    return { operation: input.operation, state: "completed" as const, resource,
+      next: ["get_plan"], retryable: false };
+  }
   if (input.operation === "get_plan_item") {
     const resource = await itemView(input.itemId);
     return { operation: input.operation, state: ["needs_review", "stale", "generation_failed"].includes(resource.status)

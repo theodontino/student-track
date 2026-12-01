@@ -223,6 +223,14 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(current.next).toContain("teacher_review");
   expect((await call({ operation: "start_generation", planId, teacherAcknowledgedExternalProcessing: true })).resource.duplicate).toBe(true);
   expect((await call({ operation: "continue_generation", planId, teacherAcknowledgedExternalProcessing: true })).resource.duplicate).toBe(true);
+  const teacherApproval = await request.post(`/api/report/feedback-plans/${planId}`, { data: {
+    action: "approve", itemIds: [reviewItemId], expectedHashes: { [reviewItemId]: editedItem.resource.finalTextHash },
+  } });
+  expect(teacherApproval.ok(), JSON.stringify(await teacherApproval.json())).toBe(true);
+  const wcgPackage = await call({ operation: "get_wcg_draft_package", planId, itemIds: [reviewItemId] });
+  expect(wcgPackage.resource.contractVersion).toBe("student-track.wecom-draft-package.v1");
+  expect(wcgPackage.resource.items).toHaveLength(1);
+  expect(wcgPackage.resource.send ?? wcgPackage.resource.messages ?? null).toBeNull();
   const history = await call({ operation: "list_plans", semesterId: TEST_FIXTURE.semester.id, limit: 10 });
   expect(history.resource.plans).toEqual(expect.arrayContaining([expect.objectContaining({ id: planId })]));
   const beforeArchive = await call({ operation: "get_plan", planId });

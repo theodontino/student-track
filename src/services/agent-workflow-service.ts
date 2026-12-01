@@ -99,7 +99,8 @@ async function planSummary(planId: string, includeText = false) {
     : failed ? ["retry_generation", "get_plan"]
     : ready ? ["start_generation"]
     : reviewNeeded ? ["get_plan_item", "teacher_review"]
-    : ["get_plan"];
+    : plan.items.some((item) => item.studentId && ["approved", "exported"].includes(item.status))
+      ? ["get_plan", "get_wcg_draft_package"] : ["get_plan"];
   return {
     plan: {
       id: plan.id, status: plan.status, type: plan.type, displayName: plan.displayName,
@@ -138,7 +139,7 @@ export async function runAgentOperation(input: AgentOperation) {
     || input.operation === "update_plan_draft" || input.operation === "rename_plan" || input.operation === "clone_plan_draft") {
     return runAgentFeedbackPlanHistoryOperation(input);
   }
-  if (input.operation === "get_plan_item" || input.operation === "edit_plan_item") {
+  if (input.operation === "get_plan_item" || input.operation === "edit_plan_item" || input.operation === "get_wcg_draft_package") {
     return runAgentFeedbackReviewOperation(input);
   }
   if (input.operation === "get_semester" || input.operation === "list_classes" ||

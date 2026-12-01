@@ -3,6 +3,7 @@
   "version": "1.4.0-beta.2",
   "license": "AGPL-3.0-only",
   "private": true,
+  "bin": { "st-agent": "./bin/st-agent.mjs" },
   "engines": {
     "node": ">=24 <25",
     "npm": ">=11 <12"

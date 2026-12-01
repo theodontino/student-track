@@ -1,0 +1,16 @@
+---
+name: student-track-after-class
+description: Use a local Student Track agent connection to find post-class work, prepare materials, generate feedback drafts, and resume interrupted plans. Use for a teacher's Student Track tasks; do not treat WCG draft filling as sending.
+---
+
+# Student Track 课后事务
+
+Use `st-agent catalog` to discover operations, then `st-agent catalog <operation>` for its current input schema. Send one JSON operation through `st-agent call` on stdin, or use the `student_track_catalog` and `student_track_call` MCP tools. Keep the Bearer Token in the process environment, never in a prompt, command argument, task body or log.
+
+Before a business call, explain to the teacher that returned student information and draft text may enter the agent's configured model and leave this computer. Only after that disclosure set `STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED=1`. Before inbox scanning, transcript analysis, teaching-summary generation or feedback generation, obtain the operation-specific teacher authorization required by the API. A scheduled trigger does not supply this authorization by itself.
+
+For a class session, use `list_work` to locate pending work. Read the session and material state before changing it. `prepare_intake` can scan the inbox or reuse confirmed facts. If `get_intake` reports an identity, score, attendance or PDF conflict, stop that decision and present the issue to the teacher in Student Track; do not guess a match or silently exclude a student. For a clean run, confirm the explicit student scope, create or reuse a plan with a stable `requestKey`, then start generation. Poll `get_plan` without text until the work stops; use `continue_generation` after interruption and `retry_generation` only for failed items.
+
+Read each generated item with `get_plan_item`. The agent may organize evidence and revise an unapproved draft, but the teacher reviews and approves the specific final text in Student Track. After approval, `get_wcg_draft_package` can produce the existing Full-edition no-send package. It is an artifact for WCG draft filling only. Never report it as sent or delivered; the current WCG cannot send automatically.
+
+Keep stable run, plan and item IDs and the original `requestKey` in the host's private task state. After an uncertain response, read the resource by ID before retrying. Do not persist student text in scheduler configuration. A task is complete only when its returned business state is complete; `needs_attention` requires teacher action and `blocked` requires reading the current resource or correcting input.

@@ -2,6 +2,8 @@
 
 Student Track 1.4.0-beta.2 提供本机 HTTP 入口 `/api/agent/v1`。它把现有课后业务 Service 组织成外部 agent 可以发现和恢复的操作，不复制教学规则。OpenClaw 等工具只要能向本机回环地址发 JSON 请求，就可以使用同一入口；MCP、CLI、Skill 和定时触发可以在此之上另行包装。
 
+仓库内的 `bin/st-agent.mjs` 提供 CLI 和 stdio MCP 包装。`node bin/st-agent.mjs catalog` 列出操作，`node bin/st-agent.mjs catalog get_plan` 返回单个操作的请求 Schema，`node bin/st-agent.mjs call < request.json` 执行操作，`node bin/st-agent.mjs mcp` 启动 MCP 服务器。通过 `npm link` 可把 CLI 安装为本机 `st-agent` 命令。MCP 暴露 `student_track_catalog` 与 `student_track_call` 两个工具，仍调用同一本机 API。可复用的课后流程说明见 `skills/student-track-after-class/SKILL.md`；定时启动由外部 agent 宿主配置。
+
 ## 启用
 
 入口默认关闭。运行 Student Track 的进程必须设置：
@@ -14,6 +16,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 重启进程后，agent 使用 `Authorization: Bearer <token>` 请求 `http://127.0.0.1:3000/api/agent/v1`。Token 只能放在请求头，不写入 URL、任务正文、日志或仓库。`GET` 返回当前能力目录；`POST` 接收一个 JSON 操作，且必须附 `X-ST-Agent-Data-Disclosure: acknowledged`。调用方在首次业务请求前应向教师说明：返回的学生资料或草案原文可能进入 agent 配置的外部模型，并可能离开本机；该请求头是调用方已完成说明的声明，并不证明教师实际看到了提示。缺失时业务请求被拒绝。接口仅在原有回环来源检查之后运行，不能作为公网接口部署。关闭入口只需移除启用变量或设置为 `0`，网页工作流继续使用原有 Service。
 
 这个 Token 授权的是当前本机 Agent 入口的全部列出操作。配置它等于把相应课后事实、学生范围和反馈草稿委托给持有 Token 的本地 agent。当前网页的其他本地 API 仍沿用原有单机信任边界，Token 不是对整个 Student Track 的账户隔离。
+
+CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRACK_AGENT_URL` 指定本机回环的同一路径。调用业务操作前，宿主还须在完成上述教师说明后设置 `STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED=1`。这个环境变量仅表示调用方已完成说明，不取代扫描或生成等操作要求的教师授权字段。正文通过 stdin 传入 CLI，不放在命令行参数。
 
 ## 操作
 
@@ -94,6 +98,7 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `archive_plan` | `planId`, `expectedUpdatedAt` | 从活动历史隐藏计划，保留已生成、批准和导出记录；同状态重试不重复写入。 |
 | `unarchive_plan` | `planId`, `expectedUpdatedAt` | 将归档计划恢复到活动历史；同状态重试不重复写入。 |
 | `get_plan_item` | `itemId` | 按需读取单条反馈的正文、证据、结构、审核结果和 `itemRevision`，供 Agent 组织复核。 |
+| `get_wcg_draft_package` | `planId` | 仅 Full 版从教师已批准个人反馈生成现有 WCG no-send 草稿包；可限定 `itemIds`，不发送。 |
 | `edit_plan_item` | `itemId`, `patch.expectedItemRevision` | 在条目仍为所读修订时修改正文或结构并重新核验；不修改已批准、已导出的原文。结果须重读审核状态。 |
 | `start_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 启动未生成的条目；可附 `expectedPlanRevision` 防止基于旧计划操作。 |
 | `pause_generation` | `planId` | 请求暂停。 |
@@ -147,4 +152,4 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 
 ## 边界
 
-此入口尚无批准、导出、WCG 发送和定时调度操作。生成的正文可由 Agent 按需读取和修订，仍需教师按现有工作流审核与批准；WCG 目前只接收已批准草稿，no-send 边界不变。跨仓 JSON、授权或发送语义如需改变，先通过 `protocol-st-wcg` 的 Issue/RFC 治理。Agent 入口不开放 STEP 直连或 Core 禁用的 Full 能力。
+此入口尚无批准、Excel 导出、WCG 发送和定时调度操作。生成的正文可由 Agent 按需读取和修订，仍需教师按现有工作流审核与批准；`get_wcg_draft_package` 只生成已批准正文的现有 no-send JSON 包，不表示填入或发送。跨仓 JSON、授权或发送语义如需改变，先通过 `protocol-st-wcg` 的 Issue/RFC 治理。Agent 入口不开放 STEP 直连或 Core 禁用的 Full 能力。
