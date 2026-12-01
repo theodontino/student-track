@@ -193,6 +193,23 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect((await call({ operation: "delete_empty_class_group", groupId,
     expectedUpdatedAt: revisedGroup.resource.updatedAt })).resource.deleted).toBe(true);
 
+  const sharedGroup = await call({ operation: "create_class_group", requestKey: "test-agent-workflow-shared-group-20260818",
+    semesterId: agentSemesterId, group: { name: "合成共同课组", classIds: [agentClassId, agentClassTwo.resource.id], leadClassId: agentClassId } });
+  const sharedMaterial = { version: 1, groupFeedbackRaw: "", assessmentBriefRaw: "", lessonTitle: "合成课程主题",
+    classroomContent: [], classroomFocus: [], classroomExplanation: [], homework: [], assessmentFocus: [],
+    correctionAdvice: [], otherNotes: [] };
+  const sharedLessonInput = { operation: "create_group_lesson", groupId: sharedGroup.resource.id,
+    requestKey: "test-agent-workflow-shared-lesson-20260818",
+    lesson: { title: "第 1 讲", sequence: 1, material: sharedMaterial } };
+  const sharedLesson = await call(sharedLessonInput);
+  expect((await call(sharedLessonInput)).resource).toMatchObject({ id: sharedLesson.resource.id, duplicate: true });
+  const lessonDetail = await call({ operation: "get_group_lesson", lessonId: sharedLesson.resource.id });
+  const updatedLesson = await call({ operation: "update_group_lesson", lessonId: sharedLesson.resource.id,
+    expectedUpdatedAt: lessonDetail.resource.updatedAt, changes: { title: "合成共同讲次修订" } });
+  expect(updatedLesson.resource.title).toBe("合成共同讲次修订");
+  expect((await call({ operation: "confirm_group_lesson", lessonId: sharedLesson.resource.id,
+    expectedUpdatedAt: updatedLesson.resource.updatedAt })).resource.revision).toBe(1);
+
   const unsupported = await request.post(endpoint, { headers, data: { operation: "send", planId } });
   expect(unsupported.status()).toBe(400);
 });

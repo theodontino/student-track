@@ -30,6 +30,9 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `create_class_group` | `requestKey`, `semesterId`, `group` | 以完整班级列表、名称和进度基准班建立组；同键同内容重试返回原组。 |
 | `update_class_group` | `groupId`, `expectedUpdatedAt`, `group` | 用完整成员列表修改组名、成员和进度基准班；须先读取组的修订时间。 |
 | `delete_empty_class_group` | `groupId`, `expectedUpdatedAt` | 创建并校验数据库备份后，只删除没有共同讲次且未变化的班级组。 |
+| `create_group_lesson` | `groupId`, `requestKey`, `lesson` | 建立一讲共同课草稿；空材料时沿用同号学期材料库，重试保持同一讲。 |
+| `update_group_lesson` | `lessonId`, `expectedUpdatedAt`, `changes` | 修改标题、讲次序号或材料草稿；已关联真实课次后不能改序号。 |
+| `confirm_group_lesson` | `lessonId`, `expectedUpdatedAt` | 将非空材料草稿确认为可复用的不可变修订；同稿重试返回原修订。 |
 | `list_classes` | `semesterId` | 当前学期班级、人数和课次数；可用 `limit`、`cursor` 分页。 |
 | `list_students` | `semesterId` | 在读学生的档案与班级归属；可用 `classId`、`scope: "all"`、`limit`、`cursor` 筛选分页。 |
 | `get_student` | `semesterId`, `studentId` | 学生档案、当前学期归属与标签；正文和历史另按需查询。 |
@@ -85,6 +88,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 修改学期或班级前，分别从 `get_semester` 或 `get_class` 读取 `profileFingerprint`；修改学生档案或标签前从 `get_student` 读取 `updatedAt`。修改后指纹或时间不匹配会返回冲突。标签调用提交完整列表，不能只提交增量；内部关注标签仍不得进入家长反馈。回收操作必须先调用 `preview_recycle_scope`，让 agent 呈现受影响记录数量，并带回 `impactFingerprint`；范围或数量变化时须重新预览。回收只是 30 天内可恢复的软删除；这里不提供永久清除。
 
 班级组创建使用独立 `requestKey`；修改和删除前用 `get_class_group.updatedAt` 复核。修改须提交完整成员列表；直接删除只适用于没有共同讲次的组，并在删除前创建及校验数据库备份。组内班级的历史课次不会因为换组而改写。
+
+共同课创建也使用独立 `requestKey`。修改或确认前先读取 `get_group_lesson.updatedAt`；确认只冻结当前材料草稿，后续修改仍须建立新的确认修订，不能回写已经使用旧修订的反馈计划。
 
 修改教师任务前先读取 `get_teacher_task`，将其 `updatedAt` 原样作为 `expectedUpdatedAt` 传回。如果教师或另一个 agent 已修改任务，接口返回冲突，调用方重新读取后再决定；任务状态变化会沿用现有反馈计划的审核失效规则。
 

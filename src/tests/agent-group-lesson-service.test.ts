@@ -1,0 +1,56 @@
+import { afterAll, describe, expect, it } from "vitest";
+import { createEmptyLessonFeedbackMaterial } from "@/lib/feedback-materials";
+import { prisma } from "@/lib/prisma";
+import { runAgentOperation } from "@/services/agent-workflow-service";
+
+const semesterId = "test-agent-group-lesson-semester";
+const classId = "test-agent-group-lesson-class";
+const groupId = "test-agent-group-lesson-group";
+let lessonId = "";
+
+afterAll(async () => {
+  await prisma.systemLog.deleteMany({ where: { targetId: { in: [groupId, lessonId] } } });
+  await prisma.groupLesson.deleteMany({ where: { groupId } });
+  await prisma.classGroup.deleteMany({ where: { id: groupId } });
+  await prisma.class.deleteMany({ where: { id: classId } });
+  await prisma.semester.deleteMany({ where: { id: semesterId } });
+});
+
+describe("agent shared lesson management", () => {
+  it("creates one lesson per key, guards draft edits, and confirms a material revision", async () => {
+    await prisma.semester.create({ data: { id: semesterId, name: "合成共同课学期", startDate: "2026-01-01", endDate: "2026-12-31" } });
+    await prisma.class.create({ data: { id: classId, semesterId, code: "TEST-AGENT-GROUP-LESSON" } });
+    await prisma.classGroup.create({ data: { id: groupId, semesterId, name: "合成并行班", leadClassId: classId,
+      memberships: { create: [{ classId }] } } });
+
+    const emptyMaterial = createEmptyLessonFeedbackMaterial();
+    const creation = { operation: "create_group_lesson" as const, groupId, requestKey: "test-agent-shared-lesson-1",
+      lesson: { title: "第 1 讲", sequence: 1, material: emptyMaterial } };
+    const created = await runAgentOperation(creation);
+    lessonId = (created.resource as { id: string }).id;
+    expect(created).toMatchObject({ resource: { groupId, sequence: 1, duplicate: false } });
+    expect(await runAgentOperation(creation)).toMatchObject({ resource: { id: lessonId, duplicate: true } });
+    await expect(runAgentOperation({ ...creation, lesson: { ...creation.lesson, title: "另一讲" } }))
+      .rejects.toMatchObject({ status: 409, code: "conflict" });
+
+    const detail = await runAgentOperation({ operation: "get_group_lesson", lessonId });
+    const originalUpdatedAt = (detail.resource as { updatedAt: Date }).updatedAt.toISOString();
+    const material = { ...emptyMaterial, lessonTitle: "合成课程主题" };
+    const revisionInput = { operation: "update_group_lesson" as const, lessonId, expectedUpdatedAt: originalUpdatedAt,
+      changes: { material } };
+    const updated = await runAgentOperation(revisionInput);
+    expect(updated).toMatchObject({ resource: { id: lessonId, duplicate: false } });
+    expect(await runAgentOperation(revisionInput)).toMatchObject({ resource: { id: lessonId, duplicate: true } });
+    await expect(runAgentOperation({ operation: "update_group_lesson", lessonId, expectedUpdatedAt: originalUpdatedAt,
+      changes: { title: "旧状态标题" } })).rejects.toMatchObject({ status: 409, code: "conflict" });
+    await expect(runAgentOperation({ operation: "confirm_group_lesson", lessonId, expectedUpdatedAt: originalUpdatedAt }))
+      .rejects.toMatchObject({ status: 409, code: "conflict" });
+    const updatedAt = (updated.resource as { updatedAt: Date }).updatedAt.toISOString();
+    expect(await runAgentOperation({ operation: "confirm_group_lesson", lessonId, expectedUpdatedAt: updatedAt }))
+      .toMatchObject({ resource: { lessonId, revision: 1, duplicate: false } });
+    expect(await runAgentOperation({ operation: "confirm_group_lesson", lessonId, expectedUpdatedAt: updatedAt }))
+      .toMatchObject({ resource: { lessonId, revision: 1, duplicate: true } });
+    expect(await runAgentOperation({ operation: "get_group_lesson", lessonId }))
+      .toMatchObject({ resource: { revision: 1, hasUnconfirmedChanges: false, material: { lessonTitle: "合成课程主题" } } });
+  });
+});

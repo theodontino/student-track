@@ -2,19 +2,27 @@ import { createHash } from "node:crypto";
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { LessonFeedbackMaterialSchema } from "@/lib/contracts/feedback";
+import type { GroupLessonCreateInput } from "@/lib/contracts/group-lessons";
 import { prisma } from "@/lib/prisma";
 import { assertSemesterAvailable } from "@/services/academic-scope-recycle-service";
 import { ServiceError } from "@/services/service-error";
-import { createClassGroup, deleteClassGroup, updateClassGroup } from "@/services/group-lesson-service";
+import { confirmGroupLesson, createClassGroup, createGroupLesson, deleteClassGroup, updateClassGroup, updateGroupLesson } from "@/services/group-lesson-service";
 import { createDatabaseBackup, verifyDatabaseBackup } from "@/services/database-backup-service";
 
 type GroupAgentOperation = Extract<AgentOperation, { operation:
   "list_class_groups" | "get_class_group" | "get_group_lesson" |
-  "create_class_group" | "update_class_group" | "delete_empty_class_group"
+  "create_class_group" | "update_class_group" | "delete_empty_class_group" |
+  "create_group_lesson" | "update_group_lesson" | "confirm_group_lesson"
 }>;
 
 function stableId(requestKey: string) {
   return `ag-class-group-${createHash("sha256").update(`class-group\0${requestKey}`).digest("hex").slice(0, 32)}`;
+}
+
+function stableLessonId(requestKey: string, groupId: string, lesson: GroupLessonCreateInput) {
+  const keyHash = createHash("sha256").update(`group-lesson\0${requestKey}`).digest("hex").slice(0, 24);
+  const contentHash = createHash("sha256").update(JSON.stringify([groupId, lesson.title, lesson.sequence, lesson.material])).digest("hex").slice(0, 24);
+  return { prefix: `ag-group-lesson-${keyHash}-`, id: `ag-group-lesson-${keyHash}-${contentHash}` };
 }
 
 function groupResult(group: { id: string; semesterId: string; name: string; leadClassId: string | null;
@@ -24,8 +32,8 @@ function groupResult(group: { id: string; semesterId: string; name: string; lead
     lessonIds: group.lessons.map((item) => item.id), duplicate };
 }
 
-async function audit(operation: string, targetId: string) {
-  await prisma.systemLog.create({ data: { action: `agent.${operation}`, targetType: "ClassGroup", targetId,
+async function audit(operation: string, targetType: "ClassGroup" | "GroupLesson", targetId: string) {
+  await prisma.systemLog.create({ data: { action: `agent.${operation}`, targetType, targetId,
     detail: JSON.stringify({ origin: "agent" }) } }).catch(() => undefined);
 }
 
@@ -69,13 +77,13 @@ export async function runAgentGroupLessonOperation(input: GroupAgentOperation) {
         || group.leadClassId !== input.group.leadClassId || !sameMembers) {
         throw new ApiError("同一创建键已用于其他班级组内容", 409, "conflict", false);
       }
-      if (created) await audit(input.operation, groupId);
+      if (created) await audit(input.operation, "ClassGroup", groupId);
       return completed(input.operation, groupResult(group, !created), ["get_class_group"]);
     }
     if (input.operation === "update_class_group") {
       const group = await updateClassGroup(input.groupId, input.group, prisma, input.expectedUpdatedAt);
-      const duplicate = group.updatedAt.toISOString() === input.expectedUpdatedAt;
-      if (!duplicate) await audit(input.operation, input.groupId);
+      const duplicate = group.duplicate;
+      if (!duplicate) await audit(input.operation, "ClassGroup", input.groupId);
       return completed(input.operation, groupResult(group, duplicate), ["get_class_group"]);
     }
     if (input.operation === "delete_empty_class_group") {
@@ -88,8 +96,51 @@ export async function runAgentGroupLessonOperation(input: GroupAgentOperation) {
       const backup = await createDatabaseBackup({ prefix: "pre-agent-class-group-delete" });
       await verifyDatabaseBackup(backup.backupPath);
       await deleteClassGroup(input.groupId, prisma, input.expectedUpdatedAt);
-      await audit(input.operation, input.groupId);
+      await audit(input.operation, "ClassGroup", input.groupId);
       return completed(input.operation, { id: input.groupId, deleted: true }, ["list_class_groups"]);
+    }
+    if (input.operation === "create_group_lesson") {
+      const identity = stableLessonId(input.requestKey, input.groupId, input.lesson);
+      const prior = await prisma.groupLesson.findFirst({ where: { id: { startsWith: identity.prefix } }, select: { id: true } });
+      if (prior && prior.id !== identity.id) throw new ApiError("同一创建键已用于其他共同课内容", 409, "conflict", false);
+      let created = false;
+      if (!prior) {
+        try {
+          await createGroupLesson(input.groupId, input.lesson, prisma, identity.id);
+          created = true;
+        } catch (error) {
+          const uniqueConflict = error && typeof error === "object" && "code" in error && error.code === "P2002";
+          if (!uniqueConflict) throw error;
+        }
+      }
+      const lesson = await prisma.groupLesson.findUnique({ where: { id: identity.id }, select: {
+        id: true, groupId: true, title: true, sequence: true, revision: true, confirmedAt: true, updatedAt: true,
+        group: { select: { semesterId: true } },
+      } });
+      if (!lesson) throw new ApiError("共同讲次序号已被占用", 409, "conflict", false);
+      await assertSemesterAvailable(lesson.group.semesterId);
+      const { group, ...resource } = lesson;
+      if (created) await audit(input.operation, "GroupLesson", identity.id);
+      return completed(input.operation, { ...resource, semesterId: group.semesterId, duplicate: !created }, ["get_group_lesson"]);
+    }
+    if (input.operation === "update_group_lesson") {
+      const lesson = await updateGroupLesson(input.lessonId, input.changes, prisma, input.expectedUpdatedAt);
+      const duplicate = lesson.duplicate;
+      if (!duplicate) await audit(input.operation, "GroupLesson", input.lessonId);
+      return completed(input.operation, { id: lesson.id, groupId: lesson.groupId, title: lesson.title,
+        sequence: lesson.sequence, revision: lesson.revision, confirmedAt: lesson.confirmedAt,
+        updatedAt: lesson.updatedAt, duplicate }, ["get_group_lesson"]);
+    }
+    if (input.operation === "confirm_group_lesson") {
+      const before = await prisma.groupLesson.findUnique({ where: { id: input.lessonId }, select: {
+        materialSnapshot: true, revisions: { orderBy: { revision: "desc" }, take: 1, select: { materialSnapshot: true } },
+      } });
+      if (!before) throw new ApiError("共同课不存在", 404, "not_found", false);
+      const duplicate = before.revisions[0]?.materialSnapshot === before.materialSnapshot;
+      const revision = await confirmGroupLesson(input.lessonId, prisma, input.expectedUpdatedAt);
+      if (!duplicate) await audit(input.operation, "GroupLesson", input.lessonId);
+      return completed(input.operation, { lessonId: input.lessonId, revision: revision.revision,
+        confirmedAt: revision.confirmedAt, duplicate }, ["get_group_lesson"]);
     }
     if (input.operation === "list_class_groups") {
       await assertSemesterAvailable(input.semesterId);
@@ -119,7 +170,7 @@ export async function runAgentGroupLessonOperation(input: GroupAgentOperation) {
       await assertSemesterAvailable(group.semesterId);
       const { memberships, lessons, ...profile } = group;
       return completed(input.operation, { ...profile, classes: memberships.map((item) => item.class),
-        lessons: lessons.map(({ _count, ...lesson }) => ({ ...lesson, linkedSessionCount: _count.sessionLinks })) }, ["get_group_lesson"]);
+        lessons: lessons.map(({ _count, ...lesson }) => ({ ...lesson, linkedSessionCount: _count.sessionLinks })) }, ["create_group_lesson", "get_group_lesson"]);
     }
     const lesson = await prisma.groupLesson.findUnique({ where: { id: input.lessonId }, select: {
       id: true, groupId: true, title: true, sequence: true, revision: true, confirmedAt: true, updatedAt: true,
@@ -135,7 +186,7 @@ export async function runAgentGroupLessonOperation(input: GroupAgentOperation) {
     await assertSemesterAvailable(lesson.group.semesterId);
     const { materialSnapshot, revisions, group, ...profile } = lesson;
     return completed(input.operation, { ...profile, semesterId: group.semesterId, material: material(materialSnapshot),
-      hasUnconfirmedChanges: !revisions[0] || revisions[0].materialSnapshot !== materialSnapshot }, ["get_session"]);
+      hasUnconfirmedChanges: !revisions[0] || revisions[0].materialSnapshot !== materialSnapshot }, ["update_group_lesson", "confirm_group_lesson", "get_session"]);
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
       throw new ApiError("班级组名称或成员已被占用", 409, "conflict", false);
