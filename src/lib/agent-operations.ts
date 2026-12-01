@@ -4,7 +4,7 @@ import { GroupProgressIntentSchema, SessionCreationRequestKeySchema } from "@/li
 import { SessionConfigSchema } from "@/lib/session-semantics";
 import { DraftStructuredResultSchema } from "@/lib/contracts/classroom-parse";
 import { ObservationStatusSchema } from "@/lib/contracts/teaching-summary";
-import { ClassGroupWriteSchema } from "@/lib/contracts/group-lessons";
+import { ClassGroupWriteSchema, GroupLessonCreateSchema, GroupLessonUpdateSchema } from "@/lib/contracts/group-lessons";
 
 const id = z.string().trim().min(1).max(200);
 const pageSize = z.number().int().min(1).max(100).optional();
@@ -26,6 +26,9 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create_class_group"), requestKey: SessionCreationRequestKeySchema, semesterId: id, group: ClassGroupWriteSchema }),
   z.object({ operation: z.literal("update_class_group"), groupId: id, expectedUpdatedAt: z.iso.datetime(), group: ClassGroupWriteSchema }),
   z.object({ operation: z.literal("delete_empty_class_group"), groupId: id, expectedUpdatedAt: z.iso.datetime() }),
+  z.object({ operation: z.literal("create_group_lesson"), groupId: id, requestKey: SessionCreationRequestKeySchema, lesson: GroupLessonCreateSchema }),
+  z.object({ operation: z.literal("update_group_lesson"), lessonId: id, expectedUpdatedAt: z.iso.datetime(), changes: GroupLessonUpdateSchema }),
+  z.object({ operation: z.literal("confirm_group_lesson"), lessonId: id, expectedUpdatedAt: z.iso.datetime() }),
   z.object({ operation: z.literal("list_classes"), semesterId: id, limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("list_students"), semesterId: id, classId: id.optional(), scope: z.enum(["active", "all"]).optional(), limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("get_student"), semesterId: id, studentId: id }),
@@ -102,10 +105,13 @@ export const agentCapabilities = {
     { name: "get_class", input: { classId: "required" }, effect: "read class profile, counts and edit fingerprint", next: ["update_class", "list_students"] },
     { name: "list_class_groups", input: { semesterId: "required", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read class group summaries", next: ["create_class_group", "get_class_group"] },
     { name: "get_class_group", input: { groupId: "required" }, effect: "read member classes and shared lesson summaries", next: ["update_class_group", "delete_empty_class_group", "get_group_lesson"] },
-    { name: "get_group_lesson", input: { lessonId: "required" }, effect: "read shared lesson material and linked class sessions", next: ["get_session"] },
+    { name: "get_group_lesson", input: { lessonId: "required" }, effect: "read shared lesson material and linked class sessions", next: ["update_group_lesson", "confirm_group_lesson", "get_session"] },
     { name: "create_class_group", input: { requestKey: "stable retry identity", semesterId: "required", group: "name, classIds and leadClassId" }, effect: "create or reuse one group with member classes", next: ["get_class_group"] },
     { name: "update_class_group", input: { groupId: "required", expectedUpdatedAt: "revision from get_class_group", group: "complete name, classIds and leadClassId" }, effect: "replace group membership and lead class at the read revision", next: ["get_class_group"] },
     { name: "delete_empty_class_group", input: { groupId: "required", expectedUpdatedAt: "revision from get_class_group" }, effect: "delete a group only if it has no shared lessons", next: ["list_class_groups"] },
+    { name: "create_group_lesson", input: { groupId: "required", requestKey: "stable retry identity", lesson: "title, sequence and material" }, effect: "create or reuse one shared lesson; semester library may fill empty material", next: ["get_group_lesson"] },
+    { name: "update_group_lesson", input: { lessonId: "required", expectedUpdatedAt: "revision from get_group_lesson", changes: "title, sequence or material" }, effect: "update shared lesson draft at the read revision", next: ["get_group_lesson"] },
+    { name: "confirm_group_lesson", input: { lessonId: "required", expectedUpdatedAt: "revision from get_group_lesson" }, effect: "confirm a non-empty material revision for reuse", next: ["get_group_lesson"] },
     { name: "list_classes", input: { semesterId: "required", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read", next: ["get_class", "create_student", "list_students", "list_sessions"] },
     { name: "list_students", input: { semesterId: "required", classId: "optional", scope: "active | all, default active", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read", next: ["create_student", "get_student"] },
     { name: "get_student", input: { semesterId: "required", studentId: "required internal ID" }, effect: "read", next: ["update_student", "transfer_student", "set_student_roster_status", "list_sessions"] },

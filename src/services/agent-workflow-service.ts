@@ -154,7 +154,8 @@ export async function runAgentOperation(input: AgentOperation) {
     return runAgentRecycleOperation(input);
   }
   if (input.operation === "list_class_groups" || input.operation === "get_class_group" || input.operation === "get_group_lesson"
-    || input.operation === "create_class_group" || input.operation === "update_class_group" || input.operation === "delete_empty_class_group") {
+    || input.operation === "create_class_group" || input.operation === "update_class_group" || input.operation === "delete_empty_class_group"
+    || input.operation === "create_group_lesson" || input.operation === "update_group_lesson" || input.operation === "confirm_group_lesson") {
     return runAgentGroupLessonOperation(input);
   }
   if (input.operation === "list_semesters") {
