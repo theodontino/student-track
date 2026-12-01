@@ -19,6 +19,10 @@ describe("agent operation boundary", () => {
     expect(agentCapabilities.productVersion).toBe(packageMetadata.version);
     expect(agentCapabilities.errorCodes.conflict).toContain("requestKey");
     expect(agentCapabilities.operations.map((operation) => operation.name)).toContain("get_plan");
+    expect(agentCapabilities.requestSchema).toHaveProperty("oneOf");
+    expect(JSON.stringify(agentCapabilities.requestSchema)).toContain('"create_session"');
+    expect(agentCapabilities.operations.map((operation) => operation.name).sort())
+      .toEqual(AgentOperationSchema.options.map((option) => option.shape.operation.value).sort());
     expect(AgentOperationSchema.safeParse({ operation: "create_plan", runId: "run", type: "event_micro", outputRequirement: "test", generationApproach: "free" }).success).toBe(false);
     expect(AgentOperationSchema.safeParse({ operation: "confirm_intake", runId: "run", studentIds: [] }).success).toBe(false);
     expect(AgentOperationSchema.safeParse({ operation: "start_generation", planId: "plan" }).success).toBe(false);

@@ -329,15 +329,22 @@ export async function approveFeedbackPlanItems(input: { planId: string; itemIds?
   return detail;
 }
 
-export async function updateTeacherTaskStatus(id: string, status: "pending" | "completed" | "cancelled", db: PrismaClient = prisma) {
+export async function updateTeacherTaskStatus(id: string, status: "pending" | "completed" | "cancelled", db: PrismaClient = prisma, expectedUpdatedAt?: Date) {
   return db.$transaction(async (tx) => {
-    const existing = await tx.teacherTask.findUnique({ where: { id }, select: { planId: true, plan: { select: { type: true, structureVersion: true } } } });
+    const existing = await tx.teacherTask.findUnique({ where: { id }, select: { planId: true, updatedAt: true, plan: { select: { type: true, structureVersion: true } } } });
     if (!existing) throw new ApiError("教师任务不存在", 404, "not_found", false);
     await assertFeedbackPlanAvailable(existing.planId, tx);
+    if (expectedUpdatedAt && existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      throw new ApiError("教师任务已被其他操作更新", 409, "conflict", false);
+    }
     if (status === "pending") assertStudentPlanWritable(existing.plan);
     const task = await tx.teacherTask.update({
       where: { id },
-      data: { status, completedAt: status === "completed" ? new Date() : null },
+      data: {
+        status,
+        completedAt: status === "completed" ? new Date() : null,
+        updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)),
+      },
       include: {
         planItem: {
           include: {

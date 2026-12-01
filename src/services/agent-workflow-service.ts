@@ -4,6 +4,7 @@ import { isBlockingFeedbackIntakeIssue } from "@/lib/feedback-intake-rules";
 import { stripFeedbackInternalBoundary } from "@/lib/feedback-text-safety";
 import { prisma } from "@/lib/prisma";
 import { runAgentAcademicOperation } from "@/services/agent-academic-service";
+import { runAgentTeacherTaskOperation } from "@/services/agent-teacher-task-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -120,6 +121,9 @@ export async function runAgentOperation(input: AgentOperation) {
       input.operation === "list_sessions" || input.operation === "get_session" ||
       input.operation === "preview_session_creation" || input.operation === "create_session") {
     return runAgentAcademicOperation(input);
+  }
+  if (input.operation === "list_teacher_tasks" || input.operation === "get_teacher_task" || input.operation === "set_teacher_task_status") {
+    return runAgentTeacherTaskOperation(input);
   }
   if (input.operation === "list_semesters") {
     const semesters = await prisma.semester.findMany({
