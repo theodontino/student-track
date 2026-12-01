@@ -36,6 +36,9 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `list_drafts` | 无 | 按状态、学期、班级分页读取草案摘要；不包含原文，逐字稿草案走独立流程。 |
 | `get_draft` | `draftId` | 按需返回单份草案原文、结构化结果和内容指纹。 |
 | `review_draft` | `draftId`, `action`, `expectedFingerprint` | 仅处理仍待复核、内容指纹未变化的草案；确认可附 `edits`，拒绝不得附修改。处理后先重读状态再决定后续动作。 |
+| `list_observations` | 无 | 按学期、班级、学生或状态分页读取教师沟通观察及其已确认的来源证据。 |
+| `get_observation` | `observationId` | 读取单条观察的证据、状态和 `statusChangedAt` 修订时间。 |
+| `set_observation_status` | `observationId`, `status`, `expectedStatusChangedAt` | 仅在观察仍为读取时的修订时改为 `new`、`read`、`deferred`、`handled` 或 `ignored`；同状态重复请求返回 `duplicate: true`。 |
 | `list_teacher_tasks` | 无 | 默认读取待办；可用 `semesterId`、`classId`、`status`、`limit`、`cursor` 筛选分页。 |
 | `get_teacher_task` | `taskId` | 任务详情与 `updatedAt` 修订时间。 |
 | `set_teacher_task_status` | `taskId`, `status`, `expectedUpdatedAt` | 在任务仍为所读修订时改为 `pending`、`completed` 或 `cancelled`；同状态重复请求返回 `duplicate: true`。 |
@@ -55,6 +58,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 列表操作的 `cursor` 是上一页返回的 `nextCursor`，只适用于相同筛选条件。`requestKey` 应由调用方为一次建课意图生成并在网络重试时保持不变；新课次使用新键。`get_student`、`get_session` 先只提供定位和状态，需要详细历史或事实时继续使用后续模块操作，不把简略资源当作完整业务记录。
 
 修改教师任务前先读取 `get_teacher_task`，将其 `updatedAt` 原样作为 `expectedUpdatedAt` 传回。如果教师或另一个 agent 已修改任务，接口返回冲突，调用方重新读取后再决定；任务状态变化会沿用现有反馈计划的审核失效规则。
+
+修改教师沟通观察前先读取 `get_observation`，将其 `statusChangedAt` 原样作为 `expectedStatusChangedAt` 传回。另一处修改后接口返回冲突，调用方须重读证据和状态再决定。观察只来自已确认沟通及相关事实；这里的状态不是对家长的发送指令。
 
 `list_session_facts` 的 `kind` 一次只查一类事实，`cursor` 仅用于同一课次和类别。`submit_quick_scores` 的每个 `scores` 条目至少要有评分或备注；A/B/C 的有效范围及检查点只读规则继续由原有 Service 校验。评分、备注和考勤的同值重试不会反复生成历史或使反馈计划失效；实际内容变化仍会触发原有失效规则。
 

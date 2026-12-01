@@ -18,6 +18,7 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(missingDisclosure.status()).toBe(400);
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("prepare_intake");
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("list_teacher_tasks");
+  expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("list_observations");
   expect(catalog.requestSchema.oneOf.length).toBeGreaterThan(20);
   expect(catalog.outOfScope).toContain("send");
 
@@ -29,6 +30,8 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(classes.resource.classes.some((item: { id: string }) => item.id === TEST_FIXTURE.independentClass.id)).toBe(true);
   const students = await call({ operation: "list_students", semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id });
   expect(students.resource.students.some((item: { id: string }) => item.id === TEST_FIXTURE.independentStudent.id)).toBe(true);
+  const observations = await call({ operation: "list_observations", semesterId: TEST_FIXTURE.semester.id });
+  expect(Array.isArray(observations.resource.observations)).toBe(true);
   const student = await call({ operation: "get_student", semesterId: TEST_FIXTURE.semester.id, studentId: TEST_FIXTURE.independentStudent.id });
   expect(student.resource.enrollment.classId).toBe(TEST_FIXTURE.independentClass.id);
   const preview = await call({ operation: "preview_session_creation", semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id, date: "2026-08-18" });
