@@ -165,7 +165,20 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(changedReplay.status()).toBe(409);
   expect((await changedReplay.json()).error.code).toBe("conflict");
 
-  const launched = await call({ operation: "start_generation", planId, expectedPlanRevision: createdPlan.resource.planRevision, teacherAcknowledgedExternalProcessing: true });
+  const revisedDraft = await call({ operation: "update_plan_draft", planId,
+    patch: { expectedPlanRevision: createdPlan.resource.planRevision,
+      outputRequirement: "合成课后反馈，说明已确认的课堂事实。" } });
+  expect(revisedDraft.resource.planRevision).toBeGreaterThan(createdPlan.resource.planRevision);
+  const staleDraft = await request.post(endpoint, { headers, data: { operation: "update_plan_draft", planId,
+    patch: { expectedPlanRevision: createdPlan.resource.planRevision, outputRequirement: "旧版本改动" } } });
+  expect(staleDraft.status()).toBe(409);
+  const renamedDraft = await call({ operation: "rename_plan", planId,
+    expectedPlanRevision: revisedDraft.resource.planRevision, displayName: "合成反馈计划" });
+  expect(renamedDraft.resource.displayName).toBe("合成反馈计划");
+  expect((await call({ operation: "rename_plan", planId,
+    expectedPlanRevision: revisedDraft.resource.planRevision, displayName: "合成反馈计划" })).resource.duplicate).toBe(true);
+
+  const launched = await call({ operation: "start_generation", planId, expectedPlanRevision: renamedDraft.resource.planRevision, teacherAcknowledgedExternalProcessing: true });
   expect(launched.resource.id).toBe(planId);
   await expect.poll(async () => {
     const result = await call({ operation: "get_plan", planId });
