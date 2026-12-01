@@ -6,6 +6,7 @@ import { ApiError } from "@/lib/api-errors";
 import { prisma } from "@/lib/prisma";
 import { createDatabaseBackup, verifyDatabaseBackup } from "@/services/database-backup-service";
 import { purgeFeedbackAttachmentDirectories, withFeedbackAttachmentRemoval } from "@/services/feedback-attachment-storage";
+import { recycleImpactFingerprint } from "@/lib/academic-profile-fingerprint";
 
 export const RECYCLE_RETENTION_DAYS = 30;
 export const RECYCLE_RETENTION_MS = RECYCLE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -211,14 +212,17 @@ async function requestGenerationPause(kind: ScopeKind, id: string, db: RecycleDb
   }
 }
 
-export async function moveScopeToRecycleBin(kind: ScopeKind, id: string, db: PrismaClient = prisma) {
-  const impact = await getRecycleImpact(kind, id, db);
+export async function moveScopeToRecycleBin(kind: ScopeKind, id: string, db: PrismaClient = prisma, expectedImpactFingerprint?: string) {
   const deletion = await db.$transaction(async (tx) => {
     const current = kind === "class"
       ? await tx.class.findUnique({ where: { id }, select: { deletedAt: true } })
       : await tx.semester.findUnique({ where: { id }, select: { deletedAt: true } });
     if (!current) throw new ApiError(kind === "class" ? "班级不存在" : "学期不存在", 404, "not_found", false);
-    if (current.deletedAt) return { deletedAt: current.deletedAt, changed: false };
+    const impact = await getRecycleImpact(kind, id, tx);
+    if (current.deletedAt) return { deletedAt: current.deletedAt, changed: false, impact };
+    if (expectedImpactFingerprint && recycleImpactFingerprint(impact) !== expectedImpactFingerprint) {
+      throw new ApiError("回收影响已变化，请重新预览", 409, "conflict", false);
+    }
 
     const deletedAt = new Date();
     await requestGenerationPause(kind, id, tx);
@@ -227,8 +231,8 @@ export async function moveScopeToRecycleBin(kind: ScopeKind, id: string, db: Pri
     } else {
       await tx.semester.update({ where: { id }, data: { deletedAt } });
     }
-    return { deletedAt, changed: true };
-  });
+    return { deletedAt, changed: true, impact };
+  }, { timeout: 15_000 });
   const deadline = purgeAt(deletion.deletedAt);
   if (deletion.changed) {
     await db.systemLog.create({
@@ -236,12 +240,12 @@ export async function moveScopeToRecycleBin(kind: ScopeKind, id: string, db: Pri
         action: `${kind}.recycled`,
         targetType: kind === "class" ? "Class" : "Semester",
         targetId: id,
-        targetName: impact.name,
-        detail: JSON.stringify({ purgeAt: deadline.toISOString(), impact }),
+        targetName: deletion.impact.name,
+        detail: JSON.stringify({ purgeAt: deadline.toISOString(), impact: deletion.impact }),
       },
     }).catch(() => undefined);
   }
-  return { ...impact, deletedAt: deletion.deletedAt.toISOString(), purgeAt: deadline.toISOString() };
+  return { ...deletion.impact, deletedAt: deletion.deletedAt.toISOString(), purgeAt: deadline.toISOString(), duplicate: !deletion.changed };
 }
 
 export async function restoreScope(kind: ScopeKind, id: string, db: PrismaClient = prisma) {

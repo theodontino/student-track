@@ -23,12 +23,20 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 |---|---|---|
 | `list_semesters` | 无 | 可用学期与班级 ID；再调用 `list_work`。 |
 | `get_semester` | `semesterId` | 学期信息及班级、正常课、检查点和在读人数。 |
+| `get_class` | `classId` | 班级资料、归属学期、人数和课次数，以及资料修改指纹。 |
 | `list_classes` | `semesterId` | 当前学期班级、人数和课次数；可用 `limit`、`cursor` 分页。 |
 | `list_students` | `semesterId` | 在读学生的档案与班级归属；可用 `classId`、`scope: "all"`、`limit`、`cursor` 筛选分页。 |
 | `get_student` | `semesterId`, `studentId` | 学生档案、当前学期归属与标签；正文和历史另按需查询。 |
 | `create_semester` | `requestKey`, `name`, `startDate`, `endDate` | 建立学期；同一键和内容的重试返回原学期，不同内容返回冲突。 |
 | `create_class` | `requestKey`, `semesterId`, `code` | 在学期内建立班级；可附 `name`，同键重试保持幂等。 |
 | `create_student` | `requestKey`, `semesterId`, `classId`, `studentNumber`, `name`, `gender` | 原子建立跨学期学生档案及本学期班级归属；`studentNumber` 是业务学号，`gender` 为男、女或未知。 |
+| `update_semester` | `semesterId`, `expectedProfileFingerprint`, `changes` | 修改学期名称或起止日期，须先 `get_semester` 读取资料指纹。 |
+| `update_class` | `classId`, `expectedProfileFingerprint`, `changes` | 修改班级编号或名称，须先 `get_class` 读取资料指纹。 |
+| `update_student` | `semesterId`, `studentId`, `expectedUpdatedAt`, `changes` | 修改学生全局档案的姓名、业务学号或性别，须先 `get_student` 读取修订时间。 |
+| `list_recycle_bin` | 无 | 查询 30 天回收站中的班级和学期。 |
+| `preview_recycle_scope` | `kind`, `scopeId` | 读取班级或学期回收影响及 `impactFingerprint`。 |
+| `recycle_scope` | `kind`, `scopeId`, `expectedImpactFingerprint` | 影响未变化时移入 30 天回收站；重复调用返回 `duplicate: true`。 |
+| `restore_scope` | `kind`, `scopeId` | 在恢复期内恢复班级或学期；班级所属学期仍在回收站时须先恢复学期。 |
 | `transfer_student` | `semesterId`, `studentId`, `classId`, `expectedClassId` | 只转移已有的本学期归属；当前班级已变化则要求重读。 |
 | `set_student_roster_status` | `semesterId`, `studentId`, `status`, `expectedStatusEffectiveAt` | 将名单状态改为 `ACTIVE` 或 `INACTIVE`；使用读取时的状态生效时间防止旧状态覆盖。 |
 | `list_sessions` | `semesterId` | 正常课与检查点；可用 `classId`、`type`、`limit`、`cursor` 筛选分页。 |
@@ -66,6 +74,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 列表操作的 `cursor` 是上一页返回的 `nextCursor`，只适用于相同筛选条件。`requestKey` 应由调用方为一次建课意图生成并在网络重试时保持不变；新课次使用新键。`get_student`、`get_session` 先只提供定位和状态，需要详细历史或事实时继续使用后续模块操作，不把简略资源当作完整业务记录。
 
 创建学期、班级或学生时也必须为每个新建意图生成独立 `requestKey`，网络重试保持原键；同类型复用该键提交不同内容会返回冲突。`create_student.studentNumber` 是展示用的唯一业务学号，其他操作的 `studentId` 是内部稳定 ID。转班前从 `get_student.enrollment.classId` 读取 `expectedClassId`；修改名单状态前从 `get_student.enrollment.statusEffectiveAt` 读取 `expectedStatusEffectiveAt`。转班不改变名单状态或旧课次，状态修改不转班。
+
+修改学期或班级前，分别从 `get_semester` 或 `get_class` 读取 `profileFingerprint`；修改学生档案前从 `get_student` 读取 `updatedAt`。修改后指纹或时间不匹配会返回冲突。回收操作必须先调用 `preview_recycle_scope`，让 agent 呈现受影响记录数量，并带回 `impactFingerprint`；范围或数量变化时须重新预览。回收只是 30 天内可恢复的软删除；这里不提供永久清除。
 
 修改教师任务前先读取 `get_teacher_task`，将其 `updatedAt` 原样作为 `expectedUpdatedAt` 传回。如果教师或另一个 agent 已修改任务，接口返回冲突，调用方重新读取后再决定；任务状态变化会沿用现有反馈计划的审核失效规则。
 

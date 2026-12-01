@@ -10,6 +10,7 @@ import { runAgentDraftOperation } from "@/services/agent-draft-service";
 import { runAgentObservationOperation } from "@/services/agent-observation-service";
 import { runAgentSessionConfigurationOperation } from "@/services/agent-session-configuration-service";
 import { runAgentAcademicMaintenanceOperation } from "@/services/agent-academic-maintenance-service";
+import { runAgentRecycleOperation } from "@/services/agent-recycle-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -122,7 +123,7 @@ async function audit(operation: string, targetType: string, targetId: string) {
 
 export async function runAgentOperation(input: AgentOperation) {
   if (input.operation === "get_semester" || input.operation === "list_classes" ||
-      input.operation === "list_students" || input.operation === "get_student" ||
+      input.operation === "list_students" || input.operation === "get_student" || input.operation === "get_class" ||
       input.operation === "list_sessions" || input.operation === "get_session" ||
       input.operation === "preview_session_creation" || input.operation === "create_session") {
     return runAgentAcademicOperation(input);
@@ -143,8 +144,13 @@ export async function runAgentOperation(input: AgentOperation) {
     return runAgentSessionConfigurationOperation(input);
   }
   if (input.operation === "create_semester" || input.operation === "create_class" || input.operation === "create_student"
+    || input.operation === "update_semester" || input.operation === "update_class" || input.operation === "update_student"
     || input.operation === "transfer_student" || input.operation === "set_student_roster_status") {
     return runAgentAcademicMaintenanceOperation(input);
+  }
+  if (input.operation === "list_recycle_bin" || input.operation === "preview_recycle_scope"
+    || input.operation === "recycle_scope" || input.operation === "restore_scope") {
+    return runAgentRecycleOperation(input);
   }
   if (input.operation === "list_semesters") {
     const semesters = await prisma.semester.findMany({

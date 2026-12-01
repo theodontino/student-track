@@ -43,6 +43,21 @@ test("an external agent can recover one synthetic after-class workflow by stable
     status: "INACTIVE", expectedStatusEffectiveAt: agentStudentDetail.resource.enrollment.statusEffectiveAt })).resource.rosterStatus).toBe("INACTIVE");
   expect((await call({ operation: "transfer_student", semesterId: agentSemesterId, studentId: agentStudentId,
     classId: agentClassTwo.resource.id, expectedClassId: agentClassId })).resource.classId).toBe(agentClassTwo.resource.id);
+  const semesterDetail = await call({ operation: "get_semester", semesterId: agentSemesterId });
+  expect((await call({ operation: "update_semester", semesterId: agentSemesterId,
+    expectedProfileFingerprint: semesterDetail.resource.profileFingerprint,
+    changes: { name: "合成新学期修订" } })).resource.name).toBe("合成新学期修订");
+  const classDetail = await call({ operation: "get_class", classId: agentClassId });
+  expect((await call({ operation: "update_class", classId: agentClassId,
+    expectedProfileFingerprint: classDetail.resource.profileFingerprint,
+    changes: { name: "合成班修订" } })).resource.name).toBe("合成班修订");
+  expect((await call({ operation: "update_student", semesterId: agentSemesterId, studentId: agentStudentId,
+    expectedUpdatedAt: agentStudentDetail.resource.updatedAt,
+    changes: { name: "李四" } })).resource.name).toBe("李四");
+  const impact = await call({ operation: "preview_recycle_scope", kind: "class", scopeId: agentClassTwo.resource.id });
+  expect((await call({ operation: "recycle_scope", kind: "class", scopeId: agentClassTwo.resource.id,
+    expectedImpactFingerprint: impact.resource.impactFingerprint })).resource.duplicate).toBe(false);
+  expect((await call({ operation: "restore_scope", kind: "class", scopeId: agentClassTwo.resource.id })).resource.restored).toBe(true);
 
   const semesters = await call({ operation: "list_semesters" });
   expect(semesters.resource.semesters.some((item: { id: string }) => item.id === TEST_FIXTURE.semester.id)).toBe(true);
