@@ -120,7 +120,7 @@ export async function patchFeedbackPlanItem(id: string, rawPatch: FeedbackPlanIt
   const status = audit.status === "blocked" ? "needs_review" : "needs_review";
 
   return db.feedbackPlanItem.update({
-    where: { id },
+    where: { id, ...(patch.expectedItemRevision ? { itemRevision: item.itemRevision } : {}) },
     data: {
       compositionSnapshot: json(nextComposition),
       auditSnapshot: json(audit),
@@ -132,6 +132,11 @@ export async function patchFeedbackPlanItem(id: string, rawPatch: FeedbackPlanIt
       plan: { update: { planRevision: { increment: 1 }, status: "in_review", approvedAt: null, exportedAt: null } },
     },
     include: { tasks: true },
+  }).catch((error: unknown) => {
+    if (patch.expectedItemRevision && error && typeof error === "object" && "code" in error && error.code === "P2025") {
+      throw new ApiError("反馈计划条目已被其他操作更新", 409, "conflict", false);
+    }
+    throw error;
   });
 }
 

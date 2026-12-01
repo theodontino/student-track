@@ -12,6 +12,7 @@ import { runAgentSessionConfigurationOperation } from "@/services/agent-session-
 import { runAgentAcademicMaintenanceOperation } from "@/services/agent-academic-maintenance-service";
 import { runAgentRecycleOperation } from "@/services/agent-recycle-service";
 import { runAgentGroupLessonOperation } from "@/services/agent-group-lesson-service";
+import { runAgentFeedbackReviewOperation } from "@/services/agent-feedback-review-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -94,7 +95,7 @@ async function planSummary(planId: string, includeText = false) {
     : ["queued", "generating", "pause_requested", "paused"].includes(plan.status) ? ["continue_generation"]
     : failed ? ["retry_generation", "get_plan"]
     : ready ? ["start_generation"]
-    : reviewNeeded ? ["teacher_review"]
+    : reviewNeeded ? ["get_plan_item", "teacher_review"]
     : ["get_plan"];
   return {
     plan: {
@@ -123,6 +124,9 @@ async function audit(operation: string, targetType: string, targetId: string) {
 }
 
 export async function runAgentOperation(input: AgentOperation) {
+  if (input.operation === "get_plan_item" || input.operation === "edit_plan_item") {
+    return runAgentFeedbackReviewOperation(input);
+  }
   if (input.operation === "get_semester" || input.operation === "list_classes" ||
       input.operation === "list_students" || input.operation === "get_student" || input.operation === "get_class" ||
       input.operation === "list_sessions" || input.operation === "get_session" ||

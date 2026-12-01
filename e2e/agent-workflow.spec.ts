@@ -176,6 +176,18 @@ test("an external agent can recover one synthetic after-class workflow by stable
   const current = await call({ operation: "get_plan", planId, includeText: true });
   expect(current.resource.id).toBe(planId);
   expect(current.resource.items[0].finalText).toBeTruthy();
+  const reviewItemId = current.resource.items[0].id as string;
+  const reviewItem = await call({ operation: "get_plan_item", itemId: reviewItemId });
+  expect(reviewItem.resource).toMatchObject({ id: reviewItemId, planId, status: "needs_review" });
+  expect(reviewItem.resource.evidence).toBeTruthy();
+  const editInput = { operation: "edit_plan_item", itemId: reviewItemId,
+    patch: { expectedItemRevision: reviewItem.resource.itemRevision,
+      finalText: `${reviewItem.resource.finalText}\n合成课堂记录已复核。` } };
+  const editedItem = await call(editInput);
+  expect(editedItem.resource.itemRevision).toBeGreaterThan(reviewItem.resource.itemRevision);
+  expect(editedItem.resource.finalText).toContain("合成课堂记录已复核");
+  const staleEdit = await request.post(endpoint, { headers, data: editInput });
+  expect(staleEdit.status()).toBe(409);
   expect(current.state).toBe("needs_attention");
   expect(current.next).toContain("teacher_review");
   expect((await call({ operation: "start_generation", planId, teacherAcknowledgedExternalProcessing: true })).resource.duplicate).toBe(true);
