@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
+import { classProfileFingerprint, semesterProfileFingerprint } from "@/lib/academic-profile-fingerprint";
 import { logStudentEnrollmentTransfer } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
 import { assertSemesterAvailable } from "@/services/academic-scope-recycle-service";
@@ -8,7 +9,8 @@ import { assertClassInSemester, transferStudentEnrollment } from "@/services/stu
 import { ServiceError } from "@/services/service-error";
 
 export type AcademicMaintenanceAgentOperation = Extract<AgentOperation, { operation:
-  "create_semester" | "create_class" | "create_student" | "transfer_student" | "set_student_roster_status"
+  "create_semester" | "create_class" | "create_student" | "update_semester" | "update_class" |
+  "update_student" | "transfer_student" | "set_student_roster_status"
 }>;
 
 function stableId(kind: string, requestKey: string) {
@@ -99,6 +101,90 @@ async function createStudent(input: Extract<AcademicMaintenanceAgentOperation, {
   }, next: ["get_student"], retryable: false };
 }
 
+async function updateSemester(input: Extract<AcademicMaintenanceAgentOperation, { operation: "update_semester" }>) {
+  if (Object.keys(input.changes).length === 0) throw new ApiError("请提供要修改的学期字段", 400, "invalid_request", false);
+  const result = await prisma.$transaction(async (tx) => {
+    await assertSemesterAvailable(input.semesterId, tx);
+    const current = await tx.semester.findUniqueOrThrow({ where: { id: input.semesterId },
+      select: { id: true, name: true, startDate: true, endDate: true } });
+    const next = { ...current, ...input.changes };
+    if (!validDate(next.startDate) || !validDate(next.endDate) || next.startDate > next.endDate) {
+      throw new ApiError("学期起止日期无效", 400, "invalid_request", false);
+    }
+    if (semesterProfileFingerprint(next) === semesterProfileFingerprint(current)) {
+      return { semester: current, duplicate: true };
+    }
+    if (semesterProfileFingerprint(current) !== input.expectedProfileFingerprint) {
+      throw new ApiError("学期资料已变化，请重新读取", 409, "conflict", false);
+    }
+    const changed = await tx.semester.updateMany({
+      where: { id: current.id, name: current.name, startDate: current.startDate, endDate: current.endDate },
+      data: input.changes,
+    });
+    if (changed.count !== 1) throw new ApiError("学期资料已变化，请重新读取", 409, "conflict", false);
+    return { semester: next, duplicate: false };
+  });
+  if (!result.duplicate) await audit(input.operation, "Semester", input.semesterId);
+  return { operation: input.operation, state: "completed" as const, resource: {
+    ...result.semester, profileFingerprint: semesterProfileFingerprint(result.semester), duplicate: result.duplicate,
+  }, next: ["get_semester"], retryable: false };
+}
+
+async function updateClass(input: Extract<AcademicMaintenanceAgentOperation, { operation: "update_class" }>) {
+  if (Object.keys(input.changes).length === 0) throw new ApiError("请提供要修改的班级字段", 400, "invalid_request", false);
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.class.findUnique({ where: { id: input.classId },
+      select: { id: true, semesterId: true, code: true, name: true } });
+    if (!current) throw new ApiError("班级不存在", 404, "not_found", false);
+    await assertClassInSemester(tx, input.classId, current.semesterId);
+    const next = { ...current, ...input.changes, name: input.changes.name === undefined ? current.name : input.changes.name || null };
+    if (classProfileFingerprint(next) === classProfileFingerprint(current)) return { klass: current, duplicate: true };
+    if (classProfileFingerprint(current) !== input.expectedProfileFingerprint) {
+      throw new ApiError("班级资料已变化，请重新读取", 409, "conflict", false);
+    }
+    const changed = await tx.class.updateMany({ where: { id: current.id, semesterId: current.semesterId,
+      code: current.code, name: current.name }, data: { code: next.code, name: next.name } });
+    if (changed.count !== 1) throw new ApiError("班级资料已变化，请重新读取", 409, "conflict", false);
+    return { klass: next, duplicate: false };
+  });
+  if (!result.duplicate) await audit(input.operation, "Class", input.classId);
+  return { operation: input.operation, state: "completed" as const, resource: {
+    ...result.klass, profileFingerprint: classProfileFingerprint(result.klass), duplicate: result.duplicate,
+  }, next: ["get_class"], retryable: false };
+}
+
+async function updateStudent(input: Extract<AcademicMaintenanceAgentOperation, { operation: "update_student" }>) {
+  if (Object.keys(input.changes).length === 0) throw new ApiError("请提供要修改的学生字段", 400, "invalid_request", false);
+  const result = await prisma.$transaction(async (tx) => {
+    await assertSemesterAvailable(input.semesterId, tx);
+    const current = await tx.student.findUnique({ where: { id: input.studentId },
+      select: { id: true, studentId: true, name: true, gender: true, updatedAt: true,
+        enrollments: { where: { semesterId: input.semesterId }, select: { classId: true } } },
+    });
+    if (!current) throw new ApiError("学生不存在", 404, "not_found", false);
+    if (!current.enrollments[0]) throw new ApiError("学生在所选学期没有班级归属", 409, "conflict", false);
+    await assertClassInSemester(tx, current.enrollments[0].classId, input.semesterId);
+    const next = { name: input.changes.name ?? current.name,
+      studentId: input.changes.studentNumber ?? current.studentId, gender: input.changes.gender ?? current.gender };
+    if (next.name === current.name && next.studentId === current.studentId && next.gender === current.gender) {
+      return { student: { id: current.id, studentId: current.studentId, name: current.name,
+        gender: current.gender, updatedAt: current.updatedAt }, duplicate: true };
+    }
+    if (current.updatedAt.toISOString() !== input.expectedUpdatedAt) {
+      throw new ApiError("学生资料已变化，请重新读取", 409, "conflict", false);
+    }
+    const changed = await tx.student.updateMany({ where: { id: current.id, updatedAt: current.updatedAt },
+      data: { ...next, updatedAt: new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1)) } });
+    if (changed.count !== 1) throw new ApiError("学生资料已变化，请重新读取", 409, "conflict", false);
+    const student = await tx.student.findUniqueOrThrow({ where: { id: input.studentId },
+      select: { id: true, studentId: true, name: true, gender: true, updatedAt: true } });
+    return { student, duplicate: false };
+  });
+  if (!result.duplicate) await audit(input.operation, "Student", input.studentId);
+  return { operation: input.operation, state: "completed" as const,
+    resource: { ...result.student, duplicate: result.duplicate }, next: ["get_student"], retryable: false };
+}
+
 async function transferStudent(input: Extract<AcademicMaintenanceAgentOperation, { operation: "transfer_student" }>) {
   const result = await prisma.$transaction(async (tx) => {
     const current = await tx.studentClassEnrollment.findUnique({
@@ -158,9 +244,13 @@ export async function runAgentAcademicMaintenanceOperation(input: AcademicMainte
     if (input.operation === "create_semester") return await createSemester(input);
     if (input.operation === "create_class") return await createClass(input);
     if (input.operation === "create_student") return await createStudent(input);
+    if (input.operation === "update_semester") return await updateSemester(input);
+    if (input.operation === "update_class") return await updateClass(input);
+    if (input.operation === "update_student") return await updateStudent(input);
     if (input.operation === "transfer_student") return await transferStudent(input);
     return await setRosterStatus(input);
   } catch (error) {
+    if (isUniqueConstraint(error)) throw new ApiError("编号已存在，请重新读取后选择", 409, "conflict", false);
     if (error instanceof ServiceError && error.status < 500) {
       throw new ApiError(error.message, error.status, error.status === 404 ? "not_found" : error.status === 409 ? "conflict" : "invalid_request", false);
     }

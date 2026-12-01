@@ -5,9 +5,10 @@ import { assertClassAvailable, assertSemesterAvailable, assertSessionAvailable }
 import { ServiceError } from "@/services/service-error";
 import { createClassSession, getClassSessionCreationOptions } from "@/services/session-service";
 import { sessionConfigFingerprint } from "@/lib/session-config-fingerprint";
+import { classProfileFingerprint, semesterProfileFingerprint } from "@/lib/academic-profile-fingerprint";
 
 export type AcademicAgentOperation = Extract<AgentOperation, { operation:
-  "get_semester" | "list_classes" | "list_students" | "get_student" |
+  "get_semester" | "get_class" | "list_classes" | "list_students" | "get_student" |
   "list_sessions" | "get_session" | "preview_session_creation" | "create_session"
 }>;
 
@@ -51,7 +52,19 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
         prisma.classSession.count({ where: { semesterId: input.semesterId, type: "CHECKPOINT", OR: [{ classId: null }, { class: { deletedAt: null } }] } }),
         prisma.studentClassEnrollment.count({ where: { semesterId: input.semesterId, rosterStatus: "ACTIVE", class: { deletedAt: null } } }),
       ]);
-      return completed(input.operation, { ...semester, classCount, regularSessionCount, checkpointCount, activeStudentCount }, ["create_class", "list_classes", "list_students", "list_sessions"]);
+      return completed(input.operation, { ...semester, profileFingerprint: semesterProfileFingerprint(semester),
+        classCount, regularSessionCount, checkpointCount, activeStudentCount }, ["update_semester", "create_class", "list_classes", "list_students", "list_sessions"]);
+    }
+
+    if (input.operation === "get_class") {
+      await assertClassAvailable(input.classId);
+      const klass = await prisma.class.findUniqueOrThrow({ where: { id: input.classId },
+        select: { id: true, semesterId: true, code: true, name: true, nextLessonNumber: true,
+          _count: { select: { enrollments: true, sessions: true } } },
+      });
+      const { _count, ...profile } = klass;
+      return completed(input.operation, { ...profile, profileFingerprint: classProfileFingerprint(profile),
+        enrollmentCount: _count.enrollments, sessionCount: _count.sessions }, ["update_class", "list_students"]);
     }
 
     if (input.operation === "list_classes") {
@@ -66,7 +79,7 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
           _count: { select: { enrollments: { where: { rosterStatus: "ACTIVE" } }, sessions: true } } },
       });
       const result = page(rows.map(({ _count, ...klass }) => ({ ...klass, activeStudentCount: _count.enrollments, sessionCount: _count.sessions })), size);
-      return completed(input.operation, { classes: result.items, nextCursor: result.nextCursor }, ["create_student", "list_students", "list_sessions"]);
+      return completed(input.operation, { classes: result.items, nextCursor: result.nextCursor }, ["get_class", "create_student", "list_students", "list_sessions"]);
     }
 
     if (input.operation === "list_students") {
@@ -101,7 +114,7 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
       });
       if (!student) throw new ApiError("学生不存在", 404, "not_found", false);
       const { studentLabels, enrollments, ...profile } = student;
-      return completed(input.operation, { ...profile, enrollment: enrollments[0] ?? null, labels: studentLabels.map(({ label }) => label) }, ["transfer_student", "set_student_roster_status", "list_sessions"]);
+      return completed(input.operation, { ...profile, enrollment: enrollments[0] ?? null, labels: studentLabels.map(({ label }) => label) }, ["update_student", "transfer_student", "set_student_roster_status", "list_sessions"]);
     }
 
     if (input.operation === "list_sessions") {
