@@ -80,6 +80,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `create_plan` | `runId`, `requestKey`, `type`, `outputRequirement`, `generationApproach` | 从已确认运行建立或复用计划。`requestKey` 在重试时保持不变。 |
 | `list_plans` | 无 | 按学期、班级、课次、学生、日期、状态、归档状态和类型分页查找计划摘要；不返回正文。 |
 | `get_plan` | `planId` | 当前生成进度、各条目状态及下一步；需要可复核正文时附 `includeText: true`，轮询时默认不传正文。 |
+| `update_plan_draft` | `planId`, `patch.expectedPlanRevision` | 生成前按计划修订号修改反馈范围、要求或生成设置；生成开始后冻结，不原位改动。 |
+| `rename_plan` | `planId`, `expectedPlanRevision`, `displayName` | 按修订号重命名计划；同名重复请求返回 `duplicate: true`。 |
 | `archive_plan` | `planId`, `expectedUpdatedAt` | 从活动历史隐藏计划，保留已生成、批准和导出记录；同状态重试不重复写入。 |
 | `unarchive_plan` | `planId`, `expectedUpdatedAt` | 将归档计划恢复到活动历史；同状态重试不重复写入。 |
 | `get_plan_item` | `itemId` | 按需读取单条反馈的正文、证据、结构、审核结果和 `itemRevision`，供 Agent 组织复核。 |
@@ -117,6 +119,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 反馈生成后，从 `get_plan.items[].id` 取得条目 ID，再用 `get_plan_item` 按需读取证据、审核问题和正文。`edit_plan_item` 使用该条目的 `itemRevision`；修订号已变化时返回冲突，调用方重新读取后再决定。修改正文会重新运行现有程序核验；它不是批准，也不产生导出或家长发送。
 
 `list_plans` 的 `cursor` 只用于相同筛选条件，默认只列未归档计划。归档或取消归档前从 `get_plan.updatedAt` 取得修订时间；计划已变化时返回冲突，调用方重新读取。归档不删除正文或历史，生成中的计划仍按现有规则先暂停并等待完成。
+
+草稿配置修改使用 `get_plan.planRevision`，`patch` 与现有反馈计划草稿结构相同。可调整反馈要求、类型、生成偏好和冻结事实范围内的学生对象；新增不在冻结事实范围内的学生须新建计划。启动生成后配置被冻结，需要修订时另建计划；只修改名称使用 `rename_plan`。
 
 调用方在扫描收件箱或启动生成前，必须向教师显示“材料或学生反馈上下文可能交给当前配置的外部模型，数据可能离开本机”，得到授权后才传 `teacherAcknowledgedExternalProcessing: true`。这个字段记录调用方已完成提示的声明；Student Track 不接管外部 agent 的界面，也不代替教师判断材料是否适合提交。
 

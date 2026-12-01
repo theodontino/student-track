@@ -74,7 +74,7 @@ async function planSummary(planId: string, includeText = false) {
     where: { id: planId },
     select: {
       id: true, status: true, type: true, displayName: true, semesterId: true,
-      classId: true, sessionId: true, planRevision: true, generationApproach: true,
+      classId: true, sessionId: true, planRevision: true, generationApproach: true, outputRequirement: true,
       archivedAt: true, structureVersion: true, updatedAt: true,
       items: { select: {
         id: true, studentId: true, status: true, finalTextHash: true,
@@ -103,7 +103,8 @@ async function planSummary(planId: string, includeText = false) {
     plan: {
       id: plan.id, status: plan.status, type: plan.type, displayName: plan.displayName,
       semesterId: plan.semesterId, classId: plan.classId, sessionId: plan.sessionId,
-      planRevision: plan.planRevision, generationApproach: plan.generationApproach, archivedAt: plan.archivedAt,
+      planRevision: plan.planRevision, generationApproach: plan.generationApproach,
+      outputRequirement: plan.outputRequirement, archivedAt: plan.archivedAt,
       itemStatusCounts: counts,
       items: plan.items.map((item) => ({
         id: item.id, studentId: item.studentId, studentName: item.student?.name ?? null,
@@ -126,7 +127,8 @@ async function audit(operation: string, targetType: string, targetId: string) {
 }
 
 export async function runAgentOperation(input: AgentOperation) {
-  if (input.operation === "list_plans" || input.operation === "archive_plan" || input.operation === "unarchive_plan") {
+  if (input.operation === "list_plans" || input.operation === "archive_plan" || input.operation === "unarchive_plan"
+    || input.operation === "update_plan_draft" || input.operation === "rename_plan") {
     return runAgentFeedbackPlanHistoryOperation(input);
   }
   if (input.operation === "get_plan_item" || input.operation === "edit_plan_item") {

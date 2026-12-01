@@ -5,7 +5,7 @@ import { SessionConfigSchema } from "@/lib/session-semantics";
 import { DraftStructuredResultSchema } from "@/lib/contracts/classroom-parse";
 import { ObservationStatusSchema } from "@/lib/contracts/teaching-summary";
 import { ClassGroupWriteSchema, GroupLessonCreateSchema, GroupLessonSessionWriteSchema, GroupLessonUpdateSchema } from "@/lib/contracts/group-lessons";
-import { FeedbackPlanItemPatchSchema } from "@/lib/feedback-plan";
+import { FeedbackPlanDraftPatchSchema, FeedbackPlanItemPatchSchema } from "@/lib/feedback-plan";
 
 const id = z.string().trim().min(1).max(200);
 const pageSize = z.number().int().min(1).max(100).optional();
@@ -77,6 +77,8 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create_plan"), runId: id, requestKey: z.string().trim().min(8).max(200), displayName: z.string().trim().min(1).max(120).optional(), type: z.enum(["class_update", "event_micro", "stage_trend", "course_end"]), outputRequirement: z.string().trim().min(1).max(2000), generationApproach: z.enum(["restricted", "free"]) }),
   z.object({ operation: z.literal("list_plans"), semesterId: id.optional(), classId: id.optional(), sessionId: id.optional(), studentId: id.optional(), date: date.optional(), status: z.string().trim().min(1).max(40).optional(), archived: z.boolean().optional(), type: z.enum(["class_update", "event_micro", "stage_trend", "course_end"]).optional(), limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("get_plan"), planId: id, includeText: z.boolean().optional() }),
+  z.object({ operation: z.literal("update_plan_draft"), planId: id, patch: FeedbackPlanDraftPatchSchema }),
+  z.object({ operation: z.literal("rename_plan"), planId: id, expectedPlanRevision: z.number().int().positive(), displayName: z.string().trim().min(1).max(120) }),
   z.object({ operation: z.literal("archive_plan"), planId: id, expectedUpdatedAt: z.iso.datetime() }),
   z.object({ operation: z.literal("unarchive_plan"), planId: id, expectedUpdatedAt: z.iso.datetime() }),
   z.object({ operation: z.literal("get_plan_item"), itemId: id }),
@@ -171,6 +173,8 @@ export const agentCapabilities = {
     { name: "create_plan", input: { runId: "required", requestKey: "stable retry identity", type: "feedback type", outputRequirement: "teacher-delegated instruction", generationApproach: "restricted | free" }, effect: "create or reuse one frozen plan", next: ["get_plan", "start_generation"] },
     { name: "list_plans", input: { semesterId: "optional", classId: "optional", sessionId: "optional", studentId: "optional", date: "YYYY-MM-DD, optional", status: "optional", archived: "default false", type: "optional feedback type", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read bounded plan history summaries without final text", next: ["get_plan", "get_plan_item"] },
     { name: "get_plan", input: { planId: "required", includeText: "optional, false by default" }, effect: "read current result and progress", next: ["start_generation", "pause_generation", "continue_generation", "retry_generation", "get_plan_item"] },
+    { name: "update_plan_draft", input: { planId: "required", patch: "draft changes with expectedPlanRevision from get_plan" }, effect: "revise plan scope or generation settings before generation freezes it", next: ["get_plan"] },
+    { name: "rename_plan", input: { planId: "required", expectedPlanRevision: "revision from get_plan", displayName: "new plan name" }, effect: "rename a plan at the read revision; same-name retry is unchanged", next: ["get_plan"] },
     { name: "archive_plan", input: { planId: "required", expectedUpdatedAt: "revision from get_plan" }, effect: "hide a plan from active history without removing results", next: ["get_plan", "list_plans", "unarchive_plan"] },
     { name: "unarchive_plan", input: { planId: "required", expectedUpdatedAt: "revision from get_plan" }, effect: "restore an archived plan to active history", next: ["get_plan", "list_plans"] },
     { name: "get_plan_item", input: { itemId: "item ID from get_plan" }, effect: "read one item's final text, evidence, composition, audit and revision for review", next: ["edit_plan_item"] },
