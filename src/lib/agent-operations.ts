@@ -18,6 +18,14 @@ const quickScoreEntry = z.object({
   scoreB: z.number().finite().nullable().optional(), scoreC: z.number().finite().nullable().optional(),
   note: z.string().trim().min(1).max(2000).optional(),
 });
+const studentRosterRow = z.object({
+  rowNumber: z.number().int().positive().optional(),
+  studentNumber: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(120),
+  gender: z.enum(["男", "女", "未知"]).optional(),
+  classCode: z.string().trim().min(1).max(80),
+  className: z.string().trim().max(120).optional(),
+}).strict();
 
 export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("list_semesters") }),
@@ -51,6 +59,8 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create_semester"), requestKey: SessionCreationRequestKeySchema, name: z.string().trim().min(1).max(120), startDate: date, endDate: date }),
   z.object({ operation: z.literal("create_class"), requestKey: SessionCreationRequestKeySchema, semesterId: id, code: z.string().trim().min(1).max(80), name: z.string().trim().max(120).nullable().optional() }),
   z.object({ operation: z.literal("create_student"), requestKey: SessionCreationRequestKeySchema, semesterId: id, classId: id, studentNumber: z.string().trim().min(1).max(80), name: z.string().trim().min(1).max(120), gender: z.enum(["男", "女", "未知"]) }),
+  z.object({ operation: z.literal("preview_student_roster_import"), semesterId: id, rows: z.array(studentRosterRow).min(1).max(1000) }),
+  z.object({ operation: z.literal("commit_student_roster_import"), semesterId: id, rows: z.array(studentRosterRow).min(1).max(1000), expectedRowsFingerprint: z.string().regex(/^[a-f0-9]{64}$/), expectedPreviewFingerprint: z.string().regex(/^[a-f0-9]{64}$/), teacherConfirmedPreview: z.literal(true) }),
   z.object({ operation: z.literal("update_semester"), semesterId: id, expectedProfileFingerprint: z.string().regex(/^[a-f0-9]{64}$/), changes: z.object({ name: z.string().trim().min(1).max(120).optional(), startDate: date.optional(), endDate: date.optional() }).strict() }),
   z.object({ operation: z.literal("update_class"), classId: id, expectedProfileFingerprint: z.string().regex(/^[a-f0-9]{64}$/), changes: z.object({ code: z.string().trim().min(1).max(80).optional(), name: z.string().trim().max(120).nullable().optional() }).strict() }),
   z.object({ operation: z.literal("update_student"), semesterId: id, studentId: id, expectedUpdatedAt: z.iso.datetime(), changes: z.object({ name: z.string().trim().min(1).max(120).optional(), studentNumber: z.string().trim().min(1).max(80).optional(), gender: z.enum(["男", "女", "未知"]).optional() }).strict() }),
@@ -157,6 +167,8 @@ export const agentCapabilities = {
     { name: "create_semester", input: { requestKey: "stable retry identity", name: "required", startDate: "YYYY-MM-DD", endDate: "YYYY-MM-DD" }, effect: "create or reuse one semester", next: ["get_semester", "create_class"] },
     { name: "create_class", input: { requestKey: "stable retry identity", semesterId: "required", code: "unique within semester", name: "optional" }, effect: "create or reuse one class", next: ["list_classes", "create_student"] },
     { name: "create_student", input: { requestKey: "stable retry identity", semesterId: "required", classId: "required", studentNumber: "globally unique business student ID", name: "required", gender: "男 | 女 | 未知" }, effect: "create or reuse a stable student profile and semester enrollment atomically", next: ["get_student"] },
+    { name: "preview_student_roster_import", input: { semesterId: "required", rows: "1..1000 normalized student rows" }, effect: "preview classes, profiles, enrollments, transfers and roster reactivation without writing", next: ["commit_student_roster_import"] },
+    { name: "commit_student_roster_import", input: { semesterId: "required", rows: "the same normalized rows", expectedRowsFingerprint: "from preview", expectedPreviewFingerprint: "from preview", teacherConfirmedPreview: "true after teacher reviews changes" }, effect: "atomically apply the reviewed roster if source and current student state still match", next: ["list_students"] },
     { name: "update_semester", input: { semesterId: "required", expectedProfileFingerprint: "fingerprint from get_semester", changes: "one or more of name, startDate, endDate" }, effect: "update semester profile at the read revision", next: ["get_semester"] },
     { name: "update_class", input: { classId: "required", expectedProfileFingerprint: "fingerprint from get_class", changes: "code or name" }, effect: "update class profile at the read revision", next: ["get_class"] },
     { name: "update_student", input: { semesterId: "required", studentId: "internal ID", expectedUpdatedAt: "timestamp from get_student", changes: "name, studentNumber or gender" }, effect: "update global student profile at the read revision", next: ["get_student"] },
