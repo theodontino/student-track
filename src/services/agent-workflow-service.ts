@@ -144,7 +144,7 @@ export async function runAgentOperation(input: AgentOperation) {
     return runAgentSessionConfigurationOperation(input);
   }
   if (input.operation === "create_semester" || input.operation === "create_class" || input.operation === "create_student"
-    || input.operation === "update_semester" || input.operation === "update_class" || input.operation === "update_student"
+    || input.operation === "update_semester" || input.operation === "update_class" || input.operation === "update_student" || input.operation === "set_student_labels"
     || input.operation === "transfer_student" || input.operation === "set_student_roster_status") {
     return runAgentAcademicMaintenanceOperation(input);
   }

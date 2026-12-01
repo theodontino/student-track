@@ -51,9 +51,12 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect((await call({ operation: "update_class", classId: agentClassId,
     expectedProfileFingerprint: classDetail.resource.profileFingerprint,
     changes: { name: "合成班修订" } })).resource.name).toBe("合成班修订");
-  expect((await call({ operation: "update_student", semesterId: agentSemesterId, studentId: agentStudentId,
+  const updatedStudent = await call({ operation: "update_student", semesterId: agentSemesterId, studentId: agentStudentId,
     expectedUpdatedAt: agentStudentDetail.resource.updatedAt,
-    changes: { name: "李四" } })).resource.name).toBe("李四");
+    changes: { name: "李四" } });
+  expect(updatedStudent.resource.name).toBe("李四");
+  expect((await call({ operation: "set_student_labels", semesterId: agentSemesterId, studentId: agentStudentId,
+    expectedUpdatedAt: updatedStudent.resource.updatedAt, labelNames: ["test-agent-课堂"] })).resource.labels).toEqual(["test-agent-课堂"]);
   const impact = await call({ operation: "preview_recycle_scope", kind: "class", scopeId: agentClassTwo.resource.id });
   expect((await call({ operation: "recycle_scope", kind: "class", scopeId: agentClassTwo.resource.id,
     expectedImpactFingerprint: impact.resource.impactFingerprint })).resource.duplicate).toBe(false);

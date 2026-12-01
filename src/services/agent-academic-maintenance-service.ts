@@ -10,7 +10,7 @@ import { ServiceError } from "@/services/service-error";
 
 export type AcademicMaintenanceAgentOperation = Extract<AgentOperation, { operation:
   "create_semester" | "create_class" | "create_student" | "update_semester" | "update_class" |
-  "update_student" | "transfer_student" | "set_student_roster_status"
+  "update_student" | "set_student_labels" | "transfer_student" | "set_student_roster_status"
 }>;
 
 function stableId(kind: string, requestKey: string) {
@@ -185,6 +185,40 @@ async function updateStudent(input: Extract<AcademicMaintenanceAgentOperation, {
     resource: { ...result.student, duplicate: result.duplicate }, next: ["get_student"], retryable: false };
 }
 
+async function setStudentLabels(input: Extract<AcademicMaintenanceAgentOperation, { operation: "set_student_labels" }>) {
+  const labelNames = [...new Set(input.labelNames)].sort();
+  const result = await prisma.$transaction(async (tx) => {
+    await assertSemesterAvailable(input.semesterId, tx);
+    const current = await tx.student.findUnique({ where: { id: input.studentId }, select: {
+      id: true, updatedAt: true,
+      enrollments: { where: { semesterId: input.semesterId }, select: { classId: true } },
+      studentLabels: { select: { label: { select: { name: true } } } },
+    } });
+    if (!current) throw new ApiError("学生不存在", 404, "not_found", false);
+    if (!current.enrollments[0]) throw new ApiError("学生在所选学期没有班级归属", 409, "conflict", false);
+    await assertClassInSemester(tx, current.enrollments[0].classId, input.semesterId);
+    const existing = current.studentLabels.map(({ label }) => label.name).sort();
+    if (JSON.stringify(existing) === JSON.stringify(labelNames)) {
+      return { labels: existing, updatedAt: current.updatedAt, duplicate: true };
+    }
+    if (current.updatedAt.toISOString() !== input.expectedUpdatedAt) {
+      throw new ApiError("学生标签已变化，请重新读取", 409, "conflict", false);
+    }
+    const updatedAt = new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1));
+    const changed = await tx.student.updateMany({ where: { id: current.id, updatedAt: current.updatedAt }, data: { updatedAt } });
+    if (changed.count !== 1) throw new ApiError("学生标签已变化，请重新读取", 409, "conflict", false);
+    await tx.studentLabel.deleteMany({ where: { studentId: input.studentId } });
+    for (const name of labelNames) {
+      const label = await tx.label.upsert({ where: { name }, update: {}, create: { name } });
+      await tx.studentLabel.create({ data: { studentId: input.studentId, labelId: label.id } });
+    }
+    return { labels: labelNames, updatedAt, duplicate: false };
+  });
+  if (!result.duplicate) await audit(input.operation, "Student", input.studentId);
+  return { operation: input.operation, state: "completed" as const, resource: result,
+    next: ["get_student"], retryable: false };
+}
+
 async function transferStudent(input: Extract<AcademicMaintenanceAgentOperation, { operation: "transfer_student" }>) {
   const result = await prisma.$transaction(async (tx) => {
     const current = await tx.studentClassEnrollment.findUnique({
@@ -247,6 +281,7 @@ export async function runAgentAcademicMaintenanceOperation(input: AcademicMainte
     if (input.operation === "update_semester") return await updateSemester(input);
     if (input.operation === "update_class") return await updateClass(input);
     if (input.operation === "update_student") return await updateStudent(input);
+    if (input.operation === "set_student_labels") return await setStudentLabels(input);
     if (input.operation === "transfer_student") return await transferStudent(input);
     return await setRosterStatus(input);
   } catch (error) {
