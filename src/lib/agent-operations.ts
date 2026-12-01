@@ -5,6 +5,7 @@ import { SessionConfigSchema } from "@/lib/session-semantics";
 import { DraftStructuredResultSchema } from "@/lib/contracts/classroom-parse";
 import { ObservationStatusSchema } from "@/lib/contracts/teaching-summary";
 import { ClassGroupWriteSchema, GroupLessonCreateSchema, GroupLessonSessionWriteSchema, GroupLessonUpdateSchema } from "@/lib/contracts/group-lessons";
+import { FeedbackPlanItemPatchSchema } from "@/lib/feedback-plan";
 
 const id = z.string().trim().min(1).max(200);
 const pageSize = z.number().int().min(1).max(100).optional();
@@ -75,6 +76,9 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("confirm_intake"), runId: id, studentIds: z.array(id).min(1).max(200) }),
   z.object({ operation: z.literal("create_plan"), runId: id, requestKey: z.string().trim().min(8).max(200), displayName: z.string().trim().min(1).max(120).optional(), type: z.enum(["class_update", "event_micro", "stage_trend", "course_end"]), outputRequirement: z.string().trim().min(1).max(2000), generationApproach: z.enum(["restricted", "free"]) }),
   z.object({ operation: z.literal("get_plan"), planId: id, includeText: z.boolean().optional() }),
+  z.object({ operation: z.literal("get_plan_item"), itemId: id }),
+  z.object({ operation: z.literal("edit_plan_item"), itemId: id,
+    patch: FeedbackPlanItemPatchSchema.extend({ expectedItemRevision: z.number().int().positive() }) }),
   z.object({ operation: z.literal("start_generation"), planId: id, expectedPlanRevision: z.number().int().positive().optional(), teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("pause_generation"), planId: id }),
   z.object({ operation: z.literal("continue_generation"), planId: id, teacherAcknowledgedExternalProcessing: z.literal(true) }),
@@ -162,7 +166,9 @@ export const agentCapabilities = {
     { name: "get_intake", input: { runId: "required" }, effect: "read", next: ["confirm_intake", "create_plan"] },
     { name: "confirm_intake", input: { runId: "required", studentIds: "explicit active roster IDs" }, effect: "confirm only an issue-free run and its explicit recipient scope", next: ["create_plan"] },
     { name: "create_plan", input: { runId: "required", requestKey: "stable retry identity", type: "feedback type", outputRequirement: "teacher-delegated instruction", generationApproach: "restricted | free" }, effect: "create or reuse one frozen plan", next: ["get_plan", "start_generation"] },
-    { name: "get_plan", input: { planId: "required", includeText: "optional, false by default" }, effect: "read current result and progress", next: ["start_generation", "pause_generation", "continue_generation", "retry_generation"] },
+    { name: "get_plan", input: { planId: "required", includeText: "optional, false by default" }, effect: "read current result and progress", next: ["start_generation", "pause_generation", "continue_generation", "retry_generation", "get_plan_item"] },
+    { name: "get_plan_item", input: { itemId: "item ID from get_plan" }, effect: "read one item's final text, evidence, composition, audit and revision for review", next: ["edit_plan_item"] },
+    { name: "edit_plan_item", input: { itemId: "item ID from get_plan", patch: "reviewed text or composition with expectedItemRevision from get_plan_item" }, effect: "revise one unapproved item at the read revision; re-read after an uncertain response", next: ["get_plan_item"] },
     { name: "start_generation", input: { planId: "required", expectedPlanRevision: "optional", teacherAcknowledgedExternalProcessing: "true, after displaying data disclosure" }, effect: "queue generation once", next: ["get_plan"] },
     { name: "pause_generation", input: { planId: "required" }, effect: "request pause", next: ["get_plan", "continue_generation"] },
     { name: "continue_generation", input: { planId: "required", teacherAcknowledgedExternalProcessing: "true, after displaying data disclosure" }, effect: "resume interrupted or paused generation", next: ["get_plan"] },

@@ -79,6 +79,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `confirm_intake` | `runId`, `studentIds` | 仅在运行没有任何异常时，确认事实和明确指定的 ACTIVE 学生范围；相同范围的重复调用返回原状态，换范围拒绝。 |
 | `create_plan` | `runId`, `requestKey`, `type`, `outputRequirement`, `generationApproach` | 从已确认运行建立或复用计划。`requestKey` 在重试时保持不变。 |
 | `get_plan` | `planId` | 当前生成进度、各条目状态及下一步；需要可复核正文时附 `includeText: true`，轮询时默认不传正文。 |
+| `get_plan_item` | `itemId` | 按需读取单条反馈的正文、证据、结构、审核结果和 `itemRevision`，供 Agent 组织复核。 |
+| `edit_plan_item` | `itemId`, `patch.expectedItemRevision` | 在条目仍为所读修订时修改正文或结构并重新核验；不修改已批准、已导出的原文。结果须重读审核状态。 |
 | `start_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 启动未生成的条目；可附 `expectedPlanRevision` 防止基于旧计划操作。 |
 | `pause_generation` | `planId` | 请求暂停。 |
 | `continue_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 从暂停或进程中断状态继续。 |
@@ -109,6 +111,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 
 `review_draft` 前必须调用 `get_draft` 并复核原文与解析结果，再原样传回 `fingerprint`。普通草案确认后重发相同请求不会再次写入；接口返回当前已处理状态，调用方应重新读取。确认产生的 `warnings` 会使状态变为 `needs_attention`，不能把部分写入当作完全成功。企微草案仍受 Full 版能力限制；逐字稿草案和课堂文本解析仍有独立入口，不能用此操作替代。
 
+反馈生成后，从 `get_plan.items[].id` 取得条目 ID，再用 `get_plan_item` 按需读取证据、审核问题和正文。`edit_plan_item` 使用该条目的 `itemRevision`；修订号已变化时返回冲突，调用方重新读取后再决定。修改正文会重新运行现有程序核验；它不是批准，也不产生导出或家长发送。
+
 调用方在扫描收件箱或启动生成前，必须向教师显示“材料或学生反馈上下文可能交给当前配置的外部模型，数据可能离开本机”，得到授权后才传 `teacherAcknowledgedExternalProcessing: true`。这个字段记录调用方已完成提示的声明；Student Track 不接管外部 agent 的界面，也不代替教师判断材料是否适合提交。
 
 每次调用返回 `operation`、`state`（`completed`、`needs_attention` 或 `blocked`）、`resource`、`next` 和 `retryable`。资源使用稳定的 `runId`、`planId`、`sessionCode`。`next` 中的 `teacher_review` 表示需要教师在网页中复核，不是可调用操作。HTTP 错误还返回 `error.code`、`error.message` 和 `error.retryable`；调用方应按 ID 重读状态再决定重试。生成是异步的：`start_generation` 返回后反复 `get_plan`，遇到暂停或进程重启再调用 `continue_generation`，失败条目使用 `retry_generation`。业务操作来源以 `agent.*` 写入本机 SystemLog，日志不保存正文或 Token；日志写入失败不改变已经成功的业务结果。
@@ -121,4 +125,4 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 
 ## 边界
 
-此入口没有批准、导出、WCG 发送和定时调度操作。生成的正文仍需教师按现有工作流审核与批准；WCG 目前只接收已批准草稿，no-send 边界不变。跨仓 JSON、授权或发送语义如需改变，先通过 `protocol-st-wcg` 的 Issue/RFC 治理。Agent 入口不开放 STEP 直连或 Core 禁用的 Full 能力。
+此入口尚无批准、导出、WCG 发送和定时调度操作。生成的正文可由 Agent 按需读取和修订，仍需教师按现有工作流审核与批准；WCG 目前只接收已批准草稿，no-send 边界不变。跨仓 JSON、授权或发送语义如需改变，先通过 `protocol-st-wcg` 的 Issue/RFC 治理。Agent 入口不开放 STEP 直连或 Core 禁用的 Full 能力。

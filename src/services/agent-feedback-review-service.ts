@@ -1,0 +1,46 @@
+import type { AgentOperation } from "@/lib/agent-operations";
+import { ApiError } from "@/lib/api-errors";
+import { prisma } from "@/lib/prisma";
+import { toFeedbackPlanItemView } from "@/services/feedback-plan/view";
+import { patchFeedbackPlanItem } from "@/services/feedback-plan/review";
+import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
+
+type ReviewOperation = Extract<AgentOperation, { operation: "get_plan_item" | "edit_plan_item" }>;
+
+async function itemView(itemId: string) {
+  const item = await prisma.feedbackPlanItem.findUnique({
+    where: { id: itemId },
+    include: { student: { select: { id: true, name: true, studentId: true } },
+      plan: { select: { type: true, archivedAt: true } } },
+  });
+  if (!item) throw new ApiError("反馈计划条目不存在", 404, "not_found", false);
+  await assertFeedbackPlanAvailable(item.planId);
+  const view = toFeedbackPlanItemView(item, item.plan.type);
+  return {
+    id: item.id, planId: item.planId, studentId: item.studentId,
+    student: item.student, status: item.status, itemRevision: item.itemRevision,
+    archived: Boolean(item.plan.archivedAt), reviewMode: item.reviewMode,
+    finalText: view.finalText, finalTextHash: item.finalTextHash,
+    evidence: view.evidence, composition: view.composition, audit: view.audit,
+    context: view.context, generationConfig: view.generationConfig,
+    generationExecution: view.generationExecution,
+    approvedAt: item.approvedAt, exportedAt: item.exportedAt,
+  };
+}
+
+export async function runAgentFeedbackReviewOperation(input: ReviewOperation) {
+  if (input.operation === "get_plan_item") {
+    const resource = await itemView(input.itemId);
+    return { operation: input.operation, state: ["needs_review", "stale", "generation_failed"].includes(resource.status)
+      ? "needs_attention" as const : "completed" as const,
+      resource, next: ["edit_plan_item"], retryable: false };
+  }
+  const before = await itemView(input.itemId);
+  if (before.archived) throw new ApiError("已归档反馈计划为只读，请先取消归档", 409, "conflict", false);
+  await patchFeedbackPlanItem(input.itemId, input.patch);
+  await prisma.systemLog.create({ data: { action: "agent.edit_plan_item", targetType: "FeedbackPlanItem", targetId: input.itemId,
+    detail: JSON.stringify({ origin: "agent" }) } }).catch(() => undefined);
+  const resource = await itemView(input.itemId);
+  return { operation: input.operation, state: "needs_attention" as const, resource,
+    next: ["get_plan_item", "get_plan"], retryable: false };
+}
