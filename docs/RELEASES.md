@@ -6,7 +6,7 @@
 
 | 组件 | 版本 | 当前关系 |
 |---|---:|---|
-| Student Track | 1.4.0-beta.1 | **教学节点与评分语义开发候选，尚未发布**。macOS Full 可把真实课次发送到 iPhone STEP，再把结束课堂接回待复核草案；两端以学期、班级和稳定授课编号自动定位，并继续核对稳定身份。Windows Core 与其他环境保留人工文件桥。 |
+| Student Track | 1.4.0-beta.2 | **Agent 课后业务入口开发候选，尚未发布**。在 beta.1 教学节点基线上增加默认关闭的本地 agent 操作面；STEP 实验桥和 WCG no-send 契约保持现有边界。 |
 | WCG（WeComCatch GUI） | 0.6.0 | 当前正式 WCG；与 ST 通过 `protocol-st-wcg` 管理的 handoff、receipt、已批准草稿包和只读花名册目录契约协作，并保持 no-send 边界。 |
 
 Student Track 与 WCG 的业务交付以本地文件为主；唯一在线耦合是 WCG 用户显式刷新时调用 ST 的认证只读花名册 API。WCL（WeComCatch Legacy）只保留历史 OpenClaw 能力，不参与当前交付链。

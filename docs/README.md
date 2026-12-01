@@ -13,6 +13,7 @@ Student Track 的长期文档只记录稳定认知，不记录项目进度。当
 | [`UX.md`](UX.md) | 页面采用什么视觉、交互、状态和响应式规则？ |
 | [`PRODUCT_VERSIONING.md`](PRODUCT_VERSIONING.md) | Student Track 如何应用 Zhuiver，产品版本的唯一来源是什么？ |
 | [`RELEASES.md`](RELEASES.md) | 当前 ST 与外部组件如何配对，发布和联合验证边界是什么？ |
+| [`AGENT_API.md`](AGENT_API.md) | 外部 agent 如何发现并调用本机课后业务操作？ |
 | [`WECOM_FILE_HANDOFF.md`](WECOM_FILE_HANDOFF.md) | Student Track 如何消费 WCG 协议并完成教师复核？ |
 | [`generated/SCHEMA.md`](generated/SCHEMA.md) | 当前 Schema 字段和 ER 关系是什么？ |
 | [`generated/ROUTES.md`](generated/ROUTES.md) | 当前 API 路由和 HTTP 方法是什么？ |

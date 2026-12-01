@@ -4,9 +4,19 @@ import packageMetadata from "../package.json";
 
 test.describe.serial("v0.17.0 information architecture", () => {
   test("dashboard persists the selected semester in the URL", async ({ page }) => {
+    let releaseDefaultResponse = () => {};
+    const defaultResponseAllowed = new Promise<void>((resolve) => { releaseDefaultResponse = resolve; });
+    await page.route(/\/api\/alerts$/, async (route) => {
+      await defaultResponseAllowed;
+      await route.continue();
+    });
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "学生仪表" })).toBeVisible();
     await page.getByLabel("查看学期").selectOption(TEST_FIXTURE.semester.id);
+    const delayedDefaultResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/alerts" && !new URL(response.url()).search);
+    releaseDefaultResponse();
+    await delayedDefaultResponse;
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(page).toHaveURL(new RegExp(`semesterId=${TEST_FIXTURE.semester.id}`));
     await expect(page.getByText(`${TEST_FIXTURE.semester.name} · 学生警告、教师待办与学习状态`)).toBeVisible();
   });

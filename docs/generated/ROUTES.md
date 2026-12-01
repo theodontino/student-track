@@ -4,6 +4,7 @@
 
 | 路由 | 方法 |
 |---|---|
+| `/api/agent/v1` | `GET`, `POST` |
 | `/api/alerts` | `GET` |
 | `/api/attendance` | `GET`, `PUT` |
 | `/api/class-groups/[id]/lessons` | `POST` |

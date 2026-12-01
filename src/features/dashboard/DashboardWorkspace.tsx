@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import ArchiveButton from "@/components/ArchiveButton";
 import { ClassDashboardOverview, StudentDashboardOverview } from "./DashboardOverview";
@@ -14,7 +14,8 @@ export type DashboardView = "student" | "class";
 
 export default function DashboardWorkspace({ view = "student" }: { view?: DashboardView }) {
   const [semesters, setSemesters] = useState<SemesterSummary[]>([]);
-  const { context, hydrated, setSemesterId } = useTeachingContext();
+  const { context, hydrated, setContext, setSemesterId } = useTeachingContext();
+  const requestSequence = useRef(0);
   const selectedSemesterId = context.semesterId;
   const selectedSemesterName = selectedSemesterId
     ? semesters.find((semester) => semester.id === selectedSemesterId)?.name
@@ -25,11 +26,25 @@ export default function DashboardWorkspace({ view = "student" }: { view?: Dashbo
   const headerSemesterName = selectedSemesterName ?? data?.semester?.name;
 
   const fetchData = useCallback(async (semesterId: string) => {
+    const requestId = ++requestSequence.current;
     setLoading(true); setError("");
-    try { const query = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : ""; const dashboard = await requestJson<DashboardData>(`/api/alerts${query}`); setData(dashboard); if (!semesterId && dashboard.semester) setSemesterId(dashboard.semester.id); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "读取仪表盘失败"); }
-    finally { setLoading(false); }
-  }, [setSemesterId]);
+    try {
+      const query = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : "";
+      const dashboard = await requestJson<DashboardData>(`/api/alerts${query}`);
+      if (requestId !== requestSequence.current) return;
+      setData(dashboard);
+      if (!semesterId && dashboard.semester) {
+        const defaultSemesterId = dashboard.semester.id;
+        setContext((current) => current.semesterId
+          ? current
+          : { semesterId: defaultSemesterId, className: "", classId: "", sessionCode: "" });
+      }
+    } catch (reason) {
+      if (requestId === requestSequence.current) setError(reason instanceof Error ? reason.message : "读取仪表盘失败");
+    } finally {
+      if (requestId === requestSequence.current) setLoading(false);
+    }
+  }, [setContext]);
 
   useEffect(() => {
     requestJson<SemesterSummary[]>("/api/semesters").then(setSemesters).catch(() => setSemesters([]));
@@ -37,6 +52,7 @@ export default function DashboardWorkspace({ view = "student" }: { view?: Dashbo
   useEffect(() => { if (hydrated) void fetchData(selectedSemesterId); }, [fetchData, hydrated, selectedSemesterId]);
 
   function selectSemester(semesterId: string) {
+    requestSequence.current += 1;
     setSemesterId(semesterId);
   }
 
