@@ -13,6 +13,7 @@ import { isStepClassroomExport } from "@/lib/step-classroom-format";
 import { StepClassroomImportError, createStepClassroomDraft } from "@/services/step-classroom-import-service";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 import { isRegularSession } from "@/lib/session-semantics";
+import { createClassroomInputDraft } from "@/services/classroom-input-service";
 
 function parseError(error: unknown) {
   if (error instanceof ApiError) return error;
@@ -33,6 +34,7 @@ export async function POST(request: NextRequest) {
 
     // v0.13: SSE stream mode
     const streamMode = new URL(request.url).searchParams.get("stream") === "true";
+    if (!streamMode) return NextResponse.json(await createClassroomInputDraft({ rawText, sessionCode }));
 
     const session = await prisma.classSession.findUnique({
       where: { code: sessionCode },
@@ -156,66 +158,6 @@ ${fixedText}
       });
     }
 
-    const result = await withLLMCacheOperation("classroom-parse", "解析课堂记录", async () => {
-      // v0.13: Step 0 — correct names via LLM before parsing
-      const nameFix = await correctNamesWithLLM(rawText, studentNames);
-      const fixedText = nameFix.correctedText;
-      const corrections = nameFix.corrections;
-
-      // Step 1: LLM parse
-      let parsedResult = await parseInput(fixedText, studentNames);
-
-    // v0.5: fuzzy-correct student names to exact DB names
-      parsedResult = correctNames(parsedResult, studentNames);
-
-    // Self-review before deterministic roster completion.
-      let reviewResult = null;
-      const warnings: string[] = [];
-      try {
-        reviewResult = await reviewParsed(rawText, parsedResult);
-      } catch { warnings.push("自动复核失败，请人工检查结构化记录。"); }
-
-      parsedResult = completeClassAttendance(parsedResult, students);
-
-    // v0.10: match students by corrected name to get studentId
-      const nameToId = new Map(students.map((s) => [s.name, s.id]));
-      const matchedStudentIds = parsedResult.students
-        .map((stu) => nameToId.get(stu.name) ?? null)
-        .filter((id): id is string => id !== null);
-
-    // Step 3: Save as draft
-      const draft = await prisma.draftRecord.create({
-        data: {
-          rawText,
-          parsedResult: JSON.stringify(parsedResult),
-          reviewResult: reviewResult ? JSON.stringify(reviewResult) : null,
-          status: "pending",
-          sessionCode,
-          studentId: matchedStudentIds[0] ?? null,  // v0.10: store primary matched studentId
-        },
-      });
-      await recordSuccessfulGeneration({
-        taskType: "classroom-parse", stage: "parse", semesterId: session.semesterId, classId: session.classId,
-        sessionId: session.id, operationKey: draft.id,
-        sourceRefs: [{ type: "session", id: session.id }, { type: "draft", id: draft.id }, ...matchedStudentIds.map((id) => ({ type: "student" as const, id }))],
-        promptVersion: "classroom-parse-v1", inputSnapshot: { sessionCode, draftId: draft.id },
-        outputSnapshot: { parsedResult, reviewResult, corrections, warnings },
-      }).catch(() => undefined);
-      await compactHotGenerationRecordsForClass(session.classId!).catch(() => undefined);
-
-      return {
-        draftId: draft.id,
-        rawText: draft.rawText,
-        parsedResult,
-        reviewResult,
-        status: draft.status,
-        sessionCode: draft.sessionCode,
-        createdAt: draft.createdAt,
-        corrections,
-        warnings,
-      };
-    });
-    return NextResponse.json(result);
   } catch (error: unknown) {
     const failure = safeApiError(parseError(error), "课堂解析失败，请稍后重试");
     return NextResponse.json(apiErrorBody(failure), { status: failure.status });
