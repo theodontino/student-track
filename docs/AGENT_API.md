@@ -26,6 +26,11 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `list_classes` | `semesterId` | 当前学期班级、人数和课次数；可用 `limit`、`cursor` 分页。 |
 | `list_students` | `semesterId` | 在读学生的档案与班级归属；可用 `classId`、`scope: "all"`、`limit`、`cursor` 筛选分页。 |
 | `get_student` | `semesterId`, `studentId` | 学生档案、当前学期归属与标签；正文和历史另按需查询。 |
+| `create_semester` | `requestKey`, `name`, `startDate`, `endDate` | 建立学期；同一键和内容的重试返回原学期，不同内容返回冲突。 |
+| `create_class` | `requestKey`, `semesterId`, `code` | 在学期内建立班级；可附 `name`，同键重试保持幂等。 |
+| `create_student` | `requestKey`, `semesterId`, `classId`, `studentNumber`, `name`, `gender` | 原子建立跨学期学生档案及本学期班级归属；`studentNumber` 是业务学号，`gender` 为男、女或未知。 |
+| `transfer_student` | `semesterId`, `studentId`, `classId`, `expectedClassId` | 只转移已有的本学期归属；当前班级已变化则要求重读。 |
+| `set_student_roster_status` | `semesterId`, `studentId`, `status`, `expectedStatusEffectiveAt` | 将名单状态改为 `ACTIVE` 或 `INACTIVE`；使用读取时的状态生效时间防止旧状态覆盖。 |
 | `list_sessions` | `semesterId` | 正常课与检查点；可用 `classId`、`type`、`limit`、`cursor` 筛选分页。 |
 | `get_session` | `sessionId` | 课次结构、指标配置、共同课关联和事实条数，不返回事实正文。 |
 | `preview_session_creation` | `semesterId` | 建课前的班级组进度选项；可用 `classId`、`date`。 |
@@ -59,6 +64,8 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 `type` 使用现有 `class_update`、`event_micro`、`stage_trend`、`course_end`；`generationApproach` 只能是 `restricted` 或 `free`。`confirm_intake` 不接受 agent 自行解决冲突：材料身份、评分、考勤或 PDF 有异常时返回 `needs_attention`，由教师在现有页面复核。如果事实确认已成功而反馈对象范围仍未确认，响应会保留已完成状态并提示重读运行后继续，不能把已写入的事实当作失败重做。创建计划时使用该运行已确认的学生范围；不得把另一班学生加入计划。
 
 列表操作的 `cursor` 是上一页返回的 `nextCursor`，只适用于相同筛选条件。`requestKey` 应由调用方为一次建课意图生成并在网络重试时保持不变；新课次使用新键。`get_student`、`get_session` 先只提供定位和状态，需要详细历史或事实时继续使用后续模块操作，不把简略资源当作完整业务记录。
+
+创建学期、班级或学生时也必须为每个新建意图生成独立 `requestKey`，网络重试保持原键；同类型复用该键提交不同内容会返回冲突。`create_student.studentNumber` 是展示用的唯一业务学号，其他操作的 `studentId` 是内部稳定 ID。转班前从 `get_student.enrollment.classId` 读取 `expectedClassId`；修改名单状态前从 `get_student.enrollment.statusEffectiveAt` 读取 `expectedStatusEffectiveAt`。转班不改变名单状态或旧课次，状态修改不转班。
 
 修改教师任务前先读取 `get_teacher_task`，将其 `updatedAt` 原样作为 `expectedUpdatedAt` 传回。如果教师或另一个 agent 已修改任务，接口返回冲突，调用方重新读取后再决定；任务状态变化会沿用现有反馈计划的审核失效规则。
 

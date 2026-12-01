@@ -22,6 +22,28 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(catalog.requestSchema.oneOf.length).toBeGreaterThan(20);
   expect(catalog.outOfScope).toContain("send");
 
+  const semesterInput = { operation: "create_semester", requestKey: "test-agent-http-semester-1",
+    name: "合成新学期", startDate: "2026-01-01", endDate: "2026-12-31" };
+  const agentSemester = await call(semesterInput);
+  const agentSemesterId = agentSemester.resource.id as string;
+  expect((await call(semesterInput)).resource).toMatchObject({ id: agentSemesterId, duplicate: true });
+  const classInput = { operation: "create_class", requestKey: "test-agent-http-class-1",
+    semesterId: agentSemesterId, code: "TEST-AGENT-HTTP-C1", name: "合成班" };
+  const agentClass = await call(classInput);
+  const agentClassId = agentClass.resource.id as string;
+  expect((await call(classInput)).resource.duplicate).toBe(true);
+  const agentClassTwo = await call({ ...classInput, requestKey: "test-agent-http-class-2", code: "TEST-AGENT-HTTP-C2" });
+  const studentInput = { operation: "create_student", requestKey: "test-agent-http-student-1",
+    semesterId: agentSemesterId, classId: agentClassId, studentNumber: "TEST-AGENT-HTTP-S1", name: "张三", gender: "未知" };
+  const agentStudent = await call(studentInput);
+  const agentStudentId = agentStudent.resource.id as string;
+  expect((await call(studentInput)).resource.duplicate).toBe(true);
+  const agentStudentDetail = await call({ operation: "get_student", semesterId: agentSemesterId, studentId: agentStudentId });
+  expect((await call({ operation: "set_student_roster_status", semesterId: agentSemesterId, studentId: agentStudentId,
+    status: "INACTIVE", expectedStatusEffectiveAt: agentStudentDetail.resource.enrollment.statusEffectiveAt })).resource.rosterStatus).toBe("INACTIVE");
+  expect((await call({ operation: "transfer_student", semesterId: agentSemesterId, studentId: agentStudentId,
+    classId: agentClassTwo.resource.id, expectedClassId: agentClassId })).resource.classId).toBe(agentClassTwo.resource.id);
+
   const semesters = await call({ operation: "list_semesters" });
   expect(semesters.resource.semesters.some((item: { id: string }) => item.id === TEST_FIXTURE.semester.id)).toBe(true);
   const semester = await call({ operation: "get_semester", semesterId: TEST_FIXTURE.semester.id });

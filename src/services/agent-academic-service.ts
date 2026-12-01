@@ -51,7 +51,7 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
         prisma.classSession.count({ where: { semesterId: input.semesterId, type: "CHECKPOINT", OR: [{ classId: null }, { class: { deletedAt: null } }] } }),
         prisma.studentClassEnrollment.count({ where: { semesterId: input.semesterId, rosterStatus: "ACTIVE", class: { deletedAt: null } } }),
       ]);
-      return completed(input.operation, { ...semester, classCount, regularSessionCount, checkpointCount, activeStudentCount }, ["list_classes", "list_students", "list_sessions"]);
+      return completed(input.operation, { ...semester, classCount, regularSessionCount, checkpointCount, activeStudentCount }, ["create_class", "list_classes", "list_students", "list_sessions"]);
     }
 
     if (input.operation === "list_classes") {
@@ -66,7 +66,7 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
           _count: { select: { enrollments: { where: { rosterStatus: "ACTIVE" } }, sessions: true } } },
       });
       const result = page(rows.map(({ _count, ...klass }) => ({ ...klass, activeStudentCount: _count.enrollments, sessionCount: _count.sessions })), size);
-      return completed(input.operation, { classes: result.items, nextCursor: result.nextCursor }, ["list_students", "list_sessions"]);
+      return completed(input.operation, { classes: result.items, nextCursor: result.nextCursor }, ["create_student", "list_students", "list_sessions"]);
     }
 
     if (input.operation === "list_students") {
@@ -88,7 +88,7 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
       const result = page(rows, size);
       return completed(input.operation, { students: result.items.map(({ student, classId, class: klass, rosterStatus, statusEffectiveAt }) => ({
         ...student, classId, class: klass, rosterStatus, statusEffectiveAt,
-      })), nextCursor: result.nextCursor }, ["get_student"]);
+      })), nextCursor: result.nextCursor }, ["create_student", "get_student"]);
     }
 
     if (input.operation === "get_student") {
@@ -101,7 +101,7 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
       });
       if (!student) throw new ApiError("学生不存在", 404, "not_found", false);
       const { studentLabels, enrollments, ...profile } = student;
-      return completed(input.operation, { ...profile, enrollment: enrollments[0] ?? null, labels: studentLabels.map(({ label }) => label) }, ["list_sessions"]);
+      return completed(input.operation, { ...profile, enrollment: enrollments[0] ?? null, labels: studentLabels.map(({ label }) => label) }, ["transfer_student", "set_student_roster_status", "list_sessions"]);
     }
 
     if (input.operation === "list_sessions") {
