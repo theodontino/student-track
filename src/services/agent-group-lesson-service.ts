@@ -6,7 +6,7 @@ import type { GroupLessonCreateInput } from "@/lib/contracts/group-lessons";
 import { prisma } from "@/lib/prisma";
 import { assertSemesterAvailable } from "@/services/academic-scope-recycle-service";
 import { ServiceError } from "@/services/service-error";
-import { confirmGroupLesson, createClassGroup, createGroupLesson, deleteClassGroup, linkGroupLessonSession, updateClassGroup, updateGroupLesson } from "@/services/group-lesson-service";
+import { confirmGroupLesson, createClassGroup, createGroupLesson, deleteClassGroup, deleteGroupLesson, linkGroupLessonSession, reapplyGroupLessonSemesterMaterial, updateClassGroup, updateGroupLesson } from "@/services/group-lesson-service";
 import { createDatabaseBackup, verifyDatabaseBackup } from "@/services/database-backup-service";
 import { getSessionGroupProgress, setSessionGroupProgress } from "@/services/group-lesson-service";
 import { groupLessonLinkFingerprint } from "@/lib/group-lesson-link-fingerprint";
@@ -15,6 +15,7 @@ type GroupAgentOperation = Extract<AgentOperation, { operation:
   "list_class_groups" | "get_class_group" | "get_group_lesson" |
   "create_class_group" | "update_class_group" | "delete_empty_class_group" |
   "create_group_lesson" | "update_group_lesson" | "confirm_group_lesson" |
+  "reapply_group_lesson_material" | "delete_unconfirmed_group_lesson" |
   "get_session_group_progress" | "set_session_group_progress" | "set_group_lesson_link_details"
 }>;
 
@@ -145,6 +146,30 @@ export async function runAgentGroupLessonOperation(input: GroupAgentOperation) {
       return completed(input.operation, { lessonId: input.lessonId, revision: revision.revision,
         confirmedAt: revision.confirmedAt, duplicate }, ["get_group_lesson"]);
     }
+    if (input.operation === "reapply_group_lesson_material") {
+      const lesson = await reapplyGroupLessonSemesterMaterial(input.lessonId, input.replaceExisting, prisma, input.expectedUpdatedAt);
+      if (!lesson.duplicate) await audit(input.operation, "GroupLesson", input.lessonId);
+      return completed(input.operation, { id: lesson.id, title: lesson.title, sequence: lesson.sequence,
+        revision: lesson.revision, confirmedAt: lesson.confirmedAt, updatedAt: lesson.updatedAt,
+        hasUnconfirmedChanges: lesson.hasUnconfirmedChanges, duplicate: lesson.duplicate }, ["get_group_lesson"]);
+    }
+    if (input.operation === "delete_unconfirmed_group_lesson") {
+      const lesson = await prisma.groupLesson.findUnique({ where: { id: input.lessonId }, select: {
+        updatedAt: true, groupId: true, _count: { select: { sessionLinks: true, revisions: true } },
+        group: { select: { semesterId: true } },
+      } });
+      if (!lesson) throw new ApiError("共同课不存在", 404, "not_found", false);
+      await assertSemesterAvailable(lesson.group.semesterId);
+      if (lesson.updatedAt.toISOString() !== input.expectedUpdatedAt) throw new ApiError("共同课草稿已变化，请重新读取", 409, "conflict", false);
+      if (lesson._count.sessionLinks > 0 || lesson._count.revisions > 0) {
+        throw new ApiError("共同课已关联课次或已有确认修订，不能删除", 409, "conflict", false);
+      }
+      const backup = await createDatabaseBackup({ prefix: "pre-agent-group-lesson-delete" });
+      await verifyDatabaseBackup(backup.backupPath);
+      await deleteGroupLesson(input.lessonId, prisma, input.expectedUpdatedAt);
+      await audit(input.operation, "GroupLesson", input.lessonId);
+      return completed(input.operation, { id: input.lessonId, groupId: lesson.groupId, deleted: true }, ["get_class_group"]);
+    }
     if (input.operation === "get_session_group_progress") {
       const resource = await prisma.$transaction(async (tx) => {
         const progress = await getSessionGroupProgress(input.sessionId, tx);
@@ -219,7 +244,8 @@ export async function runAgentGroupLessonOperation(input: GroupAgentOperation) {
     await assertSemesterAvailable(lesson.group.semesterId);
     const { materialSnapshot, revisions, group, ...profile } = lesson;
     return completed(input.operation, { ...profile, semesterId: group.semesterId, material: material(materialSnapshot),
-      hasUnconfirmedChanges: !revisions[0] || revisions[0].materialSnapshot !== materialSnapshot }, ["update_group_lesson", "confirm_group_lesson", "get_session"]);
+      hasUnconfirmedChanges: !revisions[0] || revisions[0].materialSnapshot !== materialSnapshot },
+    ["update_group_lesson", "reapply_group_lesson_material", "confirm_group_lesson", "delete_unconfirmed_group_lesson", "get_session"]);
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
       throw new ApiError("班级组名称或成员已被占用", 409, "conflict", false);

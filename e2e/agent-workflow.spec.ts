@@ -19,6 +19,8 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("prepare_intake");
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("list_teacher_tasks");
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("list_observations");
+  expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("reapply_group_lesson_material");
+  expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("delete_unconfirmed_group_lesson");
   expect(catalog.requestSchema.oneOf.length).toBeGreaterThan(20);
   expect(catalog.outOfScope).toContain("send");
 
@@ -203,6 +205,11 @@ test("an external agent can recover one synthetic after-class workflow by stable
     lesson: { title: "第 1 讲", sequence: 1, material: sharedMaterial } };
   const sharedLesson = await call(sharedLessonInput);
   expect((await call(sharedLessonInput)).resource).toMatchObject({ id: sharedLesson.resource.id, duplicate: true });
+  const mistakenLesson = await call({ operation: "create_group_lesson", groupId: sharedGroup.resource.id,
+    requestKey: "test-agent-workflow-mistaken-shared-lesson-20260818",
+    lesson: { title: "合成误建讲次", sequence: 2, material: sharedMaterial } });
+  expect((await call({ operation: "delete_unconfirmed_group_lesson", lessonId: mistakenLesson.resource.id,
+    expectedUpdatedAt: mistakenLesson.resource.updatedAt })).resource.deleted).toBe(true);
   const lessonDetail = await call({ operation: "get_group_lesson", lessonId: sharedLesson.resource.id });
   const updatedLesson = await call({ operation: "update_group_lesson", lessonId: sharedLesson.resource.id,
     expectedUpdatedAt: lessonDetail.resource.updatedAt, changes: { title: "合成共同讲次修订" } });

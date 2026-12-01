@@ -84,4 +84,52 @@ describe("agent shared lesson management", () => {
       groupLessonId: null, expectedLinkFingerprint: linkedFingerprint }))
       .toMatchObject({ resource: { duplicate: true } });
   });
+
+  it("reapplies semester material at the read revision and backs up before deleting an unused draft", async () => {
+    const emptyMaterial = createEmptyLessonFeedbackMaterial();
+    const second = await runAgentOperation({ operation: "create_group_lesson", groupId,
+      requestKey: "test-agent-shared-lesson-2", lesson: { title: "第 2 讲", sequence: 2, material: emptyMaterial } });
+    const secondId = (second.resource as { id: string }).id;
+    const originalUpdatedAt = (second.resource as { updatedAt: Date }).updatedAt.toISOString();
+    await prisma.semester.update({ where: { id: semesterId }, data: {
+      feedbackScriptLibraryName: "合成材料库",
+      feedbackScriptLibraryJson: JSON.stringify({ version: 1, name: "合成材料库", warnings: [], entries: [
+        { lessonNumber: 2, topic: "合成第二讲", groupFeedback: "合成群反馈", perfectPrivateFeedback: "全对", errorPrivateFeedback: "有误", note: "" },
+      ] }),
+      feedbackScriptLibraryUpdatedAt: new Date("2026-01-01T00:00:00.000Z"),
+    } });
+    const reapply = { operation: "reapply_group_lesson_material" as const, lessonId: secondId,
+      expectedUpdatedAt: originalUpdatedAt, replaceExisting: false };
+    expect(await runAgentOperation(reapply)).toMatchObject({ resource: { id: secondId, duplicate: false } });
+    expect(await runAgentOperation(reapply)).toMatchObject({ resource: { id: secondId, duplicate: true } });
+    expect(await runAgentOperation({ operation: "get_group_lesson", lessonId: secondId }))
+      .toMatchObject({ resource: { title: "合成第二讲", material: { groupFeedbackRaw: "合成群反馈" } } });
+
+    await prisma.semester.update({ where: { id: semesterId }, data: {
+      feedbackScriptLibraryJson: JSON.stringify({ version: 1, name: "合成材料库", warnings: [], entries: [
+        { lessonNumber: 2, topic: "合成第二讲新稿", groupFeedback: "合成新群反馈", perfectPrivateFeedback: "全对", errorPrivateFeedback: "有误", note: "" },
+      ] }),
+      feedbackScriptLibraryUpdatedAt: new Date("2026-01-02T00:00:00.000Z"),
+    } });
+    await expect(runAgentOperation({ ...reapply, replaceExisting: true }))
+      .rejects.toMatchObject({ status: 409, code: "conflict" });
+    const latest = await runAgentOperation({ operation: "get_group_lesson", lessonId: secondId });
+    const latestUpdatedAt = (latest.resource as { updatedAt: Date }).updatedAt.toISOString();
+    expect(await runAgentOperation({ ...reapply, expectedUpdatedAt: latestUpdatedAt, replaceExisting: true }))
+      .toMatchObject({ resource: { title: "合成第二讲新稿", duplicate: false } });
+
+    const third = await runAgentOperation({ operation: "create_group_lesson", groupId,
+      requestKey: "test-agent-shared-lesson-3", lesson: { title: "合成误建讲次", sequence: 3, material: emptyMaterial } });
+    const thirdId = (third.resource as { id: string }).id;
+    await expect(runAgentOperation({ operation: "delete_unconfirmed_group_lesson", lessonId: thirdId,
+      expectedUpdatedAt: originalUpdatedAt })).rejects.toMatchObject({ status: 409, code: "conflict" });
+    const thirdUpdatedAt = (third.resource as { updatedAt: Date }).updatedAt.toISOString();
+    expect(await runAgentOperation({ operation: "delete_unconfirmed_group_lesson", lessonId: thirdId,
+      expectedUpdatedAt: thirdUpdatedAt })).toMatchObject({ resource: { id: thirdId, deleted: true } });
+    expect(await prisma.groupLesson.findUnique({ where: { id: thirdId } })).toBeNull();
+    const confirmed = await runAgentOperation({ operation: "get_group_lesson", lessonId });
+    await expect(runAgentOperation({ operation: "delete_unconfirmed_group_lesson", lessonId,
+      expectedUpdatedAt: (confirmed.resource as { updatedAt: Date }).updatedAt.toISOString() }))
+      .rejects.toMatchObject({ status: 409, code: "conflict" });
+  });
 });
