@@ -24,6 +24,9 @@ STUDENT_TRACK_AGENT_TOKEN=<至少 32 字符的随机值>
 | `list_semesters` | 无 | 可用学期与班级 ID；再调用 `list_work`。 |
 | `get_semester` | `semesterId` | 学期信息及班级、正常课、检查点和在读人数。 |
 | `get_class` | `classId` | 班级资料、归属学期、人数和课次数，以及资料修改指纹。 |
+| `list_class_groups` | `semesterId` | 分页读取班级组名称、成员班级数和共同讲次数。 |
+| `get_class_group` | `groupId` | 读取班级组成员及共同讲次摘要。 |
+| `get_group_lesson` | `lessonId` | 按需读取一讲的公共材料、确认状态与真实课次关联。 |
 | `list_classes` | `semesterId` | 当前学期班级、人数和课次数；可用 `limit`、`cursor` 分页。 |
 | `list_students` | `semesterId` | 在读学生的档案与班级归属；可用 `classId`、`scope: "all"`、`limit`、`cursor` 筛选分页。 |
 | `get_student` | `semesterId`, `studentId` | 学生档案、当前学期归属与标签；正文和历史另按需查询。 |
