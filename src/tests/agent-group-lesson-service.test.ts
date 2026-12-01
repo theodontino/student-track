@@ -6,10 +6,13 @@ import { runAgentOperation } from "@/services/agent-workflow-service";
 const semesterId = "test-agent-group-lesson-semester";
 const classId = "test-agent-group-lesson-class";
 const groupId = "test-agent-group-lesson-group";
+const sessionId = "test-agent-group-lesson-session";
 let lessonId = "";
 
 afterAll(async () => {
-  await prisma.systemLog.deleteMany({ where: { targetId: { in: [groupId, lessonId] } } });
+  await prisma.systemLog.deleteMany({ where: { targetId: { in: [groupId, lessonId, sessionId] } } });
+  await prisma.groupLessonSession.deleteMany({ where: { sessionId } });
+  await prisma.classSession.deleteMany({ where: { id: sessionId } });
   await prisma.groupLesson.deleteMany({ where: { groupId } });
   await prisma.classGroup.deleteMany({ where: { id: groupId } });
   await prisma.class.deleteMany({ where: { id: classId } });
@@ -52,5 +55,33 @@ describe("agent shared lesson management", () => {
       .toMatchObject({ resource: { lessonId, revision: 1, duplicate: true } });
     expect(await runAgentOperation({ operation: "get_group_lesson", lessonId }))
       .toMatchObject({ resource: { revision: 1, hasUnconfirmedChanges: false, material: { lessonTitle: "合成课程主题" } } });
+
+    await prisma.classSession.create({ data: { id: sessionId, code: "test-agent-group-lesson-code", semesterId,
+      classId, semesterNumber: 1, lessonNumber: 1, date: "2026-01-10" } });
+    const session = await runAgentOperation({ operation: "get_session", sessionId });
+    const emptyLinkFingerprint = (session.resource as { groupLessonLinkFingerprint: string }).groupLessonLinkFingerprint;
+    const linkInput = { operation: "set_session_group_progress" as const, sessionId, groupLessonId: lessonId,
+      expectedLinkFingerprint: emptyLinkFingerprint };
+    const linked = await runAgentOperation(linkInput);
+    expect(linked).toMatchObject({ resource: { duplicate: false,
+      progress: { status: "linked", lesson: { id: lessonId } } } });
+    expect(await runAgentOperation(linkInput)).toMatchObject({ resource: { duplicate: true } });
+    const detailsInput = { operation: "set_group_lesson_link_details" as const, lessonId,
+      expectedLinkFingerprint: (linked.resource as { linkFingerprint: string }).linkFingerprint,
+      link: { sessionId, syncStatus: "partially_synced" as const, differenceSummary: "合成进度差异", comparable: false } };
+    expect(await runAgentOperation(detailsInput)).toMatchObject({ resource: { duplicate: false,
+      syncStatus: "partially_synced", comparable: false } });
+    expect(await runAgentOperation(detailsInput)).toMatchObject({ resource: { duplicate: true } });
+    await expect(runAgentOperation({ operation: "set_session_group_progress", sessionId,
+      groupLessonId: null, expectedLinkFingerprint: emptyLinkFingerprint }))
+      .rejects.toMatchObject({ status: 409, code: "conflict" });
+    const progress = await runAgentOperation({ operation: "get_session_group_progress", sessionId });
+    const linkedFingerprint = (progress.resource as { linkFingerprint: string }).linkFingerprint;
+    expect(await runAgentOperation({ operation: "set_session_group_progress", sessionId,
+      groupLessonId: null, expectedLinkFingerprint: linkedFingerprint }))
+      .toMatchObject({ resource: { duplicate: false, progress: { status: "independent" } } });
+    expect(await runAgentOperation({ operation: "set_session_group_progress", sessionId,
+      groupLessonId: null, expectedLinkFingerprint: linkedFingerprint }))
+      .toMatchObject({ resource: { duplicate: true } });
   });
 });

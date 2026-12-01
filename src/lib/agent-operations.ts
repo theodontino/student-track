@@ -4,7 +4,7 @@ import { GroupProgressIntentSchema, SessionCreationRequestKeySchema } from "@/li
 import { SessionConfigSchema } from "@/lib/session-semantics";
 import { DraftStructuredResultSchema } from "@/lib/contracts/classroom-parse";
 import { ObservationStatusSchema } from "@/lib/contracts/teaching-summary";
-import { ClassGroupWriteSchema, GroupLessonCreateSchema, GroupLessonUpdateSchema } from "@/lib/contracts/group-lessons";
+import { ClassGroupWriteSchema, GroupLessonCreateSchema, GroupLessonSessionWriteSchema, GroupLessonUpdateSchema } from "@/lib/contracts/group-lessons";
 
 const id = z.string().trim().min(1).max(200);
 const pageSize = z.number().int().min(1).max(100).optional();
@@ -29,6 +29,9 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create_group_lesson"), groupId: id, requestKey: SessionCreationRequestKeySchema, lesson: GroupLessonCreateSchema }),
   z.object({ operation: z.literal("update_group_lesson"), lessonId: id, expectedUpdatedAt: z.iso.datetime(), changes: GroupLessonUpdateSchema }),
   z.object({ operation: z.literal("confirm_group_lesson"), lessonId: id, expectedUpdatedAt: z.iso.datetime() }),
+  z.object({ operation: z.literal("get_session_group_progress"), sessionId: id }),
+  z.object({ operation: z.literal("set_session_group_progress"), sessionId: id, groupLessonId: id.nullable(), expectedLinkFingerprint: z.string().regex(/^[a-f0-9]{64}$/) }),
+  z.object({ operation: z.literal("set_group_lesson_link_details"), lessonId: id, expectedLinkFingerprint: z.string().regex(/^[a-f0-9]{64}$/), link: GroupLessonSessionWriteSchema }),
   z.object({ operation: z.literal("list_classes"), semesterId: id, limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("list_students"), semesterId: id, classId: id.optional(), scope: z.enum(["active", "all"]).optional(), limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("get_student"), semesterId: id, studentId: id }),
@@ -112,6 +115,9 @@ export const agentCapabilities = {
     { name: "create_group_lesson", input: { groupId: "required", requestKey: "stable retry identity", lesson: "title, sequence and material" }, effect: "create or reuse one shared lesson; semester library may fill empty material", next: ["get_group_lesson"] },
     { name: "update_group_lesson", input: { lessonId: "required", expectedUpdatedAt: "revision from get_group_lesson", changes: "title, sequence or material" }, effect: "update shared lesson draft at the read revision", next: ["get_group_lesson"] },
     { name: "confirm_group_lesson", input: { lessonId: "required", expectedUpdatedAt: "revision from get_group_lesson" }, effect: "confirm a non-empty material revision for reuse", next: ["get_group_lesson"] },
+    { name: "get_session_group_progress", input: { sessionId: "required" }, effect: "read current or historical group progress with a link fingerprint", next: ["set_session_group_progress"] },
+    { name: "set_session_group_progress", input: { sessionId: "required", groupLessonId: "target lesson ID or null to unlink", expectedLinkFingerprint: "fingerprint from get_session or get_session_group_progress" }, effect: "attach, move within the allowed group, or unlink a session; unlink takes a verified backup", next: ["get_session_group_progress"] },
+    { name: "set_group_lesson_link_details", input: { lessonId: "required", expectedLinkFingerprint: "fingerprint from get_session or get_session_group_progress", link: "sessionId, syncStatus, differenceSummary and comparable" }, effect: "create or update one lesson-session link with explicit sync evidence", next: ["get_session_group_progress"] },
     { name: "list_classes", input: { semesterId: "required", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read", next: ["get_class", "create_student", "list_students", "list_sessions"] },
     { name: "list_students", input: { semesterId: "required", classId: "optional", scope: "active | all, default active", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read", next: ["create_student", "get_student"] },
     { name: "get_student", input: { semesterId: "required", studentId: "required internal ID" }, effect: "read", next: ["update_student", "transfer_student", "set_student_roster_status", "list_sessions"] },

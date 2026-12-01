@@ -6,6 +6,7 @@ import { ServiceError } from "@/services/service-error";
 import { createClassSession, getClassSessionCreationOptions } from "@/services/session-service";
 import { sessionConfigFingerprint } from "@/lib/session-config-fingerprint";
 import { classProfileFingerprint, semesterProfileFingerprint } from "@/lib/academic-profile-fingerprint";
+import { groupLessonLinkFingerprint } from "@/lib/group-lesson-link-fingerprint";
 
 export type AcademicAgentOperation = Extract<AgentOperation, { operation:
   "get_semester" | "get_class" | "list_classes" | "list_students" | "get_student" |
@@ -144,13 +145,15 @@ export async function runAgentAcademicOperation(input: AcademicAgentOperation) {
           semesterNumber: true, lessonNumber: true, displayLabel: true, disabledMetrics: true, metricDescriptors: true,
           commonMaterialConfirmedAt: true, createdAt: true,
           class: { select: { code: true, name: true } },
-          groupLessonSession: { select: { groupLessonId: true, syncStatus: true } },
+          groupLessonSession: { select: { groupLessonId: true, syncStatus: true, differenceSummary: true,
+            comparable: true, updatedAt: true } },
           _count: { select: { attendances: true, sessionMetrics: true, events: true, communications: true } } },
       });
       if (!session) throw new ApiError("课次不存在", 404, "not_found", false);
       const { disabledMetrics, metricDescriptors, _count, ...details } = session;
       return completed(input.operation, { ...details, disabledMetrics: parseJson(disabledMetrics), metricDescriptors: parseJson(metricDescriptors),
-        configFingerprint: sessionConfigFingerprint(session), factCounts: _count }, ["list_work"]);
+        configFingerprint: sessionConfigFingerprint(session), groupLessonLinkFingerprint: groupLessonLinkFingerprint(session.id, session.groupLessonSession),
+        factCounts: _count }, ["list_work", "get_session_group_progress"]);
     }
 
     if (input.operation === "preview_session_creation") {
