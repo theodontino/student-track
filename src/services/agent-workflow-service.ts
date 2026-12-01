@@ -153,7 +153,8 @@ export async function runAgentOperation(input: AgentOperation) {
     || input.operation === "recycle_scope" || input.operation === "restore_scope") {
     return runAgentRecycleOperation(input);
   }
-  if (input.operation === "list_class_groups" || input.operation === "get_class_group" || input.operation === "get_group_lesson") {
+  if (input.operation === "list_class_groups" || input.operation === "get_class_group" || input.operation === "get_group_lesson"
+    || input.operation === "create_class_group" || input.operation === "update_class_group" || input.operation === "delete_empty_class_group") {
     return runAgentGroupLessonOperation(input);
   }
   if (input.operation === "list_semesters") {
