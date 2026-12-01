@@ -16,18 +16,36 @@ test("an external agent can recover one synthetic after-class workflow by stable
   expect(catalog.operations.map((item: { name: string }) => item.name)).toContain("prepare_intake");
   expect(catalog.outOfScope).toContain("send");
 
-  const created = await request.post(`/api/semesters/${TEST_FIXTURE.semester.id}/session`, { data: {
+  const semesters = await call({ operation: "list_semesters" });
+  expect(semesters.resource.semesters.some((item: { id: string }) => item.id === TEST_FIXTURE.semester.id)).toBe(true);
+  const semester = await call({ operation: "get_semester", semesterId: TEST_FIXTURE.semester.id });
+  expect(semester.resource.id).toBe(TEST_FIXTURE.semester.id);
+  const classes = await call({ operation: "list_classes", semesterId: TEST_FIXTURE.semester.id });
+  expect(classes.resource.classes.some((item: { id: string }) => item.id === TEST_FIXTURE.independentClass.id)).toBe(true);
+  const students = await call({ operation: "list_students", semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id });
+  expect(students.resource.students.some((item: { id: string }) => item.id === TEST_FIXTURE.independentStudent.id)).toBe(true);
+  const student = await call({ operation: "get_student", semesterId: TEST_FIXTURE.semester.id, studentId: TEST_FIXTURE.independentStudent.id });
+  expect(student.resource.enrollment.classId).toBe(TEST_FIXTURE.independentClass.id);
+  const preview = await call({ operation: "preview_session_creation", semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id, date: "2026-08-18" });
+  expect(preview.resource.class.id).toBe(TEST_FIXTURE.independentClass.id);
+
+  const sessionInput = {
+    operation: "create_session", semesterId: TEST_FIXTURE.semester.id,
     classId: TEST_FIXTURE.independentClass.id,
     date: "2026-08-18",
     requestKey: "test-agent-workflow-session-20260818",
     groupProgressIntent: { type: "independent" },
     commonMaterialLessonNumber: null,
-  } });
-  expect(created.ok(), await created.text()).toBeTruthy();
-  const session = await created.json() as { id: string; code: string };
+  };
+  const created = await call(sessionInput);
+  expect(created.resource.idempotentReplay).toBe(false);
+  const session = created.resource as { id: string; code: string };
+  expect((await call(sessionInput)).resource).toMatchObject({ id: session.id, idempotentReplay: true });
+  const sessionDetail = await call({ operation: "get_session", sessionId: session.id });
+  expect(sessionDetail.resource.code).toBe(session.code);
+  const sessions = await call({ operation: "list_sessions", semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id });
+  expect(sessions.resource.sessions.some((item: { id: string }) => item.id === session.id)).toBe(true);
 
-  const semesters = await call({ operation: "list_semesters" });
-  expect(semesters.resource.semesters.some((item: { id: string }) => item.id === TEST_FIXTURE.semester.id)).toBe(true);
   const work = await call({ operation: "list_work", semesterId: TEST_FIXTURE.semester.id, classId: TEST_FIXTURE.independentClass.id });
   expect(work.resource.sessions.some((item: { id: string; next: string }) => item.id === session.id && item.next === "prepare_intake")).toBe(true);
 

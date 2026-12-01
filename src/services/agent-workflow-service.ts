@@ -3,6 +3,7 @@ import type { AgentOperation } from "@/lib/agent-operations";
 import { isBlockingFeedbackIntakeIssue } from "@/lib/feedback-intake-rules";
 import { stripFeedbackInternalBoundary } from "@/lib/feedback-text-safety";
 import { prisma } from "@/lib/prisma";
+import { runAgentAcademicOperation } from "@/services/agent-academic-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -114,6 +115,12 @@ async function audit(operation: string, targetType: string, targetId: string) {
 }
 
 export async function runAgentOperation(input: AgentOperation) {
+  if (input.operation === "get_semester" || input.operation === "list_classes" ||
+      input.operation === "list_students" || input.operation === "get_student" ||
+      input.operation === "list_sessions" || input.operation === "get_session" ||
+      input.operation === "preview_session_creation" || input.operation === "create_session") {
+    return runAgentAcademicOperation(input);
+  }
   if (input.operation === "list_semesters") {
     const semesters = await prisma.semester.findMany({
       where: { deletedAt: null }, orderBy: { createdAt: "desc" },
