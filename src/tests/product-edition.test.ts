@@ -71,6 +71,7 @@ describe("Core API boundary", () => {
     ["/api/wecom/handoff", "wecomIntegration"],
     ["/api/wecom/review-drafts/preview/status", "wecomIntegration"],
     ["/api/integrations/wecomcatch/v1/directory", "wecomIntegration"],
+    ["/api/integrations/wecomcatch/v1/student-photos", "wecomIntegration"],
     ["/api/system/local-tools", "localToolStatus"],
     ["/api/step-bridge/status", "stepDirectBridge"],
   ] as const)("maps and blocks %s", async (pathname, capability) => {

@@ -3,16 +3,18 @@ import { createHash } from "node:crypto";
 import {
   copyFile,
   mkdir,
+  readdir,
   readFile,
   rename,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveStudentTrackArchiveRoot } from "@/lib/runtime-paths";
 import { sqliteFileUrl } from "@/lib/sqlite-file-url";
+import { studentMediaRoot } from "@/services/student-media-storage";
 
 const REQUIRED_TABLES = [
   "Class",
@@ -39,6 +41,10 @@ export interface DatabaseBackupManifest {
   sizeBytes: number;
   sha256: string;
   verification: DatabaseVerification;
+  media?: {
+    directory: string;
+    files: Array<{ path: string; sizeBytes: number; sha256: string }>;
+  };
 }
 
 export interface DatabaseBackupResult {
@@ -61,6 +67,56 @@ function timestamp() {
 
 async function sha256(filePath: string) {
   return createHash("sha256").update(await readFile(/* turbopackIgnore: true */ filePath)).digest("hex");
+}
+
+async function fileExists(path: string) {
+  try { await stat(/* turbopackIgnore: true */ path); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function mediaFiles(root: string, current = root): Promise<string[]> {
+  if (!(await fileExists(root))) return [];
+  const entries = await readdir(/* turbopackIgnore: true */ current, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const target = join(current, entry.name);
+    if (entry.isDirectory()) files.push(...await mediaFiles(root, target));
+    else if (entry.isFile()) files.push(target);
+  }
+  return files.sort();
+}
+
+async function copyMediaSnapshot(sourceRoot: string, destinationRoot: string) {
+  await rm(/* turbopackIgnore: true */ destinationRoot, { recursive: true, force: true });
+  const files = await mediaFiles(sourceRoot);
+  const manifest: Array<{ path: string; sizeBytes: number; sha256: string }> = [];
+  for (const source of files) {
+    const relativePath = relative(sourceRoot, source).split("\\").join("/");
+    const destination = resolve(/* turbopackIgnore: true */ destinationRoot, ...relativePath.split("/"));
+    await mkdir(/* turbopackIgnore: true */ dirname(destination), { recursive: true });
+    await copyFile(/* turbopackIgnore: true */ source, destination);
+    const info = await stat(/* turbopackIgnore: true */ destination);
+    manifest.push({ path: relativePath, sizeBytes: info.size, sha256: await sha256(destination) });
+  }
+  return manifest;
+}
+
+async function verifyMediaSnapshot(root: string, expected: NonNullable<DatabaseBackupManifest["media"]>["files"]) {
+  const actualFiles = await mediaFiles(root);
+  const actualPaths = actualFiles.map((file) => relative(root, file).split("\\").join("/")).sort();
+  const expectedPaths = expected.map((file) => file.path).sort();
+  if (JSON.stringify(actualPaths) !== JSON.stringify(expectedPaths)) throw new Error("媒体备份文件清单不匹配");
+  for (const item of expected) {
+    if (!item.path || item.path.includes("..") || isAbsolute(item.path)) throw new Error("媒体备份路径无效");
+    const target = resolve(/* turbopackIgnore: true */ root, ...item.path.split("/"));
+    const info = await stat(/* turbopackIgnore: true */ target);
+    if (info.size !== item.sizeBytes || await sha256(target) !== item.sha256) {
+      throw new Error(`媒体备份校验失败: ${item.path}`);
+    }
+  }
 }
 
 export function resolveDatabasePath(databaseUrl = process.env.DATABASE_URL) {
@@ -113,6 +169,7 @@ export async function createDatabaseBackup(options: {
   databasePath?: string;
   archiveDir?: string;
   prefix?: string;
+  mediaRoot?: string;
 } = {}): Promise<DatabaseBackupResult> {
   const databasePath = resolve(/* turbopackIgnore: true */ options.databasePath ?? resolveDatabasePath());
   const archiveDir = resolve(/* turbopackIgnore: true */ options.archiveDir ?? resolveStudentTrackArchiveRoot());
@@ -121,6 +178,8 @@ export async function createDatabaseBackup(options: {
 
   const backupPath = resolve(/* turbopackIgnore: true */ archiveDir, `${prefix}_${timestamp()}.db`);
   const manifestPath = `${backupPath}.json`;
+  const mediaRoot = resolve(/* turbopackIgnore: true */ options.mediaRoot ?? studentMediaRoot());
+  const mediaPath = `${backupPath}.media`;
   const client = createClient({ url: databaseUrlForPath(databasePath) });
   try {
     await client.execute(`VACUUM INTO '${escapeSqlString(backupPath)}'`);
@@ -129,6 +188,7 @@ export async function createDatabaseBackup(options: {
   }
 
   const verification = await verifyDatabaseFile(backupPath);
+  const mediaSnapshot = await copyMediaSnapshot(mediaRoot, mediaPath);
   const fileStat = await stat(/* turbopackIgnore: true */ backupPath);
   const manifest: DatabaseBackupManifest = {
     formatVersion: 1,
@@ -137,7 +197,9 @@ export async function createDatabaseBackup(options: {
     sizeBytes: fileStat.size,
     sha256: await sha256(backupPath),
     verification,
+    ...(mediaSnapshot.length ? { media: { directory: basename(mediaPath), files: mediaSnapshot } } : {}),
   };
+  if (!mediaSnapshot.length) await rm(/* turbopackIgnore: true */ mediaPath, { recursive: true, force: true });
   await writeFile(/* turbopackIgnore: true */ manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   return { backupPath, manifestPath, manifest };
 }
@@ -172,6 +234,10 @@ export async function verifyDatabaseBackup(backupPath: string): Promise<Database
   }
   const checksum = await sha256(absolutePath);
   if (checksum !== manifest.sha256) throw new Error("备份校验和不匹配，文件可能已损坏");
+  if (manifest.media) {
+    if (manifest.media.directory !== basename(`${absolutePath}.media`)) throw new Error("媒体备份目录不匹配");
+    await verifyMediaSnapshot(`${absolutePath}.media`, manifest.media.files);
+  }
 
   const verification = await verifyDatabaseFile(absolutePath);
   return { ...manifest, verification };
@@ -186,10 +252,12 @@ export async function restoreDatabaseBackup(options: {
   backupPath: string;
   databasePath?: string;
   archiveDir?: string;
+  mediaRoot?: string;
 }) {
   const databasePath = resolve(/* turbopackIgnore: true */ options.databasePath ?? resolveDatabasePath());
   const archiveDir = resolve(/* turbopackIgnore: true */ options.archiveDir ?? resolveStudentTrackArchiveRoot());
   const backupPath = resolve(/* turbopackIgnore: true */ options.backupPath);
+  const mediaRoot = resolve(/* turbopackIgnore: true */ options.mediaRoot ?? studentMediaRoot());
   const relativeBackupPath = relative(archiveDir, backupPath);
   if (relativeBackupPath.startsWith("..") || isAbsolute(relativeBackupPath)) {
     throw new Error("只能恢复 archives 目录中的备份");
@@ -200,8 +268,12 @@ export async function restoreDatabaseBackup(options: {
     databasePath,
     archiveDir,
     prefix: "pre-restore",
+    mediaRoot,
   });
   const temporaryPath = resolve(/* turbopackIgnore: true */ dirname(databasePath), `.${basename(databasePath)}.restore-${Date.now()}`);
+  const temporaryMediaPath = resolve(/* turbopackIgnore: true */ dirname(mediaRoot), `.${basename(mediaRoot)}.restore-${Date.now()}`);
+  const previousMediaPath = resolve(/* turbopackIgnore: true */ dirname(mediaRoot), `.${basename(mediaRoot)}.pre-restore-${Date.now()}`);
+  let movedPreviousMedia = false;
 
   try {
     await copyFile(/* turbopackIgnore: true */ backupPath, temporaryPath);
@@ -215,10 +287,27 @@ export async function restoreDatabaseBackup(options: {
     }
     await rm(/* turbopackIgnore: true */ `${databasePath}-wal`, { force: true });
     await rm(/* turbopackIgnore: true */ `${databasePath}-shm`, { force: true });
+    if (restoredManifest.media) {
+      await copyMediaSnapshot(`${backupPath}.media`, temporaryMediaPath);
+      await verifyMediaSnapshot(temporaryMediaPath, restoredManifest.media.files);
+      await mkdir(/* turbopackIgnore: true */ dirname(mediaRoot), { recursive: true });
+      if (await fileExists(mediaRoot)) {
+        await rename(/* turbopackIgnore: true */ mediaRoot, previousMediaPath);
+        movedPreviousMedia = true;
+      }
+      await rename(/* turbopackIgnore: true */ temporaryMediaPath, mediaRoot);
+    }
     const verification = await verifyDatabaseFile(databasePath);
+    if (restoredManifest.media) await verifyMediaSnapshot(mediaRoot, restoredManifest.media.files);
+    if (movedPreviousMedia) await rm(/* turbopackIgnore: true */ previousMediaPath, { recursive: true, force: true });
     return { restoredManifest, preRestore, verification };
   } catch (error) {
     await rm(/* turbopackIgnore: true */ temporaryPath, { force: true });
+    await rm(/* turbopackIgnore: true */ temporaryMediaPath, { recursive: true, force: true });
+    if (movedPreviousMedia) {
+      await rm(/* turbopackIgnore: true */ mediaRoot, { recursive: true, force: true });
+      await rename(/* turbopackIgnore: true */ previousMediaPath, mediaRoot);
+    }
     await copyFile(/* turbopackIgnore: true */ preRestore.backupPath, databasePath);
     await rm(/* turbopackIgnore: true */ `${databasePath}-wal`, { force: true });
     await rm(/* turbopackIgnore: true */ `${databasePath}-shm`, { force: true });

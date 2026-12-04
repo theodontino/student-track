@@ -337,6 +337,56 @@ final class BridgeHost {
                     connection.sendJSON(["kind": "error", "code": "result_not_accepted"]) {}
                 }
             }
+        case "push_audio_segment":
+            guard receiveEnabled else {
+                connection.sendJSON(["kind": "error", "code": "receiving_disabled"]) {}
+                return
+            }
+            guard let payload = message["payload"] as? [String: Any] else {
+                connection.sendJSON(["kind": "error", "code": "invalid_message"]) {}
+                return
+            }
+            node.request(path: "/api/step-bridge/host/audio", method: "POST", body: payload) { result in
+                if case .success(let response) = result,
+                   response.status == 200,
+                   let receipt = response.object {
+                    connection.sendJSON(["kind": "media_receipt", "payload": receipt]) {}
+                } else {
+                    connection.sendJSON(["kind": "error", "code": "audio_not_accepted"]) {}
+                }
+            }
+        case "push_local_avatars":
+            guard receiveEnabled else {
+                connection.sendJSON(["kind": "error", "code": "receiving_disabled"]) {}
+                return
+            }
+            guard let payload = message["payload"] as? [String: Any] else {
+                connection.sendJSON(["kind": "error", "code": "invalid_message"]) {}
+                return
+            }
+            node.request(path: "/api/step-bridge/host/photos", method: "POST", body: payload) { result in
+                if case .success(let response) = result,
+                   response.status == 200,
+                   let receipt = response.object {
+                    connection.sendJSON(["kind": "media_receipt", "payload": receipt]) {}
+                } else {
+                    connection.sendJSON(["kind": "error", "code": "photos_not_accepted"]) {}
+                }
+            }
+        case "request_avatars":
+            guard let payload = message["payload"] as? [String: Any] else {
+                connection.sendJSON(["kind": "error", "code": "invalid_message"]) {}
+                return
+            }
+            node.request(path: "/api/step-bridge/host/avatars", method: "POST", body: payload) { result in
+                if case .success(let response) = result,
+                   response.status == 200,
+                   let batch = response.object {
+                    connection.sendJSON(["kind": "avatar_batch", "payload": batch]) {}
+                } else {
+                    connection.sendJSON(["kind": "error", "code": "avatars_not_available"]) {}
+                }
+            }
         case "get_receipt":
             guard let transferId = message["transferId"] as? String,
                   let revision = (message["revision"] as? NSNumber)?.intValue,

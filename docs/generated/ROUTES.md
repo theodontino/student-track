@@ -31,7 +31,10 @@
 | `/api/group-lessons/[id]/sessions` | `DELETE`, `POST` |
 | `/api/input/parse` | `POST` |
 | `/api/integrations/wecomcatch/v1/directory` | `GET` |
+| `/api/integrations/wecomcatch/v1/student-photos` | `GET`, `POST` |
 | `/api/quick-score` | `GET`, `POST` |
+| `/api/recordings/[id]/process` | `POST` |
+| `/api/recordings/[id]` | `GET` |
 | `/api/recycle-bin/impact` | `GET` |
 | `/api/recycle-bin/purge-expired` | `POST` |
 | `/api/recycle-bin` | `GET` |
@@ -57,11 +60,15 @@
 | `/api/sessions/[id]/configuration` | `PATCH` |
 | `/api/sessions/[id]/facts` | `DELETE`, `GET` |
 | `/api/sessions/[id]/group-progress` | `GET`, `PUT` |
+| `/api/sessions/[id]/recordings` | `GET` |
 | `/api/sessions/[id]/transcript` | `GET`, `PATCH`, `POST` |
 | `/api/sessions` | `GET` |
 | `/api/settings/llm` | `DELETE`, `GET`, `PATCH`, `POST`, `PUT` |
+| `/api/step-bridge/host/audio` | `POST` |
+| `/api/step-bridge/host/avatars` | `POST` |
 | `/api/step-bridge/host/control` | `GET`, `POST` |
 | `/api/step-bridge/host/outgoing` | `GET`, `POST` |
+| `/api/step-bridge/host/photos` | `POST` |
 | `/api/step-bridge/host/receipts` | `GET` |
 | `/api/step-bridge/host/results` | `POST` |
 | `/api/step-bridge/sessions/[id]/preset` | `GET`, `POST` |
@@ -71,6 +78,8 @@
 | `/api/students/[id]/communication-preference` | `GET`, `POST` |
 | `/api/students/[id]/enrollment` | `PATCH` |
 | `/api/students/[id]/history` | `GET` |
+| `/api/students/[id]/photos/[photoId]/review` | `POST` |
+| `/api/students/[id]/photos` | `GET` |
 | `/api/students/[id]` | `DELETE`, `GET`, `PUT` |
 | `/api/students/[id]/status` | `PATCH` |
 | `/api/students/import` | `POST` |
