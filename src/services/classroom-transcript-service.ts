@@ -165,6 +165,10 @@ export async function reviewTranscriptDraft(input: { action: "confirm" | "reject
   if (draft.status !== "pending") throw new ServiceError("该草案已处理，请重新载入", 409);
   if (input.action === "reject") {
     await tx.draftRecord.update({ where: { id: draft.id }, data: { status: "rejected" } });
+    await tx.sessionRecording.updateMany({
+      where: { transcriptDraftId: draft.id },
+      data: { status: "ready", transcriptDraftId: null, processingErrorCode: null },
+    });
     return result;
   }
   const analysis = editedAnalysis(TranscriptAnalysisSchema.parse(JSON.parse(draft.parsedResult)), input.edits);
@@ -194,6 +198,10 @@ export async function reviewTranscriptDraft(input: { action: "confirm" | "reject
   const snapshot: TranscriptFactsSnapshot = { version: 1, draftId: draft.id, confirmedAt: new Date().toISOString(), lessonFacts, studentEvents };
   await tx.classSession.update({ where: { id: session.id }, data: { transcriptFactsSnapshot: JSON.stringify(snapshot) } });
   await tx.draftRecord.update({ where: { id: draft.id }, data: { status: "confirmed", parsedResult: JSON.stringify(analysis) } });
+  await tx.sessionRecording.updateMany({
+    where: { transcriptDraftId: draft.id },
+    data: { status: "completed", processingErrorCode: null },
+  });
   await tx.teachingSummaryCache.deleteMany({ where: { OR: [
     { scopeType: "session", scopeKey: `session:${session.code}` },
     { scopeType: "date", scopeKey: `date:${session.semesterId}:${session.date}` },

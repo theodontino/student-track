@@ -8,6 +8,17 @@ import { requestJson } from "@/lib/api-client";
 interface StepBridgeStatus {
   hostAvailable: boolean;
   receiveEnabled: boolean;
+  capabilities: {
+    nearbyDirect: { ios: boolean; android: boolean };
+    fileImport: { android: boolean; formats: readonly string[] };
+    inboundContent: { classroomFacts: boolean; audio: boolean; avatars: boolean };
+    outboundContent: { avatars: boolean };
+    ownership: {
+      audioArchiveAndProcessing: "student-track";
+      studentPhotoArchive: "student-track";
+      collectionAndTransport: "step";
+    };
+  };
   host: null | {
     phase: "idle" | "ready" | "pairing" | "error";
     paired: boolean;
@@ -36,6 +47,12 @@ interface StepBridgeStatus {
         class: { code: string; name: string | null } | null;
       };
     };
+  };
+  media: {
+    recordingsReady: number;
+    recordingsReviewPending: number;
+    recordingsFailed: number;
+    pendingPhotos: number;
   };
 }
 
@@ -96,6 +113,16 @@ export default function StepBridgePanel() {
           ? "已配对"
           : "待配对";
   const stateTone = !status?.hostAvailable || host?.phase === "error" ? "warning" : host?.paired ? "success" : "info";
+  const capabilitySummary = status?.capabilities
+    ? [
+        status.capabilities.nearbyDirect.ios ? "iPhone 可附近直连课堂事实" : null,
+        status.capabilities.inboundContent.audio ? "课次录音进入 ST 建档和处理" : null,
+        status.capabilities.inboundContent.avatars && status.capabilities.outboundContent.avatars
+          ? "学生照片可在 STEP 与 ST 间增量交换，主档由 ST 管理"
+          : null,
+        status.capabilities.fileImport.android ? "Android 通过 STEP V1/V2 文件导入" : null,
+      ].filter((item): item is string => Boolean(item)).join("；")
+    : "";
 
   return <Section
     className="local-tools-panel"
@@ -117,6 +144,10 @@ export default function StepBridgePanel() {
       </StatusBanner> : latestInbound?.status === "committed" ? <StatusBanner tone="success">
         最近一节 STEP 课堂已确认写入：{latestInbound.session.displayLabel || `授课 #${latestInbound.session.lessonNumber ?? latestInbound.session.semesterNumber}`}。
       </StatusBanner> : null}
+      {status && (status.media.recordingsReady || status.media.recordingsReviewPending || status.media.recordingsFailed || status.media.pendingPhotos) ? <StatusBanner tone={status.media.recordingsFailed ? "warning" : "info"}>
+        媒体待办：{status.media.recordingsReady} 份录音待处理，{status.media.recordingsReviewPending} 份录音分析待复核，{status.media.pendingPhotos} 张学生照片待复核
+        {status.media.recordingsFailed ? `，${status.media.recordingsFailed} 份录音可重试` : ""}。
+      </StatusBanner> : null}
       <div className="local-tool-grid">
         <article className={`local-tool-card ${host?.paired ? "is-available" : "is-warning"}`}>
           <header><div className="local-tool-card__identity"><span aria-hidden="true">STEP</span><div><h3>设备配对</h3><p>首次输入六位码；之后使用钥匙串中的本机配对密钥。</p></div></div></header>
@@ -127,10 +158,11 @@ export default function StepBridgePanel() {
           </div>
         </article>
         <article className={`local-tool-card ${status?.receiveEnabled ? "is-available" : "is-warning"}`}>
-          <header><div className="local-tool-card__identity"><span aria-hidden="true">IN</span><div><h3>接收 STEP 课堂</h3><p>只在你明确打开时接收；收到后进入课堂草案复核，不会自动落账。</p></div></div></header>
+          <header><div className="local-tool-card__identity"><span aria-hidden="true">IN</span><div><h3>接收 STEP 课堂</h3><p>只在你明确打开时接收课堂事实、课次录音和新拍照片；教学信息与学生照片都要复核后采用。</p></div></div></header>
           <Button onClick={() => void control({ action: "set_receive", enabled: !status?.receiveEnabled })} disabled={!host?.paired || working}>{status?.receiveEnabled ? "停止接收" : "开始接收"}</Button>
         </article>
       </div>
+      {capabilitySummary && <StatusBanner tone="info">当前范围：{capabilitySummary}。</StatusBanner>}
       <p className="local-tools-panel__checked-at">手动花名册 JSON 和 STEP V1/V2 文本始终保留为兜底。</p>
     </div>
   </Section>;

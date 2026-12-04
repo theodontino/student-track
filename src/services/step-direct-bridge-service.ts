@@ -94,7 +94,16 @@ async function loadPresetContent(db: PrismaClient | BridgeTx, sessionId: string)
         },
       },
     },
-    select: { studentId: true, name: true },
+    select: {
+      studentId: true,
+      name: true,
+      photos: {
+        where: { status: "current" },
+        orderBy: [{ reviewedAt: "desc" }, { id: "desc" }],
+        take: 1,
+        select: { avatarSha256: true },
+      },
+    },
     orderBy: { studentId: "asc" },
   });
   if (students.length === 0) throw new ServiceError("当前班级没有在读学生，无法发送到 STEP", 409);
@@ -127,7 +136,11 @@ async function loadPresetContent(db: PrismaClient | BridgeTx, sessionId: string)
       classroomFocus: material?.classroomFocus ?? [],
       homework: material?.homework ?? [],
     },
-    students,
+    students: students.map((student) => ({
+      studentId: student.studentId,
+      name: student.name,
+      ...(student.photos[0] ? { avatarHash: student.photos[0].avatarSha256.slice(0, 16) } : {}),
+    })),
   };
 }
 
@@ -401,6 +414,19 @@ export async function receiveStepClassroomResult(
       return receiptFromTransfer(existing);
     }
     const session = await validateResultTarget(tx, input);
+    const recording = await tx.sessionRecording.findUnique({
+      where: {
+        sourceType_transferId_revision: {
+          sourceType: "step",
+          transferId: input.transferId,
+          revision: input.revision,
+        },
+      },
+      select: { sessionId: true, sourceSessionId: true },
+    });
+    if (recording && (recording.sessionId !== session.id || recording.sourceSessionId !== input.stepSessionId)) {
+      throw new ServiceError("STEP 录音档案与课堂结果身份不一致", 409);
+    }
 
     const conflictingClassroom = await tx.stepBridgeTransfer.findFirst({
       where: {

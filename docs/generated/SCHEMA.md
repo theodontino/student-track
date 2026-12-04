@@ -386,6 +386,37 @@ erDiagram
     DATETIME archivedAt
     TEXT changeType
   }
+  SessionRecording {
+    TEXT id PK
+    TEXT sessionId FK
+    TEXT sourceType
+    TEXT sourceSessionId
+    TEXT transferId
+    INTEGER revision
+    TEXT status
+    INTEGER totalSegments
+    INTEGER receivedSegments
+    INTEGER totalBytes
+    TEXT manifestSha256
+    TEXT diarizeTaskIds
+    TEXT transcriptDraftId UK,FK
+    TEXT processingErrorCode
+    DATETIME createdAt
+    DATETIME updatedAt
+    DATETIME completedAt
+  }
+  SessionRecordingSegment {
+    TEXT id PK
+    TEXT recordingId FK
+    INTEGER segmentIndex
+    INTEGER startedOffsetMs
+    INTEGER durationMs
+    TEXT mimeType
+    INTEGER sizeBytes
+    TEXT sha256
+    TEXT relativeLocator
+    DATETIME createdAt
+  }
   StepBridgeTransfer {
     TEXT id PK
     TEXT direction
@@ -424,6 +455,25 @@ erDiagram
   StudentLabel {
     TEXT studentId FK
     TEXT labelId FK
+  }
+  StudentPhoto {
+    TEXT id PK
+    TEXT studentId FK
+    TEXT sourceType
+    TEXT sourceId
+    TEXT mimeType
+    INTEGER sizeBytes
+    INTEGER width
+    INTEGER height
+    TEXT sha256
+    TEXT relativeLocator
+    TEXT avatarSha256
+    TEXT avatarRelativeLocator
+    TEXT status
+    DATETIME createdAt
+    DATETIME updatedAt
+    DATETIME reviewedAt
+    DATETIME deletedAt
   }
   SystemLog {
     TEXT id PK
@@ -618,6 +668,7 @@ erDiagram
   ClassSession ||--o{ Communication : "sessionId"
   ClassSession ||--o{ Event : "sessionId"
   ClassSession ||--o{ FeedbackIntakeRun : "sessionCode"
+  ClassSession ||--o{ SessionRecording : "sessionId"
   ClassSession ||--o{ StepBridgeTransfer : "sessionId"
   ClassSession ||--o| GroupLessonSession : "sessionId"
   Communication o|--o{ DraftRecord : "communicationId"
@@ -626,6 +677,7 @@ erDiagram
   CommunicationPreferenceCandidate o|--o| CommunicationPreference : "sourceCandidateId"
   DraftRecord o|--o{ CommunicationRevision : "draftId"
   DraftRecord o|--o{ DraftRecord : "supersedesDraftId"
+  DraftRecord o|--o| SessionRecording : "transcriptDraftId"
   DraftRecord o|--o| StepBridgeTransfer : "draftId"
   FeedbackPlan o|--o{ FeedbackPlan : "basedOnPlanId"
   FeedbackPlan ||--o{ FeedbackAttachment : "planId"
@@ -651,6 +703,7 @@ erDiagram
   Semester ||--o{ FeedbackPlan : "semesterId"
   Semester ||--o{ FeedbackPlanBatch : "semesterId"
   Semester ||--o{ StudentClassEnrollment : "semesterId"
+  SessionRecording ||--o{ SessionRecordingSegment : "recordingId"
   Student o|--o{ FeedbackPlanItem : "studentId"
   Student o|--o{ TeacherTask : "studentId"
   Student o|--o{ WeComHandoffPackage : "selectedStudentId"
@@ -661,6 +714,7 @@ erDiagram
   Student ||--o{ SessionMetric : "studentId"
   Student ||--o{ StudentClassEnrollment : "studentId"
   Student ||--o{ StudentLabel : "studentId"
+  Student ||--o{ StudentPhoto : "studentId"
   Student ||--o{ TeacherObservation : "studentId"
   Student ||--o| CommunicationPreference : "studentId"
   TeacherObservation ||--o{ TeacherObservationSource : "observationId"
@@ -1180,6 +1234,47 @@ erDiagram
 | `changeType` | `TEXT` | 是 |  |
 
 
+### SessionRecording
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `sessionId` | `TEXT` | 是 | FK |
+| `sourceType` | `TEXT` | 是 | default: 'step' |
+| `sourceSessionId` | `TEXT` | 否 |  |
+| `transferId` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `status` | `TEXT` | 是 | default: 'receiving' |
+| `totalSegments` | `INTEGER` | 是 |  |
+| `receivedSegments` | `INTEGER` | 是 | default: 0 |
+| `totalBytes` | `INTEGER` | 是 | default: 0 |
+| `manifestSha256` | `TEXT` | 否 |  |
+| `diarizeTaskIds` | `TEXT` | 是 | default: '[]' |
+| `transcriptDraftId` | `TEXT` | 否 | unique, FK |
+| `processingErrorCode` | `TEXT` | 否 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+| `completedAt` | `DATETIME` | 否 |  |
+
+复合唯一约束：`sourceType + transferId + revision`。
+
+### SessionRecordingSegment
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `recordingId` | `TEXT` | 是 | FK |
+| `segmentIndex` | `INTEGER` | 是 |  |
+| `startedOffsetMs` | `INTEGER` | 是 |  |
+| `durationMs` | `INTEGER` | 是 |  |
+| `mimeType` | `TEXT` | 是 |  |
+| `sizeBytes` | `INTEGER` | 是 |  |
+| `sha256` | `TEXT` | 是 |  |
+| `relativeLocator` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`recordingId + segmentIndex`。
+
 ### StepBridgeTransfer
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -1237,6 +1332,30 @@ erDiagram
 | `labelId` | `TEXT` | 是 | FK |
 
 复合唯一约束：`studentId + labelId`。
+
+### StudentPhoto
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 是 | FK |
+| `sourceType` | `TEXT` | 是 |  |
+| `sourceId` | `TEXT` | 否 |  |
+| `mimeType` | `TEXT` | 是 |  |
+| `sizeBytes` | `INTEGER` | 是 |  |
+| `width` | `INTEGER` | 否 |  |
+| `height` | `INTEGER` | 否 |  |
+| `sha256` | `TEXT` | 是 |  |
+| `relativeLocator` | `TEXT` | 是 |  |
+| `avatarSha256` | `TEXT` | 是 |  |
+| `avatarRelativeLocator` | `TEXT` | 是 |  |
+| `status` | `TEXT` | 是 | default: 'pending' |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+| `reviewedAt` | `DATETIME` | 否 |  |
+| `deletedAt` | `DATETIME` | 否 |  |
+
+复合唯一约束：`studentId + sha256`。
 
 ### SystemLog
 

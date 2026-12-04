@@ -44,6 +44,7 @@ export const StepClassroomPresetV1Schema = z.object({
   students: z.array(z.object({
     studentId: id,
     name: label,
+    avatarHash: z.string().regex(/^[a-f0-9]{16}$/).optional(),
   }).strict()).min(1).max(60),
 }).strict();
 

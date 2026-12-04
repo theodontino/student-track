@@ -17,8 +17,22 @@ describe("agent operation boundary", () => {
   it("publishes only bounded business operations and requires stable creation identity", () => {
     expect(agentCapabilities.outOfScope).toContain("send");
     expect(agentCapabilities.productVersion).toBe(packageMetadata.version);
+    expect(agentCapabilities.integrations.step).toMatchObject({
+      nearbyDirect: { ios: true, android: false },
+      fileImport: { android: true },
+      inboundContent: { classroomFacts: true, audio: true, avatars: true },
+      outboundContent: { avatars: true },
+    });
     expect(agentCapabilities.errorCodes.conflict).toContain("requestKey");
     expect(agentCapabilities.operations.map((operation) => operation.name)).toContain("get_plan");
+    expect(agentCapabilities.operations.map((operation) => operation.name)).toEqual(expect.arrayContaining([
+      "list_session_recordings",
+      "process_session_recording",
+      "list_student_photos",
+      "review_student_photo",
+      "list_wcg_student_photo_candidates",
+      "import_wcg_student_photo",
+    ]));
     expect(agentCapabilities.requestSchema).toHaveProperty("oneOf");
     expect(JSON.stringify(agentCapabilities.requestSchema)).toContain('"create_session"');
     expect(agentCapabilities.operations.map((operation) => operation.name).sort())
@@ -26,6 +40,8 @@ describe("agent operation boundary", () => {
     expect(AgentOperationSchema.safeParse({ operation: "create_plan", runId: "run", type: "event_micro", outputRequirement: "test", generationApproach: "free" }).success).toBe(false);
     expect(AgentOperationSchema.safeParse({ operation: "confirm_intake", runId: "run", studentIds: [] }).success).toBe(false);
     expect(AgentOperationSchema.safeParse({ operation: "start_generation", planId: "plan" }).success).toBe(false);
+    expect(AgentOperationSchema.safeParse({ operation: "process_session_recording", recordingId: "recording" }).success).toBe(false);
+    expect(AgentOperationSchema.safeParse({ operation: "process_session_recording", recordingId: "recording", teacherAcknowledgedExternalProcessing: true }).success).toBe(true);
     expect(AgentOperationSchema.safeParse({ operation: "send", planId: "plan" }).success).toBe(false);
   });
 });

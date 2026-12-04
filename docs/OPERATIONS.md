@@ -277,6 +277,7 @@ npm run db:backup
 - SHA-256 校验和
 - SQLite 完整性检查结果
 - 核心表行数摘要
+- 若存在课次录音或学生照片，同名 `.db.media/` 媒体快照及逐文件大小、SHA-256 清单
 
 仪表盘的“立即备份”按钮执行相同流程，不会清空或重置数据。
 
@@ -300,7 +301,9 @@ npm run db:verify-backup -- archives/student-track_<timestamp>.db
 npm run db:restore -- archives/student-track_<timestamp>.db
 ```
 
-恢复前会自动创建 `pre-restore_*.db`。恢复后的数据库再次通过完整性检查后才视为成功；失败时自动复制恢复前备份回原位置。
+恢复前会自动创建 `pre-restore_*.db`；存在媒体时同步创建同名媒体快照。恢复后的数据库和媒体逐文件校验都通过后才视为成功；失败时自动恢复数据库与原媒体目录。旧版不含媒体清单的备份只恢复数据库，不删除当前媒体目录。
+
+课次录音和学生照片默认保存在 `~/Library/Application Support/Student Track/student-media/`，可用 `STUDENT_TRACK_MEDIA_ROOT` 覆盖。数据库只保存受控相对定位符、大小和哈希；不要单独移动媒体目录。WCG 学生照片中转默认从 `http://127.0.0.1:3210` 读取，可用 `WECOMCATCH_API_BASE_URL` 指向另一回环端口，不接受局域网或公网地址。
 
 3. 重新启动应用并检查关键页面。
 

@@ -100,6 +100,7 @@ model Student {
   teacherTasks TeacherTask[]
   communicationPreference CommunicationPreference?
   communicationPreferenceCandidates CommunicationPreferenceCandidate[]
+  photos StudentPhoto[]
 
   @@index([studentId])
 }
@@ -340,6 +341,7 @@ model DraftRecord {
   handoffPackage WeComHandoffPackage? @relation(fields: [handoffPackageId], references: [id], onDelete: SetNull)
   communicationRevisions CommunicationRevision[]
   stepBridgeTransfer StepBridgeTransfer?
+  sessionRecording SessionRecording?
 
   @@index([supersedesDraftId])
   @@index([communicationId])
@@ -425,6 +427,7 @@ model ClassSession {
   groupLessonSession GroupLessonSession?
   feedbackIntakeRuns FeedbackIntakeRun[]
   stepBridgeTransfers StepBridgeTransfer[]
+  recordings SessionRecording[]
   configHistory ClassSessionConfigHistory[]
 
   @@unique([semesterId, classId, lessonNumber])
@@ -468,6 +471,82 @@ model StepBridgeTransfer {
   @@index([direction, status, createdAt])
   @@index([stepSessionId, revision])
   @@index([sessionId, createdAt])
+}
+
+// STEP 等课堂采集端上传的课次录音档案。原始媒体长期保存在受控文件目录，
+// 数据库只保存课次关系、完整性元数据和可恢复处理状态。
+model SessionRecording {
+  id                  String   @id @default(cuid())
+  sessionId           String
+  sourceType          String   @default("step")
+  sourceSessionId     String?
+  transferId          String
+  revision            Int
+  status              String   @default("receiving") // receiving/ready/processing/review_pending/completed/failed
+  totalSegments       Int
+  receivedSegments    Int      @default(0)
+  totalBytes          Int      @default(0)
+  manifestSha256      String?
+  diarizeTaskIds      String   @default("[]")
+  transcriptDraftId   String?  @unique
+  processingErrorCode String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  completedAt         DateTime?
+
+  session         ClassSession              @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  transcriptDraft DraftRecord?              @relation(fields: [transcriptDraftId], references: [id], onDelete: SetNull)
+  segments        SessionRecordingSegment[]
+
+  @@unique([sourceType, transferId, revision])
+  @@index([sessionId, createdAt])
+  @@index([status, updatedAt])
+}
+
+model SessionRecordingSegment {
+  id              String   @id @default(cuid())
+  recordingId     String
+  segmentIndex    Int
+  startedOffsetMs Int
+  durationMs      Int
+  mimeType        String
+  sizeBytes       Int
+  sha256          String
+  relativeLocator String
+  createdAt       DateTime @default(now())
+
+  recording SessionRecording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+
+  @@unique([recordingId, segmentIndex])
+  @@index([recordingId, sha256])
+}
+
+// ST 是学生照片版本与当前采用版本的业务权威。文件使用内容哈希保存，
+// STEP/WCG 只作为来源或下游，不通过姓名自动决定学生归属。
+model StudentPhoto {
+  id              String   @id @default(cuid())
+  studentId       String
+  sourceType      String   // "step" | "wcg" | "teacher"
+  sourceId        String?
+  mimeType        String
+  sizeBytes       Int
+  width           Int?
+  height          Int?
+  sha256          String
+  relativeLocator String
+  avatarSha256    String
+  avatarRelativeLocator String
+  status          String   @default("pending") // pending/current/rejected/superseded/deleted
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  reviewedAt      DateTime?
+  deletedAt       DateTime?
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, sha256])
+  @@index([studentId, status, createdAt])
+  @@index([sha256])
 }
 
 // 7b. 同一学期内的平行班当前分组。一个班级只属于一个当前班级组；历史课次关联不随换组改写。

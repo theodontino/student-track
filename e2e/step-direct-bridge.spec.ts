@@ -18,6 +18,9 @@ test.describe("STEP nearby direct bridge", () => {
     await expect(page.getByText(/macOS Full 与 iPhone STEP/)).toBeVisible();
     await expect(page.getByText("直连宿主没有运行。", { exact: false })).toBeVisible();
     await expect(page.getByText(/不会经过云端，也不会后台同步/)).toBeVisible();
+    await expect(page.getByText(/Android 通过 STEP V1\/V2 文件导入/)).toBeVisible();
+    await expect(page.getByText(/课次录音进入 ST 建档和处理/)).toBeVisible();
+    await expect(page.getByText(/学生照片可在 STEP 与 ST 间增量交换/)).toBeVisible();
   });
 
   test("queues one real class session with its shared session number", async ({ page, request }) => {

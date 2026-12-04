@@ -8,6 +8,7 @@ import { ClassGroupWriteSchema, GroupLessonCreateSchema, GroupLessonSessionWrite
 import { FeedbackPlanDraftPatchSchema, FeedbackPlanItemPatchSchema } from "@/lib/feedback-plan";
 import { TranscriptEditsSchema } from "@/lib/classroom-transcript";
 import { TeachingSummaryRequestSchema } from "@/lib/contracts/teaching-summary";
+import { STEP_BRIDGE_CAPABILITIES } from "@/lib/step-bridge-capabilities";
 
 const id = z.string().trim().min(1).max(200);
 const pageSize = z.number().int().min(1).max(100).optional();
@@ -51,11 +52,18 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("get_student_metric_history"), semesterId: id, studentId: id, limit: pageSize, cursor: id.optional() }),
   z.object({ operation: z.literal("get_script_library"), semesterId: id, sessionCode: id.optional() }),
   z.object({ operation: z.literal("get_transcript_workspace"), sessionId: id, draftId: id.optional() }),
+  z.object({ operation: z.literal("list_session_recordings"), sessionId: id }),
+  z.object({ operation: z.literal("get_session_recording"), recordingId: id }),
+  z.object({ operation: z.literal("process_session_recording"), recordingId: id, teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("analyze_transcript"), sessionId: id, rawText: z.string().trim().min(1).max(200000), teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("save_transcript_edits"), sessionId: id, draftId: id, edits: TranscriptEditsSchema }),
   z.object({ operation: z.literal("review_transcript_draft"), draftId: id, action: z.enum(["confirm", "reject"]), expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/), edits: TranscriptEditsSchema.optional() }),
   z.object({ operation: z.literal("get_teaching_summary"), request: TeachingSummaryRequestSchema }),
   z.object({ operation: z.literal("generate_teaching_summary"), request: TeachingSummaryRequestSchema, teacherAcknowledgedExternalProcessing: z.literal(true) }),
+  z.object({ operation: z.literal("list_student_photos"), studentId: id }),
+  z.object({ operation: z.literal("review_student_photo"), studentId: id, photoId: id, action: z.enum(["confirm", "reject"]), expectedUpdatedAt: z.iso.datetime() }),
+  z.object({ operation: z.literal("list_wcg_student_photo_candidates") }),
+  z.object({ operation: z.literal("import_wcg_student_photo"), handoffId: id, studentId: id, expectedSha256: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ operation: z.literal("create_semester"), requestKey: SessionCreationRequestKeySchema, name: z.string().trim().min(1).max(120), startDate: date, endDate: date }),
   z.object({ operation: z.literal("create_class"), requestKey: SessionCreationRequestKeySchema, semesterId: id, code: z.string().trim().min(1).max(80), name: z.string().trim().max(120).nullable().optional() }),
   z.object({ operation: z.literal("create_student"), requestKey: SessionCreationRequestKeySchema, semesterId: id, classId: id, studentNumber: z.string().trim().min(1).max(80), name: z.string().trim().min(1).max(120), gender: z.enum(["男", "女", "未知"]) }),
@@ -121,6 +129,10 @@ export const agentCapabilities = {
   boundary: "local-loopback",
   requiredHeaders: { POST: { "X-ST-Agent-Data-Disclosure": "acknowledged after teacher disclosure" } },
   dataDisclosure: "Before any business POST, tell the teacher that returned student data or draft text may enter the agent's configured external model and may leave this computer.",
+  integrations: {
+    step: STEP_BRIDGE_CAPABILITIES,
+    wcg: { studentPhotos: "teacher-selected candidates are pulled into ST for review", send: false },
+  },
   requestSchema: z.toJSONSchema(AgentOperationSchema, { io: "input" }),
   states: {
     completed: "operation completed or returned a stable existing result",
@@ -160,11 +172,18 @@ export const agentCapabilities = {
     { name: "get_student_metric_history", input: { semesterId: "required", studentId: "required", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read archived metric versions in the selected semester", next: ["get_session", "list_session_facts"] },
     { name: "get_script_library", input: { semesterId: "required", sessionCode: "optional current session" }, effect: "read semester public material and recommended lesson number", next: ["get_group_lesson", "get_session"] },
     { name: "get_transcript_workspace", input: { sessionId: "required", draftId: "optional" }, effect: "read confirmed transcript facts and one draft with original text", next: ["analyze_transcript", "save_transcript_edits", "review_transcript_draft"] },
+    { name: "list_session_recordings", input: { sessionId: "required regular class session" }, effect: "read archived lesson recordings and processing states without audio bytes", next: ["get_session_recording", "process_session_recording"] },
+    { name: "get_session_recording", input: { recordingId: "required" }, effect: "read one archived recording manifest, processing state and review draft identity", next: ["process_session_recording", "get_transcript_workspace"] },
+    { name: "process_session_recording", input: { recordingId: "required ready or failed recording", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "transcribe and analyze archived audio into a reviewable teaching-information draft; original audio remains archived", next: ["get_session_recording", "get_transcript_workspace", "review_transcript_draft"] },
     { name: "analyze_transcript", input: { sessionId: "required", rawText: "classroom transcript", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "create a reviewable transcript draft using the configured model", next: ["get_transcript_workspace", "review_transcript_draft"] },
     { name: "save_transcript_edits", input: { sessionId: "required", draftId: "required", edits: "complete reviewed candidates" }, effect: "revise pending transcript candidates without changing confirmed facts", next: ["get_transcript_workspace", "review_transcript_draft"] },
     { name: "review_transcript_draft", input: { draftId: "required", action: "confirm | reject", expectedFingerprint: "from current draft", edits: "optional complete candidates" }, effect: "confirm or reject a transcript draft with source revision protection", next: ["get_transcript_workspace", "list_session_facts"] },
     { name: "get_teaching_summary", input: { request: "session or date scope and communication flag" }, effect: "read deterministic facts and valid cached teacher analysis", next: ["generate_teaching_summary", "list_observations"] },
     { name: "generate_teaching_summary", input: { request: "session or date scope", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "generate or reuse teacher-only analysis", next: ["get_teaching_summary", "list_observations"] },
+    { name: "list_student_photos", input: { studentId: "required internal student ID" }, effect: "read student photo versions and review states without image bytes", next: ["review_student_photo"] },
+    { name: "review_student_photo", input: { studentId: "required", photoId: "pending photo candidate", action: "confirm | reject", expectedUpdatedAt: "revision from list_student_photos" }, effect: "confirm a candidate as the student's current photo or reject it at the read revision", next: ["list_student_photos"] },
+    { name: "list_wcg_student_photo_candidates", input: {}, effect: "read teacher-selected image candidates from the local WCG cache handoff queue", next: ["import_wcg_student_photo"] },
+    { name: "import_wcg_student_photo", input: { handoffId: "from WCG candidate list", studentId: "confirmed ST internal student ID", expectedSha256: "from WCG candidate list" }, effect: "pull and integrity-check one WCG image into the ST student photo review queue", next: ["list_student_photos", "review_student_photo"] },
     { name: "create_semester", input: { requestKey: "stable retry identity", name: "required", startDate: "YYYY-MM-DD", endDate: "YYYY-MM-DD" }, effect: "create or reuse one semester", next: ["get_semester", "create_class"] },
     { name: "create_class", input: { requestKey: "stable retry identity", semesterId: "required", code: "unique within semester", name: "optional" }, effect: "create or reuse one class", next: ["list_classes", "create_student"] },
     { name: "create_student", input: { requestKey: "stable retry identity", semesterId: "required", classId: "required", studentNumber: "globally unique business student ID", name: "required", gender: "男 | 女 | 未知" }, effect: "create or reuse a stable student profile and semester enrollment atomically", next: ["get_student"] },
