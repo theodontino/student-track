@@ -20,7 +20,12 @@ func bridgeTLSParameters(psk: Data, identity: Data) -> NWParameters {
     )
     sec_protocol_options_set_min_tls_protocol_version(
         securityOptions,
-        tls_protocol_version_t.TLSv13
+        tls_protocol_version_t.TLSv12
+    )
+    // Network.framework supports this PSK API with TLS 1.2, not TLS 1.3.
+    sec_protocol_options_set_max_tls_protocol_version(
+        securityOptions,
+        tls_protocol_version_t.TLSv12
     )
     let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
     parameters.includePeerToPeer = true
