@@ -112,4 +112,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Start-
 
 Copyright © 2026 theodontino。
 
-本项目采用 [GNU Affero General Public License v3.0 only](LICENSE)，SPDX 标识为 `AGPL-3.0-only`。允许使用、修改、分发和商业使用；分发修改版或使用修改版提供网络服务时，必须按同一许可证向相应用户提供完整源代码。学生数据、运行数据库、导出文件和其他用户内容不因本软件许可证而获得公开授权。
+本项目自本次许可证更新起采用 [Apache License, Version 2.0](LICENSE)，SPDX 标识为 `Apache-2.0`。允许使用、修改、分发和商业使用，须遵守许可证规定。
+
+本许可证仅适用于本项目中有权按 Apache-2.0 授权的软件与文档。第三方代码、依赖及其版权、许可和 NOTICE 声明仍适用各自条款；分发安装包或其他制品时须满足相应第三方许可义务。学生数据、聊天记录、录音、运行数据库、日志、导出文件及其他用户内容不因本许可证而获得公开授权。
+
+此前按 AGPL-3.0-only 发布的历史版本及已经授予的许可不受本次变更影响。
