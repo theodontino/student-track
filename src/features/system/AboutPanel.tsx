@@ -12,7 +12,7 @@ export default function AboutPanel() {
       <span className="system-about-hero__mark" aria-hidden="true">ST</span>
       <PageHeader title="关于 Student Track" description="本地优先的化学教学记录、分析与家校反馈工作区。" actions={<><Badge tone="info">v{packageMetadata.version}</Badge><Badge tone="neutral">{PRODUCT_EDITION_LABELS[edition]} 版</Badge></>} />
       <div className="system-about-highlights" aria-label="项目特性">
-        <span>本机工作区</span><span>教师最终确认</span><span>AGPL-3.0-only</span>
+        <span>本机工作区</span><span>教师最终确认</span><span>Apache-2.0</span>
       </div>
     </div>
     <div className="system-about-grid">
@@ -34,8 +34,8 @@ export default function AboutPanel() {
     </Section>
     <Section title="项目与数据边界" description="开源软件许可不等于公开教学数据。">
       <div className="system-about-copy">
-        <StatusBanner tone="info">AGPL-3.0-only 适用于仓库中的软件和文档，不授权公开学生数据、运行数据库、录音、日志、导出文件或用户生成内容。</StatusBanner>
-        <p>Copyright © 2026 theodontino。项目以 AGPL-3.0-only 发布，并保持 WeComCatch 等第三方工具在仓库之外。</p>
+        <StatusBanner tone="info">Apache-2.0 适用于本项目有权授权的软件和文档；第三方组件遵循各自许可，不授权公开学生数据、运行数据库、录音、日志、导出文件或用户生成内容。</StatusBanner>
+        <p>Copyright © 2026 theodontino。项目以 Apache-2.0 发布，并保持 WeComCatch 等第三方工具在仓库之外。</p>
         <div className="system-about-links"><Link href="/system/license">查看完整许可文本</Link><a href="https://github.com/theodontino/student-track" target="_blank" rel="noreferrer">打开源代码仓库</a></div>
       </div>
     </Section>

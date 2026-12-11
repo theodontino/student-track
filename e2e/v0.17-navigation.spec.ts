@@ -78,7 +78,7 @@ test.describe.serial("v0.17.0 information architecture", () => {
     await expect(licenseTab).toBeVisible();
     await licenseTab.click();
     await expect(page.getByRole("heading", { name: "开源许可", exact: true })).toBeVisible();
-    await expect(page.locator(".system-license-text")).toContainText("GNU AFFERO GENERAL PUBLIC LICENSE");
+    await expect(page.locator(".system-license-text")).toContainText("Apache License");
   });
 
   test("teaching summary uses the shared teaching context", async ({ page }) => {

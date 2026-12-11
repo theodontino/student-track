@@ -99,7 +99,7 @@ function Navigation({ pathname, wecomEnabled, capabilities, onNavigate }: { path
       <div className="app-sidebar__footer">
         <span>工作状态保留在当前标签页</span>
         <span>本机单教师工作区</span>
-        <a href="https://github.com/theodontino/student-track" target="_blank" rel="noreferrer">源代码 · AGPL-3.0</a>
+        <a href="https://github.com/theodontino/student-track" target="_blank" rel="noreferrer">源代码 · Apache-2.0</a>
       </div>
     </>
   );
