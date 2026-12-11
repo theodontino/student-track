@@ -1,3 +1,4 @@
+import { AgentFeedbackDraftSchema } from "@/lib/agent-operations";
 import { ApiError } from "@/lib/api-errors";
 import { normalizeStoredFeedbackGenerationApproach, parseFeedbackGenerationExecutionSnapshot } from "@/lib/feedback-generation-approach";
 import { FeedbackAuditSnapshotSchema, type FeedbackCompositionPlan } from "@/lib/feedback-plan";
@@ -123,7 +124,7 @@ async function processSingleDraft(planId: string, requestKey: string, draft: Age
 export async function submitAgentFeedbackDrafts(input: {
   planId: string;
   requestKey: string;
-  drafts: AgentBatchDraftInput[];
+  drafts: unknown[];
 }) {
   await assertFeedbackPlanAvailable(input.planId);
   const plan = await prisma.feedbackPlan.findUnique({
@@ -136,12 +137,26 @@ export async function submitAgentFeedbackDrafts(input: {
   if (normalizeStoredFeedbackGenerationApproach(plan.generationApproach) === "legacy") {
     throw new ApiError("旧生成方式已退役；请另存为新计划并选择受限反馈或自由反馈", 409, "legacy_generation_retired", false);
   }
-  if (new Set(input.drafts.map((draft) => draft.itemId)).size !== input.drafts.length) {
-    throw new ApiError("单次批量提交不能包含重复的 itemId", 400, "invalid_request", false);
+  const drafts = input.drafts.map((raw) => AgentFeedbackDraftSchema.safeParse(raw));
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const draft of drafts) {
+    if (!draft.success) continue;
+    if (seen.has(draft.data.itemId)) repeated.add(draft.data.itemId);
+    seen.add(draft.data.itemId);
   }
   const results = [];
-  for (const draft of input.drafts) {
-    results.push(await processSingleDraft(input.planId, input.requestKey, draft));
+  for (const [index, draft] of drafts.entries()) {
+    if (!draft.success) {
+      const raw = input.drafts[index];
+      const itemId = raw && typeof raw === "object" && "itemId" in raw && typeof raw.itemId === "string" ? raw.itemId : null;
+      results.push({ index, itemId, outcome: "failed" as const, code: "invalid_draft", retryable: false,
+        message: draft.error.issues.map((issue) => [issue.path.join("."), issue.message].filter(Boolean).join(": ")).join(", ") });
+    } else if (repeated.has(draft.data.itemId)) {
+      results.push({ index, itemId: draft.data.itemId, outcome: "failed" as const, code: "duplicate_item", retryable: false, message: "本批重复提交同一条目，请选择对应稿件" });
+    } else {
+      results.push(await processSingleDraft(input.planId, input.requestKey, draft.data));
+    }
   }
   const latest = await prisma.feedbackPlan.findUniqueOrThrow({
     where: { id: input.planId },

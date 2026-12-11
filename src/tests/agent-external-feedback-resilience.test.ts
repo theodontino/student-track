@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AgentOperationSchema } from "@/lib/agent-operations";
 import { RESTRICTED_WRITER_OUTPUT_INVALID_CODE } from "@/lib/feedback-plan";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
@@ -116,22 +117,25 @@ describe("external agent feedback attribution, audit, and resilience", () => {
     await prisma.feedbackPlanItem.update({ where: { id: protectedSameRevItem.id }, data: { status: "needs_review", reviewMode: "teacher_edited", finalText: "教师旧稿不可默认覆盖。", finalTextHash: sha256("教师旧稿不可默认覆盖。") } });
 
     const reqKey1 = `${marker}-BATCH-RETRY-01`;
-    const firstSubmit = await runAgentOperation({
+    const firstSubmit = await runAgentOperation(AgentOperationSchema.parse({
       operation: "submit_feedback_drafts", planId: plan.id, requestKey: reqKey1,
       drafts: [
+        { itemId: remainingItem.id, expectedItemRevision: 1, finalText: " " },
         { itemId: firstItem.id, expectedItemRevision: firstItem.itemRevision, finalText: "家长您好，张三今日专注完成核心练习。" },
         { itemId: teacherItem.id, expectedItemRevision: teacherItem.itemRevision, finalText: "不应覆盖的机器稿。" },
         { itemId: crossItem.id, expectedItemRevision: crossItem.itemRevision, finalText: "家长您好，王五与赵六同组完成了练习。" },
         { itemId: cleanItem.id, expectedItemRevision: cleanItem.itemRevision, finalText: "家长您好，赵六今日独立完成练习。" },
         { itemId: protectedSameRevItem.id, expectedItemRevision: protectedSameRevItem.itemRevision, finalText: "也不应覆盖的机器稿。" },
       ],
-    });
+    }));
+    expect(firstSubmit.next).toContain("teacher_review");
     const firstRes = firstSubmit.resource as {
       counts: { saved: number; savedAuditBlocked: number; conflict: number; failed: number };
       remainingUnfinishedItemIds: string[];
       results: Array<{ itemId: string; outcome: string; code?: string; duplicate?: boolean; itemRevision?: number }>;
     };
-    expect(firstRes.counts).toMatchObject({ saved: 2, savedAuditBlocked: 1, conflict: 2, failed: 0 });
+    expect(firstRes.counts).toMatchObject({ saved: 2, savedAuditBlocked: 1, conflict: 2, failed: 1 });
+    expect(firstRes.results[0]).toMatchObject({ index: 0, itemId: remainingItem.id, code: "invalid_draft" });
     expect(firstRes.results.find((entry) => entry.itemId === teacherItem.id)?.code).toBe("teacher_edited_conflict");
     expect(firstRes.results.find((entry) => entry.itemId === protectedSameRevItem.id)?.code).toBe("teacher_edited_protected");
     expect(firstRes.results.find((entry) => entry.itemId === crossItem.id)?.outcome).toBe("saved_audit_blocked");

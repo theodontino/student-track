@@ -11,6 +11,7 @@ import { TeachingSummaryRequestSchema } from "@/lib/contracts/teaching-summary";
 import { STEP_BRIDGE_CAPABILITIES } from "@/lib/step-bridge-capabilities";
 
 const id = z.string().trim().min(1).max(200);
+export const AgentFeedbackDraftSchema = z.object({ itemId: id, expectedItemRevision: z.number().int().positive(), finalText: z.string().trim().min(1).max(20000), composition: FeedbackCompositionPlanSchema.optional(), allowOverwriteTeacherEdit: z.boolean().optional() }).strict();
 const pageSize = z.number().int().min(1).max(100).optional();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const attendanceEntry = z.object({ studentId: id, present: z.boolean() });
@@ -113,7 +114,7 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("unarchive_plan"), planId: id, expectedUpdatedAt: z.iso.datetime() }),
   z.object({ operation: z.literal("get_plan_item"), itemId: id }),
   z.object({ operation: z.literal("get_feedback_items"), planId: id, itemIds: z.array(id).min(1).max(200).optional(), statuses: z.array(z.string().trim().min(1).max(40)).min(1).max(12).optional(), includeFinalText: z.boolean().optional() }),
-  z.object({ operation: z.literal("submit_feedback_drafts"), planId: id, requestKey: z.string().trim().min(8).max(200), drafts: z.array(z.object({ itemId: id, expectedItemRevision: z.number().int().positive(), finalText: z.string().trim().min(1).max(20000), composition: FeedbackCompositionPlanSchema.optional(), allowOverwriteTeacherEdit: z.boolean().optional() }).strict()).min(1).max(200) }),
+  z.object({ operation: z.literal("submit_feedback_drafts"), planId: id, requestKey: z.string().trim().min(8).max(200), drafts: z.array(z.unknown().meta({ description: "Each entry is validated independently using the documented draft shape", examples: [{ itemId: "item-id", expectedItemRevision: 1, finalText: "家长反馈正文" }] })).min(1).max(200) }),
   z.object({ operation: z.literal("get_wcg_draft_package"), planId: id, itemIds: z.array(id).min(1).max(100).optional() }),
   z.object({ operation: z.literal("edit_plan_item"), itemId: id,
     patch: FeedbackPlanItemPatchSchema.extend({ expectedItemRevision: z.number().int().positive() }) }),

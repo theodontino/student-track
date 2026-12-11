@@ -88,13 +88,13 @@ test("stdio MCP exposes catalog and forwards a call without printing the token",
     "student_track_submit_feedback_drafts",
   ]);
   expect(JSON.parse(replies[3].result.content[0].text).state).toBe("completed");
-  expect(seen.at(-2)?.body).toEqual({
+  expect(seen.at(-3)?.body).toEqual({
     operation: "get_feedback_items",
     planId: "plan-1",
     statuses: ["evidence_ready"],
     includeFinalText: false,
   });
-  expect(seen.at(-1)?.body).toEqual({
+  expect(seen.at(-2)?.body).toEqual({
     operation: "submit_feedback_drafts",
     planId: "plan-1",
     requestKey: "batch-req-0001",
@@ -102,6 +102,7 @@ test("stdio MCP exposes catalog and forwards a call without printing the token",
   });
   expect(replies[6].error.code).toBe(-32602);
   expect(replies[7].error.code).toBe(-32602);
-  expect(replies[8].error.code).toBe(-32602);
+  expect(replies[8].result).toBeDefined();
+  expect(seen.at(-1)?.body).toMatchObject({ drafts: [{ expectedItemRevision: 0 }] });
   expect(result.stdout).not.toContain(token);
 });

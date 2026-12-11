@@ -56,12 +56,6 @@ async function mcp() {
   const isNonEmptyString = (value) => typeof value === "string" && value.trim().length > 0;
   const isStringArray = (value) => Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString);
   const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
-  const isValidDraft = (draft) => isPlainObject(draft)
-    && isNonEmptyString(draft.itemId)
-    && Number.isInteger(draft.expectedItemRevision) && draft.expectedItemRevision >= 1
-    && isNonEmptyString(draft.finalText)
-    && (draft.composition === undefined || isPlainObject(draft.composition))
-    && (draft.allowOverwriteTeacherEdit === undefined || typeof draft.allowOverwriteTeacherEdit === "boolean");
   const tools = [
     { name: "student_track_catalog", description: "List available Student Track operations or inspect one operation's schema and recovery guidance.",
       inputSchema: { type: "object", properties: { name: { type: "string" } } } },
@@ -87,17 +81,8 @@ async function mcp() {
           drafts: {
             type: "array",
             minItems: 1,
-            items: {
-              type: "object",
-              properties: {
-                itemId: { type: "string", minLength: 1 },
-                expectedItemRevision: { type: "integer", minimum: 1 },
-                finalText: { type: "string", minLength: 1 },
-                composition: { type: "object" },
-                allowOverwriteTeacherEdit: { type: "boolean" },
-              },
-              required: ["itemId", "expectedItemRevision", "finalText"],
-            },
+            maxItems: 200,
+            items: { description: "Each draft supplies itemId, expectedItemRevision and finalText; composition and allowOverwriteTeacherEdit are optional. ST validates each draft separately." },
           },
         },
         required: ["planId", "requestKey", "drafts"],
@@ -138,19 +123,13 @@ async function mcp() {
           name === "student_track_submit_feedback_drafts"
           && isNonEmptyString(args.planId)
           && typeof args.requestKey === "string" && args.requestKey.trim().length >= 8
-          && Array.isArray(args.drafts) && args.drafts.length > 0 && args.drafts.every(isValidDraft)
+          && Array.isArray(args.drafts) && args.drafts.length > 0 && args.drafts.length <= 200
         ) {
           respond(mcpResult(await request("POST", {
             operation: "submit_feedback_drafts",
             planId: args.planId.trim(),
             requestKey: args.requestKey.trim(),
-            drafts: args.drafts.map((draft) => ({
-              itemId: draft.itemId.trim(),
-              expectedItemRevision: draft.expectedItemRevision,
-              finalText: draft.finalText,
-              ...(draft.composition ? { composition: draft.composition } : {}),
-              ...(draft.allowOverwriteTeacherEdit !== undefined ? { allowOverwriteTeacherEdit: draft.allowOverwriteTeacherEdit } : {}),
-            })),
+            drafts: args.drafts,
           })));
         } else fail(-32602, "Unknown tool or invalid request");
       } else fail(-32601, "Method not found");

@@ -51,12 +51,15 @@ export async function runAgentFeedbackReviewOperation(input: ReviewOperation) {
   }
   if (input.operation === "submit_feedback_drafts") {
     const resource = await submitAgentFeedbackDrafts(input);
-    const hasRemaining = Boolean(resource.remainingUnfinishedItemIds.length || resource.counts.conflict || resource.counts.failed);
+    const needsDraftReview = resource.blockedAuditItemIds.length > 0 || resource.counts.failed > 0 || resource.counts.conflict > 0;
+    const hasRemaining = resource.remainingUnfinishedItemIds.length > 0;
     return {
       operation: input.operation,
       state: "needs_attention" as const,
-      resource,
-      next: hasRemaining ? ["get_feedback_items", "submit_feedback_drafts", "get_plan"] : ["get_plan", "teacher_review"],
+      resource: { ...resource, ...(needsDraftReview ? {
+        reviewGuidance: "在当前对话展示受影响条目的现稿和具体问题，等待教师意见后再改。已保存稿可按条目读取正文；空稿明确说明尚无正文。",
+      } : {}) },
+      next: needsDraftReview ? ["get_feedback_items", "teacher_review"] : hasRemaining ? ["get_feedback_items", "submit_feedback_drafts", "get_plan"] : ["get_plan", "teacher_review"],
       retryable: false,
     };
   }
