@@ -58,6 +58,19 @@ async function mcp() {
       inputSchema: { type: "object", properties: { name: { type: "string" } } } },
     { name: "student_track_call", description: "Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
+    { name: "student_track_get_feedback_item", description: "Fetch one feedback plan item's frozen evidence, context, config, audit state, and itemRevision so an external agent or subagent can draft feedback without calling Student Track's internal LLM.",
+      inputSchema: { type: "object", properties: { itemId: { type: "string", minLength: 1 } }, required: ["itemId"] } },
+    { name: "student_track_submit_feedback_draft", description: "Submit an external agent/subagent feedback draft for one unapproved plan item, forcing reviewMode='model' and running Student Track's deterministic program audit without invoking Student Track's internal LLM.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          itemId: { type: "string", minLength: 1 },
+          expectedItemRevision: { type: "integer", minimum: 1 },
+          finalText: { type: "string", minLength: 1 },
+          composition: { type: "object" },
+        },
+        required: ["itemId", "expectedItemRevision", "finalText"],
+      } },
   ];
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     let message;
@@ -76,6 +89,25 @@ async function mcp() {
         if (name === "student_track_catalog") respond(mcpResult(await catalog(args.name)));
         else if (name === "student_track_call" && args.request && typeof args.request === "object" && !Array.isArray(args.request)) {
           respond(mcpResult(await request("POST", args.request)));
+        } else if (name === "student_track_get_feedback_item" && typeof args.itemId === "string" && args.itemId.trim()) {
+          respond(mcpResult(await request("POST", { operation: "get_plan_item", itemId: args.itemId.trim() })));
+        } else if (
+          name === "student_track_submit_feedback_draft"
+          && typeof args.itemId === "string" && args.itemId.trim()
+          && Number.isInteger(args.expectedItemRevision) && args.expectedItemRevision >= 1
+          && typeof args.finalText === "string" && args.finalText.trim()
+          && (args.composition === undefined || (args.composition && typeof args.composition === "object" && !Array.isArray(args.composition)))
+        ) {
+          respond(mcpResult(await request("POST", {
+            operation: "edit_plan_item",
+            itemId: args.itemId.trim(),
+            patch: {
+              expectedItemRevision: args.expectedItemRevision,
+              finalText: args.finalText,
+              reviewMode: "model",
+              ...(args.composition ? { composition: args.composition } : {}),
+            },
+          })));
         } else fail(-32602, "Unknown tool or invalid request");
       } else fail(-32601, "Method not found");
     } catch (error) {
