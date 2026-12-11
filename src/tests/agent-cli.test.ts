@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { agentCapabilities } from "@/lib/agent-operations";
 
 const script = fileURLToPath(new URL("../../bin/st-agent.mjs", import.meta.url));
 const token = "test-agent-token-0123456789abcdef0123456789";
@@ -14,9 +15,9 @@ const server = createServer(async (request, response) => {
     body: body ? JSON.parse(body) : null });
   response.setHeader("Content-Type", "application/json");
   response.end(JSON.stringify(request.method === "GET" ? {
-    version: "student-track.agent.v1", productVersion: "test-1", dataDisclosure: "test disclosure",
-    operations: [{ name: "list_semesters", effect: "read" }],
-    requestSchema: { oneOf: [{ type: "object", properties: { operation: { const: "list_semesters" } }, required: ["operation"] }] },
+    version: agentCapabilities.version, productVersion: "test-1", dataDisclosure: "test disclosure",
+    operations: agentCapabilities.operations,
+    requestSchema: agentCapabilities.requestSchema,
   } : { operation: "list_semesters", state: "completed", resource: { semesters: [] } }));
 });
 let port = 0;
@@ -49,6 +50,11 @@ test("CLI discovers one schema and sends operation JSON only after disclosure", 
   const detail = await run(["catalog", "list_semesters"]);
   expect(detail.code).toBe(0);
   expect(JSON.parse(detail.stdout).requestSchema.properties.operation.const).toBe("list_semesters");
+  for (const opName of ["get_feedback_items", "submit_feedback_drafts"]) {
+    const opDetail = await run(["catalog", opName]);
+    expect(opDetail.code).toBe(0);
+    expect(JSON.parse(opDetail.stdout).requestSchema.properties.operation.const).toBe(opName);
+  }
   const denied = await run(["call"], '{"operation":"list_semesters"}', false);
   expect(denied.code).toBe(1);
   expect(denied.stderr).toContain("STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED");
@@ -65,27 +71,37 @@ test("stdio MCP exposes catalog and forwards a call without printing the token",
     { jsonrpc: "2.0", id: 2, method: "tools/list" },
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "student_track_catalog", arguments: { name: "list_semesters" } } },
     { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "student_track_call", arguments: { request: { operation: "list_semesters" } } } },
-    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "student_track_get_feedback_item", arguments: { itemId: "item-1" } } },
-    { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "student_track_submit_feedback_draft", arguments: { itemId: "item-1", expectedItemRevision: 1, finalText: "家长您好，本节课表现稳定。" } } },
-    { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "student_track_submit_feedback_draft", arguments: { itemId: "item-1", expectedItemRevision: 0, finalText: "invalid" } } },
+    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "student_track_get_feedback_items", arguments: { planId: "plan-1", statuses: ["evidence_ready"], includeFinalText: false } } },
+    { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "student_track_submit_feedback_drafts", arguments: { planId: "plan-1", requestKey: "batch-req-0001", drafts: [{ itemId: "item-1", expectedItemRevision: 1, finalText: "家长您好，张三本节课表现稳定。" }] } } },
+    { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "student_track_get_feedback_items", arguments: { planId: "   " } } },
+    { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "student_track_submit_feedback_drafts", arguments: { planId: "plan-1", requestKey: "batch-req-0002", drafts: [] } } },
+    { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "student_track_submit_feedback_drafts", arguments: { planId: "plan-1", requestKey: "batch-req-0003", drafts: [{ itemId: "item-1", expectedItemRevision: 0, finalText: "invalid" }] } } },
   ];
   const result = await run(["mcp"], `${messages.map((message) => JSON.stringify(message)).join("\n")}\n`);
   expect(result.code).toBe(0);
   const replies = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
-  expect(replies).toHaveLength(7);
+  expect(replies).toHaveLength(9);
   expect(replies[1].result.tools.map((tool: { name: string }) => tool.name)).toEqual([
     "student_track_catalog",
     "student_track_call",
-    "student_track_get_feedback_item",
-    "student_track_submit_feedback_draft",
+    "student_track_get_feedback_items",
+    "student_track_submit_feedback_drafts",
   ]);
   expect(JSON.parse(replies[3].result.content[0].text).state).toBe("completed");
-  expect(seen.at(-2)?.body).toEqual({ operation: "get_plan_item", itemId: "item-1" });
+  expect(seen.at(-2)?.body).toEqual({
+    operation: "get_feedback_items",
+    planId: "plan-1",
+    statuses: ["evidence_ready"],
+    includeFinalText: false,
+  });
   expect(seen.at(-1)?.body).toEqual({
-    operation: "edit_plan_item",
-    itemId: "item-1",
-    patch: { expectedItemRevision: 1, finalText: "家长您好，本节课表现稳定。", reviewMode: "model" },
+    operation: "submit_feedback_drafts",
+    planId: "plan-1",
+    requestKey: "batch-req-0001",
+    drafts: [{ itemId: "item-1", expectedItemRevision: 1, finalText: "家长您好，张三本节课表现稳定。" }],
   });
   expect(replies[6].error.code).toBe(-32602);
+  expect(replies[7].error.code).toBe(-32602);
+  expect(replies[8].error.code).toBe(-32602);
   expect(result.stdout).not.toContain(token);
 });

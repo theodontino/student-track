@@ -5,8 +5,10 @@ import { toFeedbackPlanItemView } from "@/services/feedback-plan/view";
 import { patchFeedbackPlanItem } from "@/services/feedback-plan/review";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import { buildWeComDraftPackage } from "@/services/feedback-export-service";
+import { getAgentFeedbackItems } from "@/services/agent-feedback-harness-read-service";
+import { submitAgentFeedbackDrafts } from "@/services/agent-feedback-harness-write-service";
 
-type ReviewOperation = Extract<AgentOperation, { operation: "get_plan_item" | "edit_plan_item" | "get_wcg_draft_package" }>;
+type ReviewOperation = Extract<AgentOperation, { operation: "get_plan_item" | "edit_plan_item" | "get_wcg_draft_package" | "get_feedback_items" | "submit_feedback_drafts" }>;
 
 async function itemView(itemId: string) {
   const item = await prisma.feedbackPlanItem.findUnique({
@@ -36,6 +38,28 @@ export async function runAgentFeedbackReviewOperation(input: ReviewOperation) {
     return { operation: input.operation, state: "completed" as const, resource,
       next: ["get_plan"], retryable: false };
   }
+  if (input.operation === "get_feedback_items") {
+    const resource = await getAgentFeedbackItems(input);
+    const needsAttention = resource.items.some((item) => ["needs_review", "stale", "generation_failed"].includes(item.status));
+    return {
+      operation: input.operation,
+      state: needsAttention ? "needs_attention" as const : "completed" as const,
+      resource,
+      next: resource.items.some((item) => item.writable) ? ["submit_feedback_drafts", "get_plan"] : ["get_plan"],
+      retryable: false,
+    };
+  }
+  if (input.operation === "submit_feedback_drafts") {
+    const resource = await submitAgentFeedbackDrafts(input);
+    const hasRemaining = Boolean(resource.remainingUnfinishedItemIds.length || resource.counts.conflict || resource.counts.failed);
+    return {
+      operation: input.operation,
+      state: "needs_attention" as const,
+      resource,
+      next: hasRemaining ? ["get_feedback_items", "submit_feedback_drafts", "get_plan"] : ["get_plan", "teacher_review"],
+      retryable: false,
+    };
+  }
   if (input.operation === "get_plan_item") {
     const resource = await itemView(input.itemId);
     return { operation: input.operation, state: ["needs_review", "stale", "generation_failed"].includes(resource.status)
@@ -44,7 +68,7 @@ export async function runAgentFeedbackReviewOperation(input: ReviewOperation) {
   }
   const before = await itemView(input.itemId);
   if (before.archived) throw new ApiError("已归档反馈计划为只读，请先取消归档", 409, "conflict", false);
-  await patchFeedbackPlanItem(input.itemId, input.patch);
+  await patchFeedbackPlanItem(input.itemId, { ...input.patch, reviewMode: "model" }, prisma, { actor: "agent" });
   await prisma.systemLog.create({ data: { action: "agent.edit_plan_item", targetType: "FeedbackPlanItem", targetId: input.itemId,
     detail: JSON.stringify({ origin: "agent" }) } }).catch(() => undefined);
   const resource = await itemView(input.itemId);

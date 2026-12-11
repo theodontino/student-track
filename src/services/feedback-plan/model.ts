@@ -14,6 +14,7 @@ import {
   RESTRICTED_WRITER_OUTPUT_INVALID_CODE,
   sanitizeFeedbackComposition,
   STUDENT_FEEDBACK_PLAN_TYPES,
+  type FeedbackClosureType,
   type FeedbackEvidenceBundle,
   type FeedbackGenerationPreferences,
   type FeedbackPlanCreateInput,
@@ -234,12 +235,17 @@ export function assertLegacyFeedbackGenerationAvailable(generationApproach: unkn
   }
 }
 
-export function parseCompositionSnapshot(value: string | null | undefined, planType: string, draftFeedback = "") {
+export function parseCompositionSnapshot(
+  value: string | null | undefined,
+  planType: string,
+  draftFeedback = "",
+  preferredClosureType?: FeedbackClosureType,
+) {
   const parsed = FeedbackCompositionPlanSchema.safeParse(parseJson(value, null));
   if (parsed.success) return sanitizeFeedbackComposition(parsed.data);
   const fallback = FeedbackCompositionPlanSchema.parse({
     version: 1,
-    closureType: planType === "class_update" ? "informational" : "positive_recognition",
+    closureType: preferredClosureType ?? (planType === "class_update" ? "informational" : "positive_recognition"),
     needParentAction: false,
     parentAction: null,
     modules: [],

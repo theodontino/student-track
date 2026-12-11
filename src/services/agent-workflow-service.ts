@@ -13,6 +13,7 @@ import { runAgentAcademicMaintenanceOperation } from "@/services/agent-academic-
 import { runAgentRecycleOperation } from "@/services/agent-recycle-service";
 import { runAgentGroupLessonOperation } from "@/services/agent-group-lesson-service";
 import { runAgentFeedbackReviewOperation } from "@/services/agent-feedback-review-service";
+import { createAgentMultiSessionFeedbackPlan } from "@/services/agent-feedback-harness-read-service";
 import { runAgentFeedbackPlanHistoryOperation } from "@/services/agent-feedback-plan-history-service";
 import { runAgentClassroomMaterialOperation } from "@/services/agent-classroom-material-service";
 import { runAgentStudentRosterOperation } from "@/services/agent-student-roster-service";
@@ -99,8 +100,8 @@ async function planSummary(planId: string, includeText = false) {
     : running ? ["get_plan", "pause_generation"]
     : ["queued", "generating", "pause_requested", "paused"].includes(plan.status) ? ["continue_generation"]
     : failed ? ["retry_generation", "get_plan"]
-    : ready ? ["start_generation"]
-    : reviewNeeded ? ["get_plan_item", "teacher_review"]
+    : ready ? ["get_feedback_items", "start_generation"]
+    : reviewNeeded ? ["get_feedback_items", "get_plan_item", "teacher_review"]
     : plan.items.some((item) => item.studentId && ["approved", "exported"].includes(item.status))
       ? ["get_plan", "get_wcg_draft_package"] : ["get_plan"];
   return {
@@ -150,7 +151,8 @@ export async function runAgentOperation(input: AgentOperation) {
     || input.operation === "update_plan_draft" || input.operation === "rename_plan" || input.operation === "clone_plan_draft") {
     return runAgentFeedbackPlanHistoryOperation(input);
   }
-  if (input.operation === "get_plan_item" || input.operation === "edit_plan_item" || input.operation === "get_wcg_draft_package") {
+  if (input.operation === "get_plan_item" || input.operation === "edit_plan_item" || input.operation === "get_wcg_draft_package"
+    || input.operation === "get_feedback_items" || input.operation === "submit_feedback_drafts") {
     return runAgentFeedbackReviewOperation(input);
   }
   if (input.operation === "get_semester" || input.operation === "list_classes" ||
@@ -303,7 +305,31 @@ export async function runAgentOperation(input: AgentOperation) {
   }
 
   if (input.operation === "create_plan") {
-    const run = await requireIntake(input.runId);
+    if (Boolean(input.runId) === Boolean(input.runIds)) {
+      throw new ApiError("create_plan 须提供 runId 或 runIds（二选一）", 400, "invalid_request", false);
+    }
+    if (input.runIds) {
+      const result = await createAgentMultiSessionFeedbackPlan({
+        runIds: input.runIds,
+        requestKey: input.requestKey,
+        displayName: input.displayName,
+        type: input.type,
+        outputRequirement: input.outputRequirement,
+        generationApproach: input.generationApproach,
+      });
+      if (result.blocked) {
+        return response(input.operation, "blocked", { runs: result.runs.map(intakeSummary) }, ["get_intake", "confirm_intake"]);
+      }
+      if (!result.duplicate) await audit(input.operation, "FeedbackPlan", result.planId);
+      const detail = await planSummary(result.planId);
+      return response(
+        input.operation,
+        detail.state,
+        result.duplicate ? { ...detail.plan, duplicate: true } : detail.plan,
+        detail.next,
+      );
+    }
+    const run = await requireIntake(input.runId!);
     if (run.status !== "applied" || !run.appliedSummary.scopeConfirmation) return response(input.operation, "blocked", { run: intakeSummary(run) }, ["get_intake", "confirm_intake"]);
     const scope = run.appliedSummary.scopeConfirmation as { studentIds: string[] };
     const session = await prisma.classSession.findUnique({ where: { code: run.sessionCode }, select: { id: true, semesterId: true, classId: true } });

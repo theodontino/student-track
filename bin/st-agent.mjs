@@ -53,23 +53,54 @@ function mcpResult(value) {
 }
 
 async function mcp() {
+  const isNonEmptyString = (value) => typeof value === "string" && value.trim().length > 0;
+  const isStringArray = (value) => Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString);
+  const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
+  const isValidDraft = (draft) => isPlainObject(draft)
+    && isNonEmptyString(draft.itemId)
+    && Number.isInteger(draft.expectedItemRevision) && draft.expectedItemRevision >= 1
+    && isNonEmptyString(draft.finalText)
+    && (draft.composition === undefined || isPlainObject(draft.composition))
+    && (draft.allowOverwriteTeacherEdit === undefined || typeof draft.allowOverwriteTeacherEdit === "boolean");
   const tools = [
     { name: "student_track_catalog", description: "List available Student Track operations or inspect one operation's schema and recovery guidance.",
       inputSchema: { type: "object", properties: { name: { type: "string" } } } },
     { name: "student_track_call", description: "Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
-    { name: "student_track_get_feedback_item", description: "Fetch one feedback plan item's frozen evidence, context, config, audit state, and itemRevision so an external agent or subagent can draft feedback without calling Student Track's internal LLM.",
-      inputSchema: { type: "object", properties: { itemId: { type: "string", minLength: 1 } }, required: ["itemId"] } },
-    { name: "student_track_submit_feedback_draft", description: "Submit an external agent/subagent feedback draft for one unapproved plan item, forcing reviewMode='model' and running Student Track's deterministic program audit without invoking Student Track's internal LLM.",
+    { name: "student_track_get_feedback_items", description: "Fetch deduplicated common materials, per-session teaching facts, and per-student evidence/revisions for a feedback plan so an external agent can draft feedback without calling Student Track's internal LLM.",
       inputSchema: {
         type: "object",
         properties: {
-          itemId: { type: "string", minLength: 1 },
-          expectedItemRevision: { type: "integer", minimum: 1 },
-          finalText: { type: "string", minLength: 1 },
-          composition: { type: "object" },
+          planId: { type: "string", minLength: 1 },
+          itemIds: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1 },
+          statuses: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1 },
+          includeFinalText: { type: "boolean" },
         },
-        required: ["itemId", "expectedItemRevision", "finalText"],
+        required: ["planId"],
+      } },
+    { name: "student_track_submit_feedback_drafts", description: "Submit 1..200 external agent feedback drafts for one plan with per-item revision checks, teacher-edit protection, idempotent replay verification, and deterministic audit.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          planId: { type: "string", minLength: 1 },
+          requestKey: { type: "string", minLength: 8 },
+          drafts: {
+            type: "array",
+            minItems: 1,
+            items: {
+              type: "object",
+              properties: {
+                itemId: { type: "string", minLength: 1 },
+                expectedItemRevision: { type: "integer", minimum: 1 },
+                finalText: { type: "string", minLength: 1 },
+                composition: { type: "object" },
+                allowOverwriteTeacherEdit: { type: "boolean" },
+              },
+              required: ["itemId", "expectedItemRevision", "finalText"],
+            },
+          },
+        },
+        required: ["planId", "requestKey", "drafts"],
       } },
   ];
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
@@ -87,26 +118,39 @@ async function mcp() {
       else if (message.method === "tools/call") {
         const { name, arguments: args = {} } = message.params || {};
         if (name === "student_track_catalog") respond(mcpResult(await catalog(args.name)));
-        else if (name === "student_track_call" && args.request && typeof args.request === "object" && !Array.isArray(args.request)) {
+        else if (name === "student_track_call" && isPlainObject(args.request)) {
           respond(mcpResult(await request("POST", args.request)));
-        } else if (name === "student_track_get_feedback_item" && typeof args.itemId === "string" && args.itemId.trim()) {
-          respond(mcpResult(await request("POST", { operation: "get_plan_item", itemId: args.itemId.trim() })));
         } else if (
-          name === "student_track_submit_feedback_draft"
-          && typeof args.itemId === "string" && args.itemId.trim()
-          && Number.isInteger(args.expectedItemRevision) && args.expectedItemRevision >= 1
-          && typeof args.finalText === "string" && args.finalText.trim()
-          && (args.composition === undefined || (args.composition && typeof args.composition === "object" && !Array.isArray(args.composition)))
+          name === "student_track_get_feedback_items"
+          && isNonEmptyString(args.planId)
+          && (args.itemIds === undefined || isStringArray(args.itemIds))
+          && (args.statuses === undefined || isStringArray(args.statuses))
+          && (args.includeFinalText === undefined || typeof args.includeFinalText === "boolean")
         ) {
           respond(mcpResult(await request("POST", {
-            operation: "edit_plan_item",
-            itemId: args.itemId.trim(),
-            patch: {
-              expectedItemRevision: args.expectedItemRevision,
-              finalText: args.finalText,
-              reviewMode: "model",
-              ...(args.composition ? { composition: args.composition } : {}),
-            },
+            operation: "get_feedback_items",
+            planId: args.planId.trim(),
+            ...(args.itemIds ? { itemIds: args.itemIds.map((value) => value.trim()) } : {}),
+            ...(args.statuses ? { statuses: args.statuses.map((value) => value.trim()) } : {}),
+            ...(args.includeFinalText !== undefined ? { includeFinalText: args.includeFinalText } : {}),
+          })));
+        } else if (
+          name === "student_track_submit_feedback_drafts"
+          && isNonEmptyString(args.planId)
+          && typeof args.requestKey === "string" && args.requestKey.trim().length >= 8
+          && Array.isArray(args.drafts) && args.drafts.length > 0 && args.drafts.every(isValidDraft)
+        ) {
+          respond(mcpResult(await request("POST", {
+            operation: "submit_feedback_drafts",
+            planId: args.planId.trim(),
+            requestKey: args.requestKey.trim(),
+            drafts: args.drafts.map((draft) => ({
+              itemId: draft.itemId.trim(),
+              expectedItemRevision: draft.expectedItemRevision,
+              finalText: draft.finalText,
+              ...(draft.composition ? { composition: draft.composition } : {}),
+              ...(draft.allowOverwriteTeacherEdit !== undefined ? { allowOverwriteTeacherEdit: draft.allowOverwriteTeacherEdit } : {}),
+            })),
           })));
         } else fail(-32602, "Unknown tool or invalid request");
       } else fail(-32601, "Method not found");

@@ -152,7 +152,7 @@ export function defaultLessonMaterial(): LessonFeedbackMaterial {
   });
 }
 
-function lessonMaterialBackground(material: LessonFeedbackMaterial | undefined) {
+export function lessonMaterialBackground(material: LessonFeedbackMaterial | undefined) {
   if (!material) return [];
   return [
     material.lessonTitle ? `课程标题：${material.lessonTitle}` : "",
@@ -167,7 +167,7 @@ function lessonMaterialBackground(material: LessonFeedbackMaterial | undefined) 
   ].filter(Boolean).slice(0, 100);
 }
 
-function actualLessonBackground(facts?: TranscriptLessonFacts | null) {
+export function actualLessonBackground(facts?: TranscriptLessonFacts | null) {
   if (!facts?.lessonFacts.length) return [];
   return [
     "以下为教师确认的本班实际教学记录；与公共备课材料不同时以实际记录为准。课程内容不能证明任何学生已掌握。",

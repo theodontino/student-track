@@ -62,6 +62,12 @@ export const FeedbackGenerationExecutionSnapshotV1Schema = z.object({
   nextApproach: FeedbackGenerationApproachSchema,
   attempts: z.array(FeedbackGenerationExecutionAttemptV1Schema).max(100),
   restrictedCheckpoint: z.unknown().optional(),
+  lastAgentSubmission: z.object({
+    requestKey: z.string().trim().min(8).max(200),
+    baseItemRevision: z.number().int().positive(),
+    savedItemRevision: z.number().int().positive(),
+    finalTextHash: z.string().trim().min(1).max(128),
+  }).optional(),
   explicitFallback: z.object({
     from: z.literal("restricted"),
     to: z.literal("free"),
@@ -69,7 +75,7 @@ export const FeedbackGenerationExecutionSnapshotV1Schema = z.object({
   }).optional(),
 });
 export type FeedbackGenerationExecutionSnapshotV1 = z.infer<typeof FeedbackGenerationExecutionSnapshotV1Schema>;
-export type FeedbackGenerationExecutionPublicV1 = Omit<FeedbackGenerationExecutionSnapshotV1, "restrictedCheckpoint">;
+export type FeedbackGenerationExecutionPublicV1 = Omit<FeedbackGenerationExecutionSnapshotV1, "restrictedCheckpoint" | "lastAgentSubmission">;
 
 export function createFeedbackGenerationExecutionSnapshot(
   requestedApproach: FeedbackGenerationApproach,
@@ -110,8 +116,13 @@ export function feedbackGenerationExecutionPublicView(
 ): FeedbackGenerationExecutionPublicV1 | null {
   const parsed = parseFeedbackGenerationExecutionSnapshot(value);
   if (!parsed) return null;
-  const { restrictedCheckpoint: _restrictedCheckpoint, ...publicSnapshot } = parsed;
+  const {
+    restrictedCheckpoint: _restrictedCheckpoint,
+    lastAgentSubmission: _lastAgentSubmission,
+    ...publicSnapshot
+  } = parsed;
   void _restrictedCheckpoint;
+  void _lastAgentSubmission;
   return publicSnapshot;
 }
 

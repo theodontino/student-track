@@ -2,6 +2,12 @@ import { assertStudentPlanWritable, isHistoricalStudentPlan, parseStudentContext
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { ApiError } from "@/lib/api-errors";
 import {
+  createFeedbackGenerationExecutionSnapshot,
+  feedbackGenerationApproachForDerivedPlan,
+  parseFeedbackGenerationExecutionSnapshot,
+  serializeFeedbackGenerationExecutionSnapshot,
+} from "@/lib/feedback-generation-approach";
+import {
   FeedbackCompositionPlanSchema,
   FeedbackEvidenceBundleSchema,
   FeedbackPlanItemPatchSchema,
@@ -20,7 +26,13 @@ import { auditIdentityForPlanItem, auditTaskIdsForBundle } from "@/services/feed
 import { bundleForPlanConfig, derivePlanStatus, effectiveFeedbackPlanConfig, feedbackPlanHasGenerationTrace, json, normalizedCoverageText, normalizeStudentGenerationConfig, parseCompositionSnapshot, parseGenerationConfigSnapshot, parseJson, restrictedWriterBlockerFromAuditSnapshot } from "@/services/feedback-plan/model";
 import { getFeedbackPlan } from "@/services/feedback-plan/query";
 
-export async function patchFeedbackPlanItem(id: string, rawPatch: FeedbackPlanItemPatch, db: PrismaClient = prisma) {
+export async function patchFeedbackPlanItem(
+  id: string,
+  rawPatch: FeedbackPlanItemPatch,
+  db: PrismaClient = prisma,
+  options?: { actor?: "teacher" | "agent"; agentRequestKey?: string },
+) {
+  const actor = options?.actor ?? "teacher";
   const patch = FeedbackPlanItemPatchSchema.parse(rawPatch);
   const item = await db.feedbackPlanItem.findUnique({ include: { plan: { include: { batch: { select: { status: true, archivedAt: true } }, items: { include: { student: true } } } }, student: true, tasks: true } , where: { id } });
   if (!item) throw new ApiError("反馈计划条目不存在", 404, "not_found", false);
@@ -93,8 +105,16 @@ export async function patchFeedbackPlanItem(id: string, rawPatch: FeedbackPlanIt
   }
   const effectiveConfig = effectiveFeedbackPlanConfig(item.plan, item);
   const bundle = bundleForPlanConfig(FeedbackEvidenceBundleSchema.parse(parseJson(item.evidenceSnapshot, {})), effectiveConfig);
-  const composition = sanitizeFeedbackComposition(patch.composition ?? parseCompositionSnapshot(item.compositionSnapshot, effectiveConfig.type, patch.finalText ?? item.finalText ?? ""));
+  const composition = sanitizeFeedbackComposition(
+    patch.composition ?? parseCompositionSnapshot(
+      item.compositionSnapshot,
+      effectiveConfig.type,
+      patch.finalText ?? item.finalText ?? "",
+      effectiveConfig.generationPreferences?.closureType,
+    ),
+  );
   const finalText = stripFeedbackInternalBoundary(patch.finalText ?? composition.draftFeedback);
+  const finalTextHash = sha256(finalText);
   const normalizedFinalText = normalizedCoverageText(finalText);
   const evidenceCoverage = patch.finalText === undefined
     ? composition.evidenceCoverage
@@ -102,22 +122,45 @@ export async function patchFeedbackPlanItem(id: string, rawPatch: FeedbackPlanIt
   const nextComposition = FeedbackCompositionPlanSchema.parse({ ...composition, evidenceCoverage, draftFeedback: finalText });
   const taskIds = auditTaskIdsForBundle(bundle, item.tasks);
   const identity = auditIdentityForPlanItem(item.plan, item);
+  const previousWriterBlocker = restrictedWriterBlockerFromAuditSnapshot(item.auditSnapshot);
+  const finalTextChanged = patch.finalText !== undefined && finalTextHash !== item.finalTextHash;
+  const reviewMode = actor === "agent"
+    ? "model"
+    : previousWriterBlocker
+      ? finalTextChanged ? "teacher_edited" : item.reviewMode
+      : patch.reviewMode ?? (patch.finalText !== undefined ? "teacher_edited" : item.reviewMode);
   const recalculatedAudit = createAuditSnapshot(
     nextComposition,
     bundle,
     taskIds,
     identity,
-    { generationPreferences: effectiveConfig.generationPreferences },
+    {
+      enforceParentAudience: (actor === "agent" || reviewMode === "model") && effectiveConfig.type !== "class_update",
+      generationPreferences: effectiveConfig.generationPreferences,
+    },
   );
-  const previousWriterBlocker = restrictedWriterBlockerFromAuditSnapshot(item.auditSnapshot);
-  const finalTextChanged = patch.finalText !== undefined && sha256(finalText) !== item.finalTextHash;
-  const audit = previousWriterBlocker && !finalTextChanged
+  const keepWriterBlocker = Boolean(previousWriterBlocker) && (actor === "agent" || !finalTextChanged);
+  const audit = keepWriterBlocker && previousWriterBlocker
     ? blockAuditForRestrictedWriter(recalculatedAudit, previousWriterBlocker.message)
     : recalculatedAudit;
-  const reviewMode = previousWriterBlocker
-    ? finalTextChanged ? "teacher_edited" : item.reviewMode
-    : patch.reviewMode ?? (patch.finalText !== undefined ? "teacher_edited" : item.reviewMode);
   const status = audit.status === "blocked" ? "needs_review" : "needs_review";
+  const nextExecutionSnapshot = actor === "agent" && options?.agentRequestKey
+    ? (() => {
+        const existing = parseFeedbackGenerationExecutionSnapshot(item.generationExecutionSnapshot)
+          ?? createFeedbackGenerationExecutionSnapshot(
+            feedbackGenerationApproachForDerivedPlan(item.plan.generationApproach),
+          );
+        return serializeFeedbackGenerationExecutionSnapshot({
+          ...existing,
+          lastAgentSubmission: {
+            requestKey: options.agentRequestKey,
+            baseItemRevision: item.itemRevision,
+            savedItemRevision: item.itemRevision + 1,
+            finalTextHash,
+          },
+        });
+      })()
+    : undefined;
 
   return db.feedbackPlanItem.update({
     where: { id, ...(patch.expectedItemRevision ? { itemRevision: item.itemRevision } : {}) },
@@ -125,9 +168,10 @@ export async function patchFeedbackPlanItem(id: string, rawPatch: FeedbackPlanIt
       compositionSnapshot: json(nextComposition),
       auditSnapshot: json(audit),
       finalText,
-      finalTextHash: sha256(finalText),
+      finalTextHash,
       reviewMode,
       status,
+      ...(nextExecutionSnapshot !== undefined ? { generationExecutionSnapshot: nextExecutionSnapshot } : {}),
       itemRevision: { increment: 1 },
       plan: { update: { planRevision: { increment: 1 }, status: "in_review", approvedAt: null, exportedAt: null } },
     },
@@ -296,13 +340,21 @@ export async function approveFeedbackPlanItems(input: { planId: string; itemIds?
       const audit = parseJson(item.auditSnapshot, null as ReturnType<typeof createAuditSnapshot> | null);
       const effectiveConfig = effectiveFeedbackPlanConfig(plan, item);
       const bundle = bundleForPlanConfig(FeedbackEvidenceBundleSchema.parse(parseJson(item.evidenceSnapshot, {})), effectiveConfig);
-      const composition = parseCompositionSnapshot(item.compositionSnapshot, effectiveConfig.type, item.finalText ?? "");
+      const composition = parseCompositionSnapshot(
+        item.compositionSnapshot,
+        effectiveConfig.type,
+        item.finalText ?? "",
+        effectiveConfig.generationPreferences?.closureType,
+      );
       const recalculatedAudit = createAuditSnapshot(
         composition,
         bundle,
         auditTaskIdsForBundle(bundle, item.tasks),
         auditIdentityForPlanItem(plan, item),
-        { generationPreferences: effectiveConfig.generationPreferences },
+        {
+          enforceParentAudience: item.reviewMode === "model" && effectiveConfig.type !== "class_update",
+          generationPreferences: effectiveConfig.generationPreferences,
+        },
       );
       const savedWriterBlockers = Array.isArray(audit?.items)
         ? audit.items.filter((issue) => issue.code === RESTRICTED_WRITER_OUTPUT_INVALID_CODE)
