@@ -71,9 +71,13 @@
 | `/api/step-bridge/host/photos` | `POST` |
 | `/api/step-bridge/host/receipts` | `GET` |
 | `/api/step-bridge/host/results` | `POST` |
+| `/api/step-bridge/inbox/[sessionId]` | `GET` |
+| `/api/step-bridge/inbox` | `GET` |
 | `/api/step-bridge/sessions/[id]/preset` | `GET`, `POST` |
 | `/api/step-bridge/status` | `GET`, `POST` |
 | `/api/step-bridge/transfers/[id]` | `GET` |
+| `/api/step-bridge/usb/pull` | `POST` |
+| `/api/step-bridge/usb/push` | `POST` |
 | `/api/students/[id]/communication-preference/candidates/[candidateId]` | `PATCH` |
 | `/api/students/[id]/communication-preference` | `GET`, `POST` |
 | `/api/students/[id]/enrollment` | `PATCH` |

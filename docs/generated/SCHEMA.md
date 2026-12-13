@@ -131,6 +131,8 @@ erDiagram
     TEXT rawText
     TEXT stepBridgeSessionId
     INTEGER stepBridgeRevision
+    TEXT recordingId FK
+    INTEGER audioOffsetMs
     TEXT transcriptDraftId
     TEXT transcriptCandidateId
     DATETIME createdAt
@@ -420,6 +422,8 @@ erDiagram
   StepBridgeTransfer {
     TEXT id PK
     TEXT direction
+    TEXT channel
+    TEXT bundleSha256
     TEXT pairId
     TEXT transferId
     INTEGER revision
@@ -433,6 +437,28 @@ erDiagram
     DATETIME createdAt
     DATETIME updatedAt
     DATETIME committedAt
+  }
+  StepElementEncounter {
+    TEXT id PK
+    TEXT sessionId FK
+    TEXT studentId FK
+    TEXT studentNumber
+    TEXT studentName
+    TEXT stepSessionId
+    TEXT transferId
+    TEXT encounterId
+    INTEGER elementNumber
+    TEXT elementSymbol
+    TEXT elementName
+    TEXT action
+    TEXT cardUid
+    TEXT occurredAt
+    TEXT endedAt
+    TEXT knowledgePointName
+    TEXT recordingId FK
+    INTEGER audioOffsetMs
+    INTEGER endedAudioOffsetMs
+    DATETIME createdAt
   }
   Student {
     TEXT id PK
@@ -670,6 +696,7 @@ erDiagram
   ClassSession ||--o{ FeedbackIntakeRun : "sessionCode"
   ClassSession ||--o{ SessionRecording : "sessionId"
   ClassSession ||--o{ StepBridgeTransfer : "sessionId"
+  ClassSession ||--o{ StepElementEncounter : "sessionId"
   ClassSession ||--o| GroupLessonSession : "sessionId"
   Communication o|--o{ DraftRecord : "communicationId"
   Communication ||--o{ CommunicationRevision : "communicationId"
@@ -703,8 +730,11 @@ erDiagram
   Semester ||--o{ FeedbackPlan : "semesterId"
   Semester ||--o{ FeedbackPlanBatch : "semesterId"
   Semester ||--o{ StudentClassEnrollment : "semesterId"
+  SessionRecording o|--o{ Event : "recordingId"
+  SessionRecording o|--o{ StepElementEncounter : "recordingId"
   SessionRecording ||--o{ SessionRecordingSegment : "recordingId"
   Student o|--o{ FeedbackPlanItem : "studentId"
+  Student o|--o{ StepElementEncounter : "studentId"
   Student o|--o{ TeacherTask : "studentId"
   Student o|--o{ WeComHandoffPackage : "selectedStudentId"
   Student ||--o{ Attendance : "studentId"
@@ -906,6 +936,8 @@ erDiagram
 | `rawText` | `TEXT` | 是 |  |
 | `stepBridgeSessionId` | `TEXT` | 否 |  |
 | `stepBridgeRevision` | `INTEGER` | 否 |  |
+| `recordingId` | `TEXT` | 否 | FK |
+| `audioOffsetMs` | `INTEGER` | 否 |  |
 | `transcriptDraftId` | `TEXT` | 否 |  |
 | `transcriptCandidateId` | `TEXT` | 否 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
@@ -1281,6 +1313,8 @@ erDiagram
 |---|---|---|---|
 | `id` | `TEXT` | 是 | PK |
 | `direction` | `TEXT` | 是 |  |
+| `channel` | `TEXT` | 是 | default: 'ios_nearby' |
+| `bundleSha256` | `TEXT` | 否 |  |
 | `pairId` | `TEXT` | 否 |  |
 | `transferId` | `TEXT` | 是 |  |
 | `revision` | `INTEGER` | 是 |  |
@@ -1296,6 +1330,33 @@ erDiagram
 | `committedAt` | `DATETIME` | 否 |  |
 
 复合唯一约束：`direction + transferId + revision`。
+
+### StepElementEncounter
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `sessionId` | `TEXT` | 是 | FK |
+| `studentId` | `TEXT` | 否 | FK |
+| `studentNumber` | `TEXT` | 否 |  |
+| `studentName` | `TEXT` | 否 |  |
+| `stepSessionId` | `TEXT` | 否 |  |
+| `transferId` | `TEXT` | 否 |  |
+| `encounterId` | `TEXT` | 是 |  |
+| `elementNumber` | `INTEGER` | 是 |  |
+| `elementSymbol` | `TEXT` | 是 |  |
+| `elementName` | `TEXT` | 是 |  |
+| `action` | `TEXT` | 是 |  |
+| `cardUid` | `TEXT` | 否 |  |
+| `occurredAt` | `TEXT` | 是 |  |
+| `endedAt` | `TEXT` | 否 |  |
+| `knowledgePointName` | `TEXT` | 否 |  |
+| `recordingId` | `TEXT` | 否 | FK |
+| `audioOffsetMs` | `INTEGER` | 否 |  |
+| `endedAudioOffsetMs` | `INTEGER` | 否 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`sessionId + encounterId`。
 
 ### Student
 
