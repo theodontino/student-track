@@ -53,11 +53,40 @@ function mcpResult(value) {
 }
 
 async function mcp() {
+  const isNonEmptyString = (value) => typeof value === "string" && value.trim().length > 0;
+  const isStringArray = (value) => Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString);
+  const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
   const tools = [
     { name: "student_track_catalog", description: "List available Student Track operations or inspect one operation's schema and recovery guidance.",
       inputSchema: { type: "object", properties: { name: { type: "string" } } } },
     { name: "student_track_call", description: "Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
+    { name: "student_track_get_feedback_items", description: "Fetch deduplicated common materials, per-session teaching facts, and per-student evidence/revisions for a feedback plan so an external agent can draft feedback without calling Student Track's internal LLM.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          planId: { type: "string", minLength: 1 },
+          itemIds: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1 },
+          statuses: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1 },
+          includeFinalText: { type: "boolean" },
+        },
+        required: ["planId"],
+      } },
+    { name: "student_track_submit_feedback_drafts", description: "Submit 1..200 external agent feedback drafts for one plan with per-item revision checks, teacher-edit protection, idempotent replay verification, and deterministic audit.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          planId: { type: "string", minLength: 1 },
+          requestKey: { type: "string", minLength: 8 },
+          drafts: {
+            type: "array",
+            minItems: 1,
+            maxItems: 200,
+            items: { description: "Each draft supplies itemId, expectedItemRevision and finalText; composition and allowOverwriteTeacherEdit are optional. ST validates each draft separately." },
+          },
+        },
+        required: ["planId", "requestKey", "drafts"],
+      } },
   ];
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     let message;
@@ -74,8 +103,34 @@ async function mcp() {
       else if (message.method === "tools/call") {
         const { name, arguments: args = {} } = message.params || {};
         if (name === "student_track_catalog") respond(mcpResult(await catalog(args.name)));
-        else if (name === "student_track_call" && args.request && typeof args.request === "object" && !Array.isArray(args.request)) {
+        else if (name === "student_track_call" && isPlainObject(args.request)) {
           respond(mcpResult(await request("POST", args.request)));
+        } else if (
+          name === "student_track_get_feedback_items"
+          && isNonEmptyString(args.planId)
+          && (args.itemIds === undefined || isStringArray(args.itemIds))
+          && (args.statuses === undefined || isStringArray(args.statuses))
+          && (args.includeFinalText === undefined || typeof args.includeFinalText === "boolean")
+        ) {
+          respond(mcpResult(await request("POST", {
+            operation: "get_feedback_items",
+            planId: args.planId.trim(),
+            ...(args.itemIds ? { itemIds: args.itemIds.map((value) => value.trim()) } : {}),
+            ...(args.statuses ? { statuses: args.statuses.map((value) => value.trim()) } : {}),
+            ...(args.includeFinalText !== undefined ? { includeFinalText: args.includeFinalText } : {}),
+          })));
+        } else if (
+          name === "student_track_submit_feedback_drafts"
+          && isNonEmptyString(args.planId)
+          && typeof args.requestKey === "string" && args.requestKey.trim().length >= 8
+          && Array.isArray(args.drafts) && args.drafts.length > 0 && args.drafts.length <= 200
+        ) {
+          respond(mcpResult(await request("POST", {
+            operation: "submit_feedback_drafts",
+            planId: args.planId.trim(),
+            requestKey: args.requestKey.trim(),
+            drafts: args.drafts,
+          })));
         } else fail(-32602, "Unknown tool or invalid request");
       } else fail(-32601, "Method not found");
     } catch (error) {
