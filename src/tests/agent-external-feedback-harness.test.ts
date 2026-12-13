@@ -9,6 +9,7 @@ import { confirmGroupLesson, createClassGroup, createGroupLesson, linkGroupLesso
 const marker = "TEST-EXT-HARNESS-FLOW";
 const sharedMarker = "SYNTH-SHARED-CORE-TOPIC-991";
 let semesterId = "";
+let groupLessonId = "";
 const classIds: string[] = [];
 const sessionCodes: string[] = [];
 const sessionIds: string[] = [];
@@ -53,6 +54,7 @@ beforeAll(async () => {
   material.correctionAdvice = [`按${sharedMarker}订正错题`];
   material.otherNotes = [`备注${sharedMarker}下周小测`];
   const lesson = await createGroupLesson(group.id, { title: sharedMarker, sequence: 1, material });
+  groupLessonId = lesson.id;
   await confirmGroupLesson(lesson.id);
   for (const sessionId of sessionIds) {
     await linkGroupLessonSession(lesson.id, { sessionId, syncStatus: "synced", comparable: true });
@@ -78,6 +80,14 @@ function countOccurrences(text: string, needle: string) {
 }
 
 describe("external agent multi-session feedback harness", () => {
+  it("collects linked classes without a plan and requires permission for inbox processing", async () => {
+    const operation = "prepare_group_intake";
+    await expect(runAgentOperation({ operation, groupLessonId, sessionCodes, source: "inbox" })).rejects.toThrow(/扫描收件箱/);
+    const result = await runAgentOperation({ operation, groupLessonId, sessionCodes, source: "existing_facts" });
+    expect(result.resource).toMatchObject({ classes: expect.arrayContaining(runIds.map(runId => expect.objectContaining({ runId }))), unassigned: [] });
+    expect(await prisma.feedbackPlan.count({ where: { semesterId } })).toBe(0);
+  });
+
   it("runs end-to-end without ST LLM keys, isolates per-class/per-student evidence, and outperforms legacy 1-by-1 calls", async () => {
     const spy = vi.spyOn(llmModule, "createLLMClient");
     const savedKeys = { a: process.env.OPENAI_API_KEY, b: process.env.LLM_API_KEY, c: process.env.ANTHROPIC_API_KEY };
@@ -163,6 +173,35 @@ describe("external agent multi-session feedback harness", () => {
       const readBack = await runAgentOperation({ operation: "get_feedback_items", planId, includeFinalText: true });
       const readBackItems = (readBack.resource as { items: Array<{ reviewMode: string; draft: { hasText: boolean; finalText: string } }> }).items;
       expect(readBackItems.every((entry) => entry.reviewMode === "model" && entry.draft.hasText)).toBe(true);
+      const selected = res.items.slice(0, 3).map(i => i.itemId);
+      const subset = await runAgentOperation({ operation: "get_feedback_items", planId, itemIds: selected });
+      expect((subset.resource as typeof res).items).toHaveLength(3);
+      await prisma.sessionRecording.create({ data: { sessionId: sessionIds[0]!, transferId: marker,
+        revision: 1, totalSegments: 1, receivedSegments: 1, status: "ready" } });
+      const updated = await runAgentOperation({ operation: "get_feedback_items", planId, includeFinalText: true });
+      const items = (updated.resource as { items: Array<{ sessionKey: string; evidenceUpdatePending: boolean; draft: unknown }> }).items;
+      expect(items.filter(item => item.evidenceUpdatePending)).toHaveLength(10);
+      items.forEach((item, index) => {
+        expect(item.evidenceUpdatePending).toBe(item.sessionKey === sessionIds[0]);
+        expect(item.draft).toEqual(readBackItems[index]!.draft);
+      });
+      const collected = await runAgentOperation({ operation: "get_collection_status", sessionIds });
+      expect(collected.resource).toMatchObject([{ recordings: [{ status: "ready" }] }, { recordings: [] }]);
+      const changed = await prisma.feedbackPlanItem.findFirstOrThrow({ where: { planId, studentId: studentIdsByClass[0]![0] } });
+      const recording = await prisma.sessionRecording.update({
+        where: { sourceType_transferId_revision: { sourceType: "step", transferId: marker, revision: 1 } },
+        data: { status: "transcribed" },
+      });
+      await runAgentOperation({ operation: "edit_plan_item", itemId: changed.id,
+        patch: { finalText: "家长您好，今天课堂上复盘了配平的步骤。", expectedItemRevision: changed.itemRevision } });
+      const history = await runAgentOperation({ operation: "get_feedback_history", planId, itemId: changed.id, includeText: true });
+      expect(history.resource).toMatchObject({ previous: [{ finalText: changed.finalText }] });
+      const reviewed = await runAgentOperation({ operation: "review_feedback_recording", recordingId: recording.id, planId,
+        expectedRecordingUpdatedAt: recording.updatedAt.toISOString(),
+        items: [{ itemId: changed.id, expectedItemRevision: changed.itemRevision + 1, decision: "no_change" }] });
+      expect(reviewed.resource).toMatchObject({ receipts: [{ outcome: "recorded" }] });
+      const checked = await runAgentOperation({ operation: "get_feedback_items", planId, itemIds: [changed.id] });
+      expect(checked.resource).toMatchObject({ items: [{ evidenceUpdatePending: false }] });
       expect(spy).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
@@ -188,6 +227,15 @@ describe("external agent multi-session feedback harness", () => {
       expect(Object.keys(res.materialsByKey)).toHaveLength(1);
       expect(res.sessionsById[sessionIds[0]!]!.materialKey).not.toBe("none");
       expect(res.sessionsById[sessionIds[1]!]!.materialKey).toBe("none");
+      const items = (fetched.resource as { items: Array<{ itemId: string; itemRevision: number }> }).items;
+      const selected = items.slice(0, 3);
+      await runAgentOperation({
+        operation: "submit_feedback_drafts", planId, requestKey: marker + "-only-three",
+        drafts: selected.map(item => ({ itemId: item.itemId, expectedItemRevision: item.itemRevision,
+          finalText: "家长您好，孩子在课堂上完成了专项练习。" })),
+      });
+      const saved = await prisma.feedbackPlanItem.findMany({ where: { planId, finalText: { not: null } }, select: { id: true } });
+      expect(saved.map(row => row.id).sort()).toEqual(selected.map(row => row.itemId).sort());
     } finally {
       await setSessionCommonMaterial(sessionIds[1]!, "inherit", prisma);
     }

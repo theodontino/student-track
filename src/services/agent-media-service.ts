@@ -75,6 +75,7 @@ function stateForRecording(status: string) {
 }
 
 function nextForRecording(recording: ReturnType<typeof recordingView>) {
+  if (recording.status === "transcribed") return ["get_session_recording", "process_session_recording"];
   if (recording.status === "ready" || recording.status === "failed") return ["process_session_recording", "get_session_recording"];
   if (recording.status === "review_pending") return ["get_transcript_workspace", "review_transcript_draft"];
   if (recording.status === "completed") return ["get_transcript_workspace", "list_session_facts"];
@@ -102,11 +103,13 @@ export async function runAgentMediaOperation(input: MediaAgentOperation) {
     }
     if (input.operation === "get_session_recording") {
       const recording = recordingView(await getSessionRecording(input.recordingId));
-      return { operation: input.operation, state: stateForRecording(recording.status), resource: recording,
+      const text = input.includeTranscript ? await prisma.recordingTranscript.findUnique({ where: { recordingId: recording.id } }) : null;
+      return { operation: input.operation, state: stateForRecording(recording.status),
+        resource: input.includeTranscript ? { ...recording, transcript: text?.transcript ?? null } : recording,
         next: nextForRecording(recording), retryable: recording.status === "failed" };
     }
     if (input.operation === "process_session_recording") {
-      const recording = recordingView(await processSessionRecording(input.recordingId));
+      const recording = recordingView(await processSessionRecording(input.recordingId, { transcribeOnly: input.transcribeOnly }));
       await audit(input.operation, "SessionRecording", recording.id);
       return { operation: input.operation, state: stateForRecording(recording.status), resource: recording,
         next: nextForRecording(recording), retryable: recording.status === "failed" };

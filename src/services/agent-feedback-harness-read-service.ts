@@ -124,6 +124,7 @@ export async function getAgentFeedbackItems(input: {
       items: {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         include: {
+          recordingReviews: { select: { recordingId: true, itemRevision: true, recordingUpdatedAt: true } },
           student: { select: { id: true, name: true, studentId: true, communicationPreference: { select: { preferenceSnapshot: true } } } },
           tasks: { select: { id: true, action: true, status: true, dueType: true, dueDate: true, dueSessionId: true } },
         },
@@ -141,6 +142,12 @@ export async function getAgentFeedbackItems(input: {
   const materialsByKey: Record<string, Omit<LessonFeedbackMaterial, "sessionCode">> = {};
   const sessionsById: Record<string, unknown> = {};
   const selected = plan.items.filter((item) => (!itemFilter || itemFilter.has(item.id)) && (!statusFilter || statusFilter.has(item.status)));
+  const sessionIds = selected.map(item => parseStudentContext(item.contextSnapshot)?.session?.id ?? item.sessionId)
+    .filter((id): id is string => Boolean(id));
+  const additions = await prisma.sessionRecording.findMany({
+    where: { sessionId: { in: sessionIds }, createdAt: { gt: plan.createdAt }, status: { not: "receiving" } },
+    select: { sessionId: true, id: true, revision: true, status: true, updatedAt: true },
+  });
   const items = selected.map((item) => {
     const context = parseStudentContext(item.contextSnapshot);
     const lessonMaterial = context?.lessonMaterial ?? (planSnapshot.success ? planSnapshot.data.lessonMaterial : undefined);
@@ -154,9 +161,14 @@ export async function getAgentFeedbackItems(input: {
         rangeStartSessionId: context?.rangeStartSessionId ?? plan.rangeStartSessionId,
         rangeEndSessionId: context?.rangeEndSessionId ?? plan.rangeEndSessionId,
         materialKey: normalized.key,
+        addedRecordings: additions.filter(r => r.sessionId === sessionKey),
         transcriptFacts: context?.transcriptFacts ?? null,
       };
     }
+    const pendingRecordingIds = additions.filter(r => r.sessionId === sessionKey &&
+      !item.recordingReviews.some(review => review.recordingId === r.id &&
+        review.itemRevision === item.itemRevision && review.recordingUpdatedAt.getTime() === r.updatedAt.getTime())
+    ).map(r => r.id);
     const view = toFeedbackPlanItemView(item, plan.type);
     const effectiveConfig = effectiveFeedbackPlanConfig(plan, item);
     const sharedBg = new Set([...lessonMaterialBackground(lessonMaterial), ...actualLessonBackground(context?.transcriptFacts)]);
@@ -168,6 +180,7 @@ export async function getAgentFeedbackItems(input: {
     return {
       itemId: item.id, studentId: item.studentId,
       student: item.student ? { id: item.student.id, name: item.student.name, studentNumber: item.student.studentId, communicationPreference: pref?.success ? pref.data : null } : null,
+      evidenceUpdatePending: pendingRecordingIds.length > 0, pendingRecordingIds,
       sessionKey, status: item.status, itemRevision: item.itemRevision, reviewMode: item.reviewMode,
       writable: planWritable && !["approved", "exported", "queued", "generating", "pause_requested"].includes(item.status) && !(plan.batchId && item.status === "evidence_ready"),
       effectiveConfig,

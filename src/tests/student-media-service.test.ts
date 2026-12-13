@@ -13,6 +13,7 @@ import {
   reviewStudentPhoto,
 } from "@/services/student-media-service";
 import { readStudentMedia } from "@/services/student-media-storage";
+import { runAgentMediaOperation } from "@/services/agent-media-service";
 import { processSessionRecording } from "@/services/session-recording-processing-service";
 import { analyzeClassroomTranscript } from "@/services/classroom-transcript-service";
 import { processDraftReview } from "@/services/review-service";
@@ -178,6 +179,93 @@ describe("session recording archive", () => {
     await expect(prisma.sessionRecording.findUniqueOrThrow({ where: { id: recording.id } }))
       .resolves.toMatchObject({ status: "failed", processingErrorCode: "processing_failed" });
     await expect(readStudentMedia(ready.segments[0]!.relativeLocator)).resolves.toEqual(Buffer.from(bytes));
+  });
+
+  it("transcribeOnly persists the transcript without a draft and default analysis reuses the cached text", async () => {
+    const recording = await createOrGetSessionRecording({
+      sessionId: fixture.session.id,
+      transferId: `recording-${randomUUID()}`,
+      revision: 1,
+      sourceSessionId: `step-${randomUUID()}`,
+      totalSegments: 1,
+    });
+    const bytes = new TextEncoder().encode("synthetic-audio-transcribe-only");
+    await receiveSessionRecordingSegment({
+      recordingId: recording.id,
+      segment: {
+        segmentIndex: 1,
+        startedOffsetMs: 0,
+        durationMs: 60_000,
+        mimeType: "audio/aac",
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        bytes,
+      },
+    });
+
+    const transcribedText = "本节讲解氧化还原反应。";
+    const transcribed = await processSessionRecording(recording.id, {
+      transcribe: async () => ({ taskId: `synthetic-task-${randomUUID()}`, text: transcribedText }),
+      transcribeOnly: true,
+      analyze: async () => { throw new Error("analyze must not run when transcribeOnly is true"); },
+    });
+    expect(transcribed).toMatchObject({ status: "transcribed" });
+    expect(transcribed.transcriptDraft ?? null).toBeNull();
+    const request = { operation: "get_session_recording", recordingId: recording.id } as const;
+    expect((await runAgentMediaOperation(request)).resource).not.toHaveProperty("transcript");
+    expect((await runAgentMediaOperation({ ...request, includeTranscript: true })).resource)
+      .toMatchObject({ transcript: expect.stringContaining(transcribedText) });
+    await expect(prisma.sessionRecording.findUniqueOrThrow({ where: { id: recording.id } }))
+      .resolves.toMatchObject({ status: "transcribed" });
+
+    let analyzedTranscript: unknown;
+    const processed = await processSessionRecording(recording.id, {
+      transcribe: async () => { throw new Error("transcribe must not run again when cached text exists"); },
+      analyze: (sessionId, transcript, db) => {
+        analyzedTranscript = transcript;
+        return analyzeClassroomTranscript(
+          sessionId,
+          transcript,
+          db,
+          async () => ({
+            lessonFacts: [{ kind: "content", text: "讲解氧化还原反应", quote: "氧化还原反应" }],
+            studentEvents: [],
+          }),
+        );
+      },
+    });
+    expect(analyzedTranscript).toContain(transcribedText);
+    expect(processed).toMatchObject({ status: "review_pending" });
+    expect(processed.transcriptDraft).toMatchObject({ status: "pending" });
+  });
+
+  it("rejects and records transcript_analysis_failed when analysis fails after a successful transcription", async () => {
+    const recording = await createOrGetSessionRecording({
+      sessionId: fixture.session.id,
+      transferId: `recording-${randomUUID()}`,
+      revision: 1,
+      sourceSessionId: `step-${randomUUID()}`,
+      totalSegments: 1,
+    });
+    const bytes = new TextEncoder().encode("synthetic-audio-analysis-failure");
+    await receiveSessionRecordingSegment({
+      recordingId: recording.id,
+      segment: {
+        segmentIndex: 1,
+        startedOffsetMs: 0,
+        durationMs: 60_000,
+        mimeType: "audio/aac",
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        bytes,
+      },
+    });
+
+    await expect(processSessionRecording(recording.id, {
+      transcribe: async () => ({ taskId: `synthetic-task-${randomUUID()}`, text: "本节讲解氧化还原反应。" }),
+      analyze: async () => { throw new Error("synthetic analysis failure"); },
+    })).rejects.toThrow("synthetic analysis failure");
+
+    await expect(prisma.sessionRecording.findUniqueOrThrow({ where: { id: recording.id } }))
+      .resolves.toMatchObject({ status: "transcribed", processingErrorCode: "transcript_analysis_failed" });
   });
 });
 

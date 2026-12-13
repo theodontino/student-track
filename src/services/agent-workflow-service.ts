@@ -1,3 +1,5 @@
+import { createFeedbackGroupIntake } from "@/services/feedback-group-intake-service";
+import { runAfterClass } from "@/services/after-class-service";
 import { ApiError } from "@/lib/api-errors";
 import type { AgentOperation } from "@/lib/agent-operations";
 import { isBlockingFeedbackIntakeIssue } from "@/lib/feedback-intake-rules";
@@ -134,6 +136,28 @@ async function audit(operation: string, targetType: string, targetId: string) {
 }
 
 export async function runAgentOperation(input: AgentOperation) {
+  switch (input.operation) {
+    case "get_feedback_history":
+    case "review_feedback_recording":
+    case "list_due_commitments":
+    case "preview_reward_batch":
+    case "confirm_reward_batch":
+    case "get_class_rewards":
+    case "correct_step_encounter":
+    case "get_card_history":
+    case "get_collection_status":
+    case "record_commitment":
+    case "list_commitments":
+    case "record_commitment_stage":
+    case "save_checkpoint":
+    case "list_checkpoints":
+    case "get_checkpoint":
+    case "preview_reward":
+    case "confirm_reward":
+    case "reverse_reward":
+    case "list_rewards":
+      return runAfterClass(input);
+  }
   if (input.operation === "ingest_source_material" || input.operation === "capture_question"
     || input.operation === "confirm_capture_region" || input.operation === "revise_question_version"
     || input.operation === "record_question_responses" || input.operation === "query_questions"
@@ -261,6 +285,19 @@ export async function runAgentOperation(input: AgentOperation) {
         next: plan ? "get_plan" : intake ? intakeIssueCount ? "get_intake" : intake.status === "applied" ? "create_plan" : "confirm_intake" : "prepare_intake",
       };
     }) }, ["prepare_intake", "get_intake", "get_plan"]);
+  }
+
+  if (input.operation === "prepare_group_intake") {
+    if (input.source === "inbox" && !input.teacherAcknowledgedExternalProcessing) {
+      throw new ApiError("扫描收件箱前须向教师说明材料可能交给外部模型处理", 400, "invalid_request", false);
+    }
+    const { classes, sourceSummaries, unassigned } = await createFeedbackGroupIntake({
+      groupLessonId: input.groupLessonId, sessionCodes: input.sessionCodes,
+      files: input.source === "inbox" ? await filesFromInbox() : [],
+    });
+    const pending = unassigned.some(item => item.blocking !== false) || classes.some(item => item.issueCount > 0);
+    return response(input.operation, pending ? "needs_attention" : "completed",
+      { classes, sourceSummaries, unassigned }, ["get_intake", "confirm_intake"]);
   }
 
   if (input.operation === "prepare_intake") {

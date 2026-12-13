@@ -6,6 +6,13 @@
 
 ```mermaid
 erDiagram
+  AgentCheckpoint {
+    TEXT jobId PK
+    INTEGER revision PK
+    TEXT requestKey
+    TEXT snapshot
+    DATETIME createdAt
+  }
   Attendance {
     TEXT id PK
     TEXT sessionId FK
@@ -59,6 +66,12 @@ erDiagram
     TEXT sessionId FK
     TEXT beforeSnapshot
     TEXT afterSnapshot
+    DATETIME createdAt
+  }
+  CommitmentMilestone {
+    TEXT commitmentId PK,FK
+    TEXT stage PK
+    TEXT reference
     DATETIME createdAt
   }
   Communication {
@@ -258,6 +271,23 @@ erDiagram
     DATETIME approvedAt
     DATETIME exportedAt
   }
+  FeedbackRecordingReview {
+    TEXT itemId PK,FK
+    TEXT recordingId PK,FK
+    INTEGER itemRevision PK
+    DATETIME recordingUpdatedAt PK
+    TEXT decision
+    DATETIME createdAt
+  }
+  FeedbackTextRevision {
+    TEXT itemId PK,FK
+    INTEGER revision PK
+    TEXT reviewMode
+    TEXT finalText
+    TEXT finalTextHash
+    TEXT status
+    DATETIME savedAt
+  }
   GenerationRecord {
     TEXT id PK
     TEXT taskType
@@ -437,6 +467,11 @@ erDiagram
     TEXT changeNote
     DATETIME createdAt
   }
+  RecordingTranscript {
+    TEXT recordingId PK,FK
+    TEXT transcript
+    DATETIME createdAt
+  }
   ReportSelectionSnapshot {
     TEXT id PK
     TEXT reportKind
@@ -445,6 +480,16 @@ erDiagram
     TEXT denominatorMode
     TEXT dataFingerprint
     TEXT snapshotSummaryJson
+    DATETIME createdAt
+  }
+  RewardEntry {
+    TEXT id PK
+    TEXT studentId FK
+    TEXT period
+    TEXT sourceKey
+    TEXT ruleSnapshot
+    INTEGER points
+    TEXT reversalOf UK
     DATETIME createdAt
   }
   Semester {
@@ -557,7 +602,26 @@ erDiagram
     DATETIME updatedAt
     DATETIME committedAt
   }
+  StepCardAssignment {
+    TEXT sessionId PK,FK
+    TEXT assignmentId PK
+    TEXT studentId
+    TEXT cardId
+    INTEGER atomicNumber
+    TEXT assignedAt
+    TEXT replacedAt
+    TEXT returnedAt
+    TEXT issuedAt
+    INTEGER sourceRevision
+  }
   StepElementEncounter {
+    INTEGER teacherRevision
+    TEXT teacherEditHistory
+    TEXT assignmentId
+    INTEGER sourceRevision
+    INTEGER segmentIndex
+    INTEGER segmentOffsetMs
+    TEXT deletedAt
     TEXT id PK
     TEXT sessionId FK
     TEXT studentId FK
@@ -695,6 +759,14 @@ erDiagram
     DATETIME approvedAt
     DATETIME completedAt
     DATETIME updatedAt
+  }
+  TeachingCommitment {
+    TEXT id PK
+    TEXT sourceKey UK
+    TEXT studentId FK
+    TEXT action
+    TEXT dueDate
+    DATETIME createdAt
   }
   TeachingMemory {
     TEXT id PK
@@ -846,6 +918,7 @@ erDiagram
   ClassSession ||--o{ LessonQuestionShortlistItem : "targetSessionId"
   ClassSession ||--o{ SessionRecording : "sessionId"
   ClassSession ||--o{ StepBridgeTransfer : "sessionId"
+  ClassSession ||--o{ StepCardAssignment : "sessionId"
   ClassSession ||--o{ StepElementEncounter : "sessionId"
   ClassSession ||--o| GroupLessonSession : "sessionId"
   Communication o|--o{ DraftRecord : "communicationId"
@@ -868,6 +941,8 @@ erDiagram
   FeedbackPlanItem o|--o{ FeedbackAttachment : "planItemId"
   FeedbackPlanItem o|--o{ GenerationRecord : "feedbackPlanItemId"
   FeedbackPlanItem o|--o{ TeacherTask : "planItemId"
+  FeedbackPlanItem ||--o{ FeedbackRecordingReview : "itemId"
+  FeedbackPlanItem ||--o{ FeedbackTextRevision : "itemId"
   GenerationRecord o|--o{ FeedbackPlanItem : "selectedGenerationId"
   GenerationRecord o|--o{ GenerationRecord : "parentGenerationId"
   GroupLesson ||--o{ GroupLessonRevision : "groupLessonId"
@@ -898,7 +973,9 @@ erDiagram
   Semester ||--o{ StudentClassEnrollment : "semesterId"
   SessionRecording o|--o{ Event : "recordingId"
   SessionRecording o|--o{ StepElementEncounter : "recordingId"
+  SessionRecording ||--o{ FeedbackRecordingReview : "recordingId"
   SessionRecording ||--o{ SessionRecordingSegment : "recordingId"
+  SessionRecording ||--o| RecordingTranscript : "recordingId"
   SourceMaterial ||--o{ QuestionCaptureDraft : "materialId"
   SourceMaterial ||--o{ QuestionSourceAppearance : "materialId"
   Student o|--o{ FeedbackPlanItem : "studentId"
@@ -909,14 +986,17 @@ erDiagram
   Student ||--o{ Communication : "studentId"
   Student ||--o{ CommunicationPreferenceCandidate : "studentId"
   Student ||--o{ Event : "studentId"
+  Student ||--o{ RewardEntry : "studentId"
   Student ||--o{ SessionMetric : "studentId"
   Student ||--o{ StudentClassEnrollment : "studentId"
   Student ||--o{ StudentLabel : "studentId"
   Student ||--o{ StudentPhoto : "studentId"
   Student ||--o{ StudentQuestionResponse : "studentId"
   Student ||--o{ TeacherObservation : "studentId"
+  Student ||--o{ TeachingCommitment : "studentId"
   Student ||--o| CommunicationPreference : "studentId"
   TeacherObservation ||--o{ TeacherObservationSource : "observationId"
+  TeachingCommitment ||--o{ CommitmentMilestone : "commitmentId"
   WeComHandoffPackage o|--o{ CommunicationRevision : "handoffPackageId"
   WeComHandoffPackage o|--o{ DraftRecord : "handoffPackageId"
   WeComImportOperation o|--o{ WeComMessageReceipt : "operationId"
@@ -925,6 +1005,18 @@ erDiagram
 ```
 
 ## 模型字段
+
+### AgentCheckpoint
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `jobId` | `TEXT` | 是 | PK |
+| `revision` | `INTEGER` | 是 | PK |
+| `requestKey` | `TEXT` | 是 |  |
+| `snapshot` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`jobId + requestKey`、`jobId + revision`。
 
 ### Attendance
 
@@ -1009,6 +1101,17 @@ erDiagram
 | `afterSnapshot` | `TEXT` | 是 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
+
+### CommitmentMilestone
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `commitmentId` | `TEXT` | 是 | PK, FK |
+| `stage` | `TEXT` | 是 | PK |
+| `reference` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`commitmentId + stage`。
 
 ### Communication
 
@@ -1264,6 +1367,33 @@ erDiagram
 
 复合唯一约束：`planId + studentId`。
 
+### FeedbackRecordingReview
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `itemId` | `TEXT` | 是 | PK, FK |
+| `recordingId` | `TEXT` | 是 | PK, FK |
+| `itemRevision` | `INTEGER` | 是 | PK |
+| `recordingUpdatedAt` | `DATETIME` | 是 | PK |
+| `decision` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`itemId + recordingId + itemRevision + recordingUpdatedAt`。
+
+### FeedbackTextRevision
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `itemId` | `TEXT` | 是 | PK, FK |
+| `revision` | `INTEGER` | 是 | PK |
+| `reviewMode` | `TEXT` | 是 |  |
+| `finalText` | `TEXT` | 是 |  |
+| `finalTextHash` | `TEXT` | 否 |  |
+| `status` | `TEXT` | 是 |  |
+| `savedAt` | `DATETIME` | 是 |  |
+
+复合唯一约束：`itemId + revision`。
+
 ### GenerationRecord
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -1506,6 +1636,15 @@ erDiagram
 
 复合唯一约束：`questionId + versionNumber`。
 
+### RecordingTranscript
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `recordingId` | `TEXT` | 是 | PK, FK |
+| `transcript` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+
 ### ReportSelectionSnapshot
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -1519,6 +1658,21 @@ erDiagram
 | `snapshotSummaryJson` | `TEXT` | 是 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
+
+### RewardEntry
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 是 | FK |
+| `period` | `TEXT` | 是 |  |
+| `sourceKey` | `TEXT` | 是 |  |
+| `ruleSnapshot` | `TEXT` | 是 |  |
+| `points` | `INTEGER` | 是 |  |
+| `reversalOf` | `TEXT` | 否 | unique |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`studentId + period + sourceKey`。
 
 ### Semester
 
@@ -1662,10 +1816,34 @@ erDiagram
 
 复合唯一约束：`direction + transferId + revision`。
 
+### StepCardAssignment
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `sessionId` | `TEXT` | 是 | PK, FK |
+| `assignmentId` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 否 |  |
+| `cardId` | `TEXT` | 是 |  |
+| `atomicNumber` | `INTEGER` | 是 |  |
+| `assignedAt` | `TEXT` | 是 |  |
+| `replacedAt` | `TEXT` | 否 |  |
+| `returnedAt` | `TEXT` | 否 |  |
+| `issuedAt` | `TEXT` | 否 |  |
+| `sourceRevision` | `INTEGER` | 是 |  |
+
+复合唯一约束：`sessionId + assignmentId`。
+
 ### StepElementEncounter
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
 |---|---|---|---|
+| `teacherRevision` | `INTEGER` | 是 | default: 0 |
+| `teacherEditHistory` | `TEXT` | 是 | default: '[]' |
+| `assignmentId` | `TEXT` | 否 |  |
+| `sourceRevision` | `INTEGER` | 是 | default: 0 |
+| `segmentIndex` | `INTEGER` | 否 |  |
+| `segmentOffsetMs` | `INTEGER` | 否 |  |
+| `deletedAt` | `TEXT` | 否 |  |
 | `id` | `TEXT` | 是 | PK |
 | `sessionId` | `TEXT` | 是 | FK |
 | `studentId` | `TEXT` | 否 | FK |
@@ -1845,6 +2023,18 @@ erDiagram
 | `approvedAt` | `DATETIME` | 否 |  |
 | `completedAt` | `DATETIME` | 否 |  |
 | `updatedAt` | `DATETIME` | 是 |  |
+
+
+### TeachingCommitment
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `sourceKey` | `TEXT` | 是 | unique |
+| `studentId` | `TEXT` | 是 | FK |
+| `action` | `TEXT` | 是 |  |
+| `dueDate` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 
 ### TeachingMemory

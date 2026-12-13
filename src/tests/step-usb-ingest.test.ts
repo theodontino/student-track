@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
 import { getStepSessionBundle, listStepInboxSessions } from "@/services/step-inbox-service";
@@ -10,7 +10,16 @@ import { ingestStepUsbBundleDir } from "@/services/step-usb-ingest-service";
 
 const tempDirs: string[] = [];
 
-afterEach(() => {
+let semesterId = "";
+let studentId = "";
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  if (semesterId) {
+    await prisma.classSession.deleteMany({ where: { semesterId } });
+    await prisma.student.deleteMany({ where: { id: studentId } });
+    await prisma.class.deleteMany({ where: { semesterId } });
+    await prisma.semester.deleteMany({ where: { id: semesterId } });
+  }
   while (tempDirs.length) {
     const dir = tempDirs.pop();
     if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
@@ -23,12 +32,14 @@ describe("step-usb-ingest-service & step-inbox-service", () => {
     const semester = await prisma.semester.create({
       data: { name: `USB测试学期-${suffix}`, startDate: "2026-09-01", endDate: "2027-01-31" },
     });
+    semesterId = semester.id;
     const cls = await prisma.class.create({
       data: { semesterId: semester.id, code: `U-${suffix.slice(-4)}`, name: "USB联调班" },
     });
     const student = await prisma.student.create({
       data: { name: "张三", studentId: `test-stu-${suffix}`, gender: "男" },
     });
+    studentId = student.id;
     await prisma.studentClassEnrollment.create({
       data: { studentId: student.id, semesterId: semester.id, classId: cls.id, rosterStatus: "ACTIVE" },
     });
@@ -47,6 +58,7 @@ describe("step-usb-ingest-service & step-inbox-service", () => {
 
     const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "step-usb-bundle-"));
     tempDirs.push(bundleDir);
+    vi.stubEnv("STUDENT_TRACK_MEDIA_ROOT", path.join(bundleDir, "media"));
     const stepSessionId = `step-sess-${suffix}`;
     const sessDir = path.join(bundleDir, stepSessionId);
     const audioDir = path.join(sessDir, "audio");
@@ -76,6 +88,8 @@ describe("step-usb-ingest-service & step-inbox-service", () => {
               cardId: "card-79",
               atomicNumber: 79,
               symbol: "Au",
+              assignedAt: "2026-12-07T02:10:00Z",
+              replacedAt: "2026-12-07T02:16:00Z",
               drawType: "initial",
             },
           ],
@@ -143,6 +157,8 @@ describe("step-usb-ingest-service & step-inbox-service", () => {
     expect(inbox[0].elementEncounterCount).toBe(1);
 
     const bundle = await getStepSessionBundle(session.id, prisma);
+    expect(bundle.cardAssignments).toMatchObject([{ studentId: student.id, assignmentId: "assign-1" }]);
+    expect(bundle.stepElementEncounters[0]).toMatchObject({ segmentIndex: 1, segmentOffsetMs: 42500 });
     expect(bundle.stepElementEncounters).toHaveLength(1);
     expect(bundle.stepElementEncounters[0].elementSymbol).toBe("Au");
     expect(bundle.stepElementEncounters[0].audioOffsetMs).toBe(42500);
@@ -155,5 +171,38 @@ describe("step-usb-ingest-service & step-inbox-service", () => {
     expect(agentList.state).toBe("completed");
     const agentBundle = await runAgentOperation({ operation: "get_step_session_bundle", sessionId: session.id });
     expect(agentBundle.state).toBe("completed");
+
+    // An expired assignment cannot claim a later contact. Cardless observations remain valid.
+    const revised = JSON.parse(snapshot);
+    const contacts = revised.session.elements.encounters;
+    contacts.push({ ...contacts[0], id: "test-expired", recordedAt: "2026-12-07T02:17:00Z" });
+    contacts.push({ id: "test-no-card", studentID: "local-stu-1", recordedAt: "2026-12-07T02:18:00Z" });
+    const updatedBytes = Buffer.from(JSON.stringify(revised));
+    fs.writeFileSync(path.join(sessDir, "snapshot.json"), updatedBytes);
+    const manifestPath = path.join(bundleDir, "bundle-manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    Object.assign(manifest.sessions[0].files[0], {
+      byteCount: updatedBytes.length, sha256: createHash("sha256").update(updatedBytes).digest("hex"),
+    });
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    await prisma.stepElementEncounter.update({
+      where: { sessionId_encounterId: { sessionId: session.id, encounterId: "enc-1" } },
+      data: { sourceRevision: 2, knowledgePointName: "合成修订" },
+    });
+    await ingestStepUsbBundleDir({ bundleDir, targetSessionId: session.id }, prisma);
+    const checked = await getStepSessionBundle(session.id, prisma);
+    expect(checked.stepElementEncounters).toMatchObject([
+      { studentId: student.id, sourceRevision: 2, knowledgePointName: "合成修订" },
+      { studentId: null, encounterId: "test-expired" },
+      { studentId: student.id, assignmentId: null },
+    ]);
+    const correction = { operation: "correct_step_encounter", sessionId: session.id, encounterId: "test-expired",
+      expectedSourceRevision: 1, expectedTeacherRevision: 0, teacherConfirmed: true, studentId, knowledgePointName: "合成更正" } as const;
+    await runAgentOperation(correction);
+    expect((await runAgentOperation(correction)).resource).toMatchObject({ duplicate: true });
+    await ingestStepUsbBundleDir({ bundleDir, targetSessionId: session.id }, prisma);
+    expect((await runAgentOperation({ operation: "get_card_history", sessionId: session.id })).resource)
+      .toMatchObject({ unresolved: [] });
+    expect(await prisma.rewardEntry.count({ where: { studentId } })).toBe(0);
   });
 });

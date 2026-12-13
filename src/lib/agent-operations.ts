@@ -1,3 +1,4 @@
+import { afterClassCatalog, afterClassOps } from "@/lib/contracts/after-class-ops";
 import { z } from "zod";
 import packageMetadata from "../../package.json";
 import { GroupProgressIntentSchema, SessionCreationRequestKeySchema } from "@/lib/contracts/session-creation";
@@ -55,8 +56,8 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("get_script_library"), semesterId: id, sessionCode: id.optional() }),
   z.object({ operation: z.literal("get_transcript_workspace"), sessionId: id, draftId: id.optional() }),
   z.object({ operation: z.literal("list_session_recordings"), sessionId: id }),
-  z.object({ operation: z.literal("get_session_recording"), recordingId: id }),
-  z.object({ operation: z.literal("process_session_recording"), recordingId: id, teacherAcknowledgedExternalProcessing: z.literal(true) }),
+  z.object({ operation: z.literal("get_session_recording"), recordingId: id, includeTranscript: z.boolean().optional() }),
+  z.object({ operation: z.literal("process_session_recording"), recordingId: id, transcribeOnly: z.boolean().optional(), teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("step_usb_status") }),
   z.object({ operation: z.literal("step_usb_pull_and_ingest"), date: date.optional(), targetSessionId: id.optional() }),
   z.object({ operation: z.literal("step_usb_push_preset"), sessionId: id }),
@@ -107,6 +108,8 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("get_teacher_task"), taskId: id }),
   z.object({ operation: z.literal("set_teacher_task_status"), taskId: id, status: z.enum(["pending", "completed", "cancelled"]), expectedUpdatedAt: z.iso.datetime() }),
   z.object({ operation: z.literal("list_work"), semesterId: id, classId: id.optional(), sessionCode: id.optional(), limit: z.number().int().min(1).max(50).optional() }),
+  z.object({ operation: z.literal("prepare_group_intake"), groupLessonId: id, sessionCodes: z.array(id).min(1).max(20),
+    source: z.enum(["inbox", "existing_facts"]), teacherAcknowledgedExternalProcessing: z.boolean().optional() }),
   z.object({ operation: z.literal("prepare_intake"), sessionCode: id, source: z.enum(["inbox", "existing_facts"]), runId: id.optional(), teacherAcknowledgedExternalProcessing: z.boolean().optional() }),
   z.object({ operation: z.literal("get_intake"), runId: id }),
   z.object({ operation: z.literal("confirm_intake"), runId: id, studentIds: z.array(id).min(1).max(200) }),
@@ -128,6 +131,7 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("pause_generation"), planId: id }),
   z.object({ operation: z.literal("continue_generation"), planId: id, teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("retry_generation"), planId: id, itemIds: z.array(id).min(1).max(200).optional(), teacherAcknowledgedExternalProcessing: z.literal(true) }),
+  ...afterClassOps,
   ...questionBankAgentOpSchemas,
 ]);
 
@@ -159,6 +163,7 @@ export const agentCapabilities = {
     internal_error: "read the current resource by ID before deciding whether to retry; report diagnosticId if present",
   },
   operations: [
+    ...afterClassCatalog,
     { name: "list_semesters", input: {}, effect: "read", next: ["create_semester", "get_semester", "list_classes", "list_students", "list_sessions", "list_work"] },
     { name: "get_semester", input: { semesterId: "required" }, effect: "read", next: ["update_semester", "create_class", "list_classes", "list_students", "list_sessions"] },
     { name: "get_class", input: { classId: "required" }, effect: "read class profile, counts and edit fingerprint", next: ["update_class", "list_students"] },
@@ -183,8 +188,8 @@ export const agentCapabilities = {
     { name: "get_script_library", input: { semesterId: "required", sessionCode: "optional current session" }, effect: "read semester public material and recommended lesson number", next: ["get_group_lesson", "get_session"] },
     { name: "get_transcript_workspace", input: { sessionId: "required", draftId: "optional" }, effect: "read confirmed transcript facts and one draft with original text", next: ["analyze_transcript", "save_transcript_edits", "review_transcript_draft"] },
     { name: "list_session_recordings", input: { sessionId: "required regular class session" }, effect: "read archived lesson recordings and processing states without audio bytes", next: ["get_session_recording", "process_session_recording"] },
-    { name: "get_session_recording", input: { recordingId: "required" }, effect: "read one archived recording manifest, processing state and review draft identity", next: ["process_session_recording", "get_transcript_workspace"] },
-    { name: "process_session_recording", input: { recordingId: "required ready or failed recording", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "transcribe and analyze archived audio into a reviewable teaching-information draft; original audio remains archived", next: ["get_session_recording", "get_transcript_workspace", "review_transcript_draft"] },
+    { name: "get_session_recording", input: { includeTranscript: "optional: return saved text with segment offsets", recordingId: "required" }, effect: "read one archived recording manifest, processing state and review draft identity", next: ["process_session_recording", "get_transcript_workspace"] },
+    { name: "process_session_recording", input: { transcribeOnly: "true to skip model analysis", recordingId: "required ready, transcribed or failed recording", teacherAcknowledgedExternalProcessing: "true after teacher authorization" }, effect: "transcribe and analyze archived audio into a reviewable teaching-information draft; original audio remains archived", next: ["get_session_recording", "get_transcript_workspace", "review_transcript_draft"] },
     { name: "step_usb_status", input: {}, effect: "inspect connected Android STEP device via adb and available outbox dates", next: ["step_usb_pull_and_ingest", "list_step_inbox_sessions"] },
     { name: "step_usb_pull_and_ingest", input: { date: "optional YYYY-MM-DD (defaults to latest)", targetSessionId: "optional ST session ID for unlinked classroom" }, effect: "pull daily STEP classroom bundle + segmented audio + element encounters over USB, verify SHA-256, and ingest idempotently into ST", next: ["list_step_inbox_sessions", "get_step_session_bundle", "list_drafts"] },
     { name: "step_usb_push_preset", input: { sessionId: "required regular class session ID" }, effect: "generate and push a STEP classroom preset JSON to the connected Android STEP inbox via USB", next: ["step_usb_status", "list_step_inbox_sessions"] },
@@ -235,6 +240,7 @@ export const agentCapabilities = {
     { name: "get_teacher_task", input: { taskId: "required" }, effect: "read task details and revision", next: ["set_teacher_task_status"] },
     { name: "set_teacher_task_status", input: { taskId: "required", status: "pending | completed | cancelled", expectedUpdatedAt: "timestamp from get_teacher_task" }, effect: "change task state if its revision is current; same-state retry is stable", next: ["get_teacher_task"] },
     { name: "list_work", input: { semesterId: "required", classId: "optional", sessionCode: "optional", limit: "1..50" }, effect: "read", next: ["prepare_intake", "get_intake", "get_plan"] },
+    { name: "prepare_group_intake", input: { groupLessonId: "required", sessionCodes: "1..20 linked sessions", source: "inbox | existing_facts", teacherAcknowledgedExternalProcessing: "true for inbox" }, effect: "route shared intake to separate class runs and report unassigned materials without creating plans", next: ["get_intake", "confirm_intake"] },
     { name: "prepare_intake", input: { sessionCode: "required", source: "inbox | existing_facts", runId: "optional existing run ID", teacherAcknowledgedExternalProcessing: "true when scanning inbox" }, effect: "create or reuse material run; no fact confirmation", next: ["get_intake", "confirm_intake"] },
     { name: "get_intake", input: { runId: "required" }, effect: "read", next: ["confirm_intake", "create_plan"] },
     { name: "confirm_intake", input: { runId: "required", studentIds: "explicit active roster IDs" }, effect: "confirm only an issue-free run and its explicit recipient scope", next: ["create_plan"] },

@@ -50,7 +50,7 @@ export async function listStepInboxSessions(
       OR: [
         { stepBridgeTransfers: { some: {} } },
         { recordings: { some: {} } },
-        { stepElementEncounters: { some: {} } },
+        { stepElementEncounters: { some: { deletedAt: null } } },
       ],
     },
     orderBy: [{ date: "desc" }, { createdAt: "desc" }],
@@ -97,7 +97,7 @@ export async function listStepInboxSessions(
           segments: { select: { durationMs: true } },
         },
       },
-      _count: { select: { stepElementEncounters: true } },
+      _count: { select: { stepElementEncounters: { where: { deletedAt: null } } } },
     },
   });
 
@@ -212,11 +212,13 @@ export async function getStepSessionBundle(
           },
         },
       },
+      cardAssignments: { orderBy: { assignedAt: "asc" } },
       stepElementEncounters: {
+        where: { deletedAt: null },
         orderBy: { occurredAt: "asc" },
         select: {
           id: true,
-          encounterId: true,
+          encounterId: true, assignmentId: true, segmentIndex: true, segmentOffsetMs: true, sourceRevision: true, teacherRevision: true,
           studentId: true,
           studentNumber: true,
           studentName: true,

@@ -163,8 +163,14 @@ export async function patchFeedbackPlanItem(
     : undefined;
 
   return db.feedbackPlanItem.update({
-    where: { id, ...(patch.expectedItemRevision ? { itemRevision: item.itemRevision } : {}) },
+    where: { id, itemRevision: item.itemRevision, status: item.status },
     data: {
+      ...(item.finalText && finalTextChanged ? {
+        textHistory: { create: {
+          revision: item.itemRevision, reviewMode: item.reviewMode, finalText: item.finalText,
+          finalTextHash: item.finalTextHash, status: item.status, savedAt: item.updatedAt,
+        } },
+      } : {}),
       compositionSnapshot: json(nextComposition),
       auditSnapshot: json(audit),
       finalText,
@@ -177,7 +183,7 @@ export async function patchFeedbackPlanItem(
     },
     include: { tasks: true },
   }).catch((error: unknown) => {
-    if (patch.expectedItemRevision && error && typeof error === "object" && "code" in error && error.code === "P2025") {
+    if (error && typeof error === "object" && "code" in error && error.code === "P2025") {
       throw new ApiError("反馈计划条目已被其他操作更新", 409, "conflict", false);
     }
     throw error;

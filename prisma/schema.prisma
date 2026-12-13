@@ -82,6 +82,8 @@ model StudentLabel {
 
 // 1. 学生基础档案
 model Student {
+  commitments TeachingCommitment[]
+  rewards RewardEntry[]
   id        String   @id @default(cuid())
   name      String
   studentId String   @unique
@@ -399,6 +401,7 @@ model Semester {
 
 // 7. 课次记录（v0.2 重构：编码体系 + 班级 + 学期序号）
 model ClassSession {
+  cardAssignments StepCardAssignment[]
   id             String   @id @default(cuid())
   code           String   @unique         // YYYYMMDDNN，全局唯一标识
   creationRequestKey String? @unique       // 新建课次请求幂等键；旧课次为空
@@ -488,6 +491,8 @@ model StepBridgeTransfer {
 // STEP 等课堂采集端上传的课次录音档案。原始媒体长期保存在受控文件目录，
 // 数据库只保存课次关系、完整性元数据和可恢复处理状态。
 model SessionRecording {
+  feedbackReviews FeedbackRecordingReview[]
+  transcription RecordingTranscript?
   id                  String   @id @default(cuid())
   sessionId           String
   sourceType          String   @default("step")
@@ -519,6 +524,13 @@ model SessionRecording {
 
 // 7b. STEP Elements 课内元素卡发放/回收/观察记录（挂课次、学生与可选录音时间轴）
 model StepElementEncounter {
+  teacherRevision Int @default(0)
+  teacherEditHistory String @default("[]")
+  assignmentId String?
+  sourceRevision Int @default(0)
+  segmentIndex Int?
+  segmentOffsetMs Int?
+  deletedAt String?
   id            String   @id @default(cuid())
   sessionId     String
   studentId     String?
@@ -895,6 +907,8 @@ model FeedbackPlanBatch {
 }
 
 model FeedbackPlanItem {
+  textHistory FeedbackTextRevision[]
+  recordingReviews FeedbackRecordingReview[]
   id                   String   @id @default(cuid())
   planId               String
   studentId            String?
@@ -1407,4 +1421,94 @@ model ReportSelectionSnapshot {
 
   @@index([reportKind, createdAt])
   @@index([dataFingerprint])
+}
+
+model RecordingTranscript {
+  recordingId String @id
+  recording SessionRecording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+  transcript String
+  createdAt DateTime @default(now())
+}
+
+model TeachingCommitment {
+  id String @id @default(cuid())
+  sourceKey String @unique
+  studentId String
+  student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  action String
+  dueDate String
+  createdAt DateTime @default(now())
+  milestones CommitmentMilestone[]
+  @@index([studentId, dueDate])
+}
+
+model CommitmentMilestone {
+  commitmentId String
+  commitment TeachingCommitment @relation(fields: [commitmentId], references: [id], onDelete: Cascade)
+  stage String
+  reference String
+  createdAt DateTime @default(now())
+  @@id([commitmentId, stage])
+}
+
+model AgentCheckpoint {
+  jobId String
+  revision Int
+  requestKey String
+  snapshot String
+  createdAt DateTime @default(now())
+  @@id([jobId, revision])
+  @@unique([jobId, requestKey])
+}
+
+model StepCardAssignment {
+  sessionId String
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  assignmentId String
+  studentId String?
+  cardId String
+  atomicNumber Int
+  assignedAt String
+  replacedAt String?
+  returnedAt String?
+  issuedAt String?
+  sourceRevision Int
+  @@id([sessionId, assignmentId])
+}
+
+model RewardEntry {
+  id String @id @default(cuid())
+  studentId String
+  student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  period String
+  sourceKey String
+  ruleSnapshot String
+  points Int
+  reversalOf String? @unique
+  createdAt DateTime @default(now())
+  @@unique([studentId, period, sourceKey])
+}
+
+model FeedbackTextRevision {
+  itemId String
+  item FeedbackPlanItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  revision Int
+  reviewMode String
+  finalText String
+  finalTextHash String?
+  status String
+  savedAt DateTime
+  @@id([itemId, revision])
+}
+
+model FeedbackRecordingReview {
+  itemId String
+  item FeedbackPlanItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  recordingId String
+  recording SessionRecording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+  itemRevision Int
+  recordingUpdatedAt DateTime
+  decision String
+  createdAt DateTime @default(now())
+  @@id([itemId, recordingId, itemRevision, recordingUpdatedAt])
 }

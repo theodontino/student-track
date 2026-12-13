@@ -163,18 +163,24 @@ export async function ingestStepUsbBundleDir(
       stSessionId = String(parsedResult.session?.id ?? stSessionId ?? "");
       const receipt = await receiveStepClassroomResult(parsedResult, db);
       transferStatus = receipt.status;
+      if (receipt.status === "needs_attention") {
+        results.push({ stepSessionId: entry.sessionId, stSessionId, title: entry.title, transferStatus,
+          recordingId: null, audioSegmentsIngested: 0, encountersIngested: 0, warning: receipt.resultCode ?? "课堂结果待核验" });
+        continue;
+      }
       await db.stepBridgeTransfer.updateMany({
         where: { direction: "from_step", transferId, revision },
         data: { channel: "android_usb", bundleSha256 },
       });
     } else if (!stSessionId && entry.classCode) {
-      const matched = await db.classSession.findFirst({
+      const matches = await db.classSession.findMany({
+        take: 2,
         where: { date: manifest.date, class: { code: entry.classCode }, type: "REGULAR" },
         orderBy: { createdAt: "desc" },
         select: { id: true },
       });
-      if (matched) stSessionId = matched.id;
-      else warning = "课堂未绑定 ST 预置且当日同班号无课次，已跳过自动归属";
+      if (matches.length === 1) stSessionId = matches[0]!.id;
+      else warning = "课堂未绑定 ST 预置且当日同班号无唯一课次，已跳过自动归属";
     }
 
     // 2. Ingest segmented audio into SessionRecording + SessionRecordingSegment
@@ -240,6 +246,11 @@ export async function ingestStepUsbBundleDir(
       const localStudentById = new Map(studentsArr.map((s) => [s.id, s]));
       const assignmentsArr: Array<{
         assignmentId: string;
+        studentID: string;
+        assignedAt?: string;
+        issuedAt?: string | null;
+        replacedAt?: string | null;
+        returnedAt?: string | null;
         cardId?: string;
         atomicNumber?: number;
         symbol?: string;
@@ -260,28 +271,23 @@ export async function ingestStepUsbBundleDir(
         recordedAt?: string;
         occurredAt?: string;
         endedAt?: string | null;
-        audioAnchor?: { monotonicTimeSec?: number; offsetSec?: number } | null;
+        audioAnchor?: { segmentIndex?: number; monotonicTimeSec?: number; offsetSec?: number } | null;
         endedAudioAnchor?: { monotonicTimeSec?: number; offsetSec?: number } | null;
         audioOffsetSec?: number;
         deletedAt?: string | null;
       }> = Array.isArray(sessionObj.elements?.encounters) ? sessionObj.elements.encounters : [];
 
-      const activeEncounters = encounters.filter((e) => !e.deletedAt);
-      const studentNumbers = Array.from(
-        new Set(
-          activeEncounters
-            .map((e) => {
-              const sid = e.studentID ?? e.studentId;
-              return sid ? localStudentById.get(sid)?.studentNumber : undefined;
-            })
-            .filter((v): v is string => Boolean(v)),
-        ),
-      );
-      const stStudents = studentNumbers.length
-        ? await db.student.findMany({ where: { studentId: { in: studentNumbers } }, select: { id: true, studentId: true } })
-        : [];
-      const stStudentByNumber = new Map(stStudents.map((s) => [s.studentId, s.id]));
-
+      const sessionId = stSessionId;
+      const session = await db.classSession.findUniqueOrThrow({ where: { id: sessionId } });
+      const roster = session.classId ? await db.studentClassEnrollment.findMany({
+        where: { classId: session.classId, semesterId: session.semesterId, rosterStatus: "ACTIVE" },
+        select: { student: { select: { studentId: true, id: true } } },
+      }) : [];
+      const byNumber = new Map(roster.map(({ student }) => [student.studentId, student.id]));
+      const resolve = (sid?: string) => {
+        const number = sid && localStudentById.get(sid)?.studentNumber;
+        return number ? byNumber.get(number) ?? null : null;
+      };
       const toAnchorMs = (anchor?: { monotonicTimeSec?: number; offsetSec?: number } | null, fallbackSec?: number) => {
         if (typeof anchor?.monotonicTimeSec === "number") return Math.round(anchor.monotonicTimeSec * 1000);
         if (typeof anchor?.offsetSec === "number") return Math.round(anchor.offsetSec * 1000);
@@ -289,51 +295,70 @@ export async function ingestStepUsbBundleDir(
         return null;
       };
 
-      for (const enc of activeEncounters) {
-        const sid = enc.studentID ?? enc.studentId;
-        const localStu = sid ? localStudentById.get(sid) : undefined;
-        const stStudentId = localStu?.studentNumber ? stStudentByNumber.get(localStu.studentNumber) ?? null : null;
-        const assign = enc.assignmentId ? assignmentById.get(enc.assignmentId) : undefined;
-        const startMs = toAnchorMs(enc.audioAnchor, enc.audioOffsetSec);
-        const endMs = toAnchorMs(enc.endedAudioAnchor);
-        const endedAt = typeof enc.endedAt === "string" && enc.endedAt.trim() ? enc.endedAt : null;
-        const kpName = typeof enc.knowledgePointNameSnapshot === "string" && enc.knowledgePointNameSnapshot.trim()
-          ? enc.knowledgePointNameSnapshot.trim()
-          : null;
-
-        await db.stepElementEncounter.upsert({
-          where: { sessionId_encounterId: { sessionId: stSessionId, encounterId: enc.id } },
-          update: {
-            studentId: stStudentId,
-            recordingId,
-            endedAt,
-            knowledgePointName: kpName,
-            audioOffsetMs: startMs,
-            endedAudioOffsetMs: endMs,
-          },
-          create: {
-            sessionId: stSessionId,
-            studentId: stStudentId,
-            studentNumber: localStu?.studentNumber ?? null,
-            studentName: localStu?.name ?? null,
-            stepSessionId: entry.sessionId,
-            transferId,
-            encounterId: enc.id,
-            elementNumber: Number(assign?.atomicNumber ?? enc.elementNumber ?? 0),
-            elementSymbol: String(assign?.symbol ?? enc.elementSymbol ?? "?"),
-            elementName: String(enc.elementName ?? ""),
-            action: String(enc.action ?? "marked"),
-            cardUid: enc.cardUid ?? assign?.cardId ?? null,
-            occurredAt: String(enc.recordedAt ?? enc.occurredAt ?? entry.completedAt),
-            endedAt,
-            knowledgePointName: kpName,
-            recordingId,
-            audioOffsetMs: startMs,
-            endedAudioOffsetMs: endMs,
-          },
-        });
-        encountersIngested += 1;
-      }
+      await db.$transaction(async tx => {
+        for (const card of assignmentsArr) {
+          if (!card.assignmentId || !card.cardId || !card.atomicNumber || !card.assignedAt) continue;
+          const key = { sessionId, assignmentId: card.assignmentId };
+          const where = { sessionId_assignmentId: key };
+          const old = await tx.stepCardAssignment.findUnique({ where });
+          const studentId = resolve(card.studentID);
+          if (old && (old.studentId !== studentId || old.cardId !== card.cardId || old.assignedAt !== card.assignedAt)) {
+            warning = "分配历史冲突，保留原归属";
+            assignmentById.delete(card.assignmentId);
+            continue;
+          }
+          if (old && old.sourceRevision >= revision) {
+            assignmentById.set(card.assignmentId, { ...card, replacedAt: old.replacedAt, returnedAt: old.returnedAt });
+            continue;
+          }
+          const dates = { returnedAt: card.returnedAt ?? null, replacedAt: card.replacedAt ?? null,
+            issuedAt: card.issuedAt ?? null, sourceRevision: revision };
+          await tx.stepCardAssignment.upsert({ where, update: dates, create: {
+            ...key, ...dates, studentId, cardId: card.cardId, atomicNumber: card.atomicNumber, assignedAt: card.assignedAt,
+          } });
+        }
+        for (const enc of encounters) {
+          const sid = enc.studentID ?? enc.studentId;
+          const card = enc.assignmentId ? assignmentById.get(enc.assignmentId) : undefined;
+          const occurredAt = enc.recordedAt ?? enc.occurredAt ?? entry.completedAt;
+          const time = Date.parse(occurredAt);
+          const valid = !enc.assignmentId || (card && card.studentID === sid &&
+            (!card.assignedAt || Date.parse(card.assignedAt) <= time) &&
+            (!card.replacedAt || time < Date.parse(card.replacedAt)));
+          const studentId = valid ? resolve(sid) : null;
+          if (!studentId) warning = "部分巡堂记录的学生或分配待核验";
+          const key = { sessionId, encounterId: enc.id };
+          const where = { sessionId_encounterId: key };
+          const old = await tx.stepElementEncounter.findUnique({ where });
+          if (old?.teacherRevision) {
+            if (old.sourceRevision < revision) warning = "巡堂记录已有教师更正，保留更正并等待核对";
+            continue;
+          }
+          if (old && (old.studentId !== studentId || old.stepSessionId !== entry.sessionId || old.occurredAt !== occurredAt)) {
+            warning = "巡堂历史冲突，保留原记录";
+            continue;
+          }
+          if (old && old.sourceRevision >= revision) continue;
+          const local = sid ? localStudentById.get(sid) : undefined;
+          const data = {
+            sourceRevision: revision, deletedAt: enc.deletedAt ?? null, endedAt: enc.endedAt ?? null,
+            recordingId: recordingId ?? old?.recordingId ?? null,
+            audioOffsetMs: toAnchorMs(enc.audioAnchor, enc.audioOffsetSec),
+            endedAudioOffsetMs: toAnchorMs(enc.endedAudioAnchor),
+            segmentIndex: enc.audioAnchor?.segmentIndex ?? null,
+            segmentOffsetMs: toAnchorMs(null, enc.audioAnchor?.offsetSec),
+            knowledgePointName: enc.knowledgePointNameSnapshot?.trim() || null,
+          };
+          await tx.stepElementEncounter.upsert({ where, update: data, create: {
+            ...key, ...data, studentId, occurredAt, assignmentId: enc.assignmentId,
+            studentNumber: local?.studentNumber, studentName: local?.name, stepSessionId: entry.sessionId, transferId,
+            elementNumber: card?.atomicNumber ?? enc.elementNumber ?? 0,
+            elementSymbol: card?.symbol ?? enc.elementSymbol ?? "?", elementName: enc.elementName ?? "",
+            action: enc.action ?? "marked", cardUid: enc.cardUid ?? card?.cardId,
+          } });
+          if (!enc.deletedAt) encountersIngested++;
+        }
+      });
     }
 
     results.push({
