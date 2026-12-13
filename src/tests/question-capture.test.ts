@@ -1,3 +1,4 @@
+import { AgentOperationSchema } from "@/lib/agent-operations";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -236,7 +237,7 @@ describe("question-capture & chem-qb import", () => {
     expect(q3Parsed!.hasSharedStem).toBe(true);
     expect(q3Parsed!.sharedStemText).toContain("实验室制取氯气");
     expect(q3Parsed!.analysisStatus).toBe("pending_supplement");
-    expect(q3Parsed!.regions).toHaveLength(2);
+    expect(q3Parsed!.regions).toHaveLength(3); // Shared stem and both question pages.
 
     // Repeat ingest is idempotent by SHA-256
     const ingDup = await ingestSourceMaterial({
@@ -247,9 +248,12 @@ describe("question-capture & chem-qb import", () => {
     expect(ingDup.deduplicated).toBe(true);
     expect(ingDup.material.id).toBe(ing1.material.id);
 
+    expect(await captureQuestionFromMaterial({ materialId: ing1.material.id, questionNo: "3" }))
+      .toMatchObject({ integrity: "incomplete" });
+    const diagram = await storeQuestionAsset(page1Png, "diagram_crop", "image/png");
     // Capture Q3 -> stitched cross-page image & pending_supplement
     const cap1 = await captureQuestionFromMaterial({
-      materialId: ing1.material.id,
+      materialId: ing1.material.id, diagramAssetIds: [diagram.id],
       questionNo: "第 3 题",
     });
     expect(cap1.status).toBe("captured");
@@ -278,13 +282,16 @@ describe("question-capture & chem-qb import", () => {
     const pdfB = buildTestPdf([[{ x: 60, y: 740, text: "1. 将氯气通入紫色石蕊试液中，观察现象。" }]]);
     const ingB = await ingestSourceMaterial({ title: "试卷B", mimeType: "application/pdf", buffer: pdfB });
     const capSimilar = await captureQuestionFromMaterial({ materialId: ingB.material.id, questionNo: "1" });
-    expect(capSimilar.status).toBe("captured");
-    if (capSimilar.status === "captured") {
-      expect(capSimilar.question.id).not.toBe(cap1.question.id);
+    expect(capSimilar).toMatchObject({ status: "needs_manual_region", integrity: "incomplete" });
+    await ingestSourceMaterial({ title: "试卷B", mimeType: "application/pdf", buffer: pdfB, pageImages: [page1Png] });
+    const repaired = await captureQuestionFromMaterial({ materialId: ingB.material.id, questionNo: "1" });
+    expect(repaired.status).toBe("captured");
+    if (repaired.status === "captured") {
+      expect(repaired.question.id).not.toBe(cap1.question.id);
     }
 
     const pdfC = buildTestPdf([[{ x: 60, y: 740, text: "5. 氯气通入石蕊试液（复用题）。" }]]);
-    const ingC = await ingestSourceMaterial({ title: "试卷C", mimeType: "application/pdf", buffer: pdfC });
+    const ingC = await ingestSourceMaterial({ title: "试卷C", mimeType: "application/pdf", buffer: pdfC, pageImages: [page1Png] });
     const capShared = await captureQuestionFromMaterial({
       materialId: ingC.material.id,
       questionNo: "5",
@@ -332,7 +339,7 @@ describe("question-capture & chem-qb import", () => {
 
     const respCrop = await storeQuestionAsset(await makePng(50, 50, { r: 10, g: 10, b: 10 }), "response_crop", "image/png");
     await expect(reviseQuestionVersion({
-      questionId: cap.question.id,
+      questionId: cap.question.id, expectedVersionId: cap.version.id,
       changeKind: "ocr_correction",
       originalImageAssetId: respCrop.id,
     })).rejects.toThrow(StudentAnswerLeakError);
@@ -358,6 +365,7 @@ describe("question-capture & chem-qb import", () => {
       overrides: { stemText: "初始OCR：H2O2 分解", answerText: "2H₂O₂ = 2H₂O + O₂↑" },
     });
     expect(confirmed.status).toBe("captured");
+    if (confirmed.status !== "captured") return;
     expect(confirmed.version.versionNumber).toBe(1);
     expect(confirmed.version.analysisStatus).toBe("pending_supplement");
     expect(confirmed.version.originalImageAssetId).toBeTruthy();
@@ -367,12 +375,16 @@ describe("question-capture & chem-qb import", () => {
 
     // OCR correction creates v2 while preserving v1 immutably
     const revised = await reviseQuestionVersion({
-      questionId: confirmed.question.id,
+      questionId: confirmed.question.id, expectedVersionId: confirmed.version.id,
       changeKind: "ocr_correction",
       stemText: "纠错后：2H₂O₂ 在 MnO₂ 催化下分解",
       analysisText: "MnO₂ 作催化剂加快反应速率。",
       changeNote: "修正分子式下标并补解析",
     });
+    const stale = { questionId: confirmed.question.id, expectedVersionId: confirmed.version.id,
+      changeKind: "ocr_correction" as const, stemText: "过期修订" };
+    await expect(reviseQuestionVersion(stale)).rejects.toThrow(/版本已变化/);
+    expect(AgentOperationSchema.safeParse({ ...stale, operation: "revise_question_version", createdBy: "teacher" }).success).toBe(false);
     expect(revised.version.versionNumber).toBe(2);
     expect(revised.version.changeKind).toBe("ocr_correction");
     expect(revised.question.currentVersionId).toBe(revised.version.id);

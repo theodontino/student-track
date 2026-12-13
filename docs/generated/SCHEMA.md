@@ -483,6 +483,8 @@ erDiagram
     DATETIME createdAt
   }
   RewardEntry {
+    TEXT settlementId FK
+    TEXT sourceEventId UK
     TEXT id PK
     TEXT studentId FK
     TEXT period
@@ -491,6 +493,15 @@ erDiagram
     INTEGER points
     TEXT reversalOf UK
     DATETIME createdAt
+  }
+  RewardSettlement {
+    TEXT id PK
+    TEXT classId
+    TEXT period
+    TEXT ruleVersion
+    TEXT ruleSnapshot
+    TEXT previewHash UK
+    DATETIME confirmedAt
   }
   Semester {
     TEXT id PK
@@ -685,6 +696,7 @@ erDiagram
     DATETIME deletedAt
   }
   StudentQuestionResponse {
+    TEXT requestHash
     TEXT id PK
     TEXT idempotencyKey UK
     TEXT questionId FK
@@ -965,6 +977,7 @@ erDiagram
   QuestionVersion o|--o{ LessonQuestionShortlistItem : "pinnedVersionId"
   QuestionVersion o|--o{ QuestionUsageRecord : "questionVersionId"
   QuestionVersion ||--o{ StudentQuestionResponse : "questionVersionId"
+  RewardSettlement o|--o{ RewardEntry : "settlementId"
   Semester ||--o{ Class : "semesterId"
   Semester ||--o{ ClassGroup : "semesterId"
   Semester ||--o{ ClassSession : "semesterId"
@@ -1663,6 +1676,8 @@ erDiagram
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
 |---|---|---|---|
+| `settlementId` | `TEXT` | 否 | FK |
+| `sourceEventId` | `TEXT` | 否 | unique |
 | `id` | `TEXT` | 是 | PK |
 | `studentId` | `TEXT` | 是 | FK |
 | `period` | `TEXT` | 是 |  |
@@ -1673,6 +1688,20 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 复合唯一约束：`studentId + period + sourceKey`。
+
+### RewardSettlement
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `classId` | `TEXT` | 是 |  |
+| `period` | `TEXT` | 是 |  |
+| `ruleVersion` | `TEXT` | 是 |  |
+| `ruleSnapshot` | `TEXT` | 是 |  |
+| `previewHash` | `TEXT` | 是 | unique |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`classId + period`。
 
 ### Semester
 
@@ -1931,6 +1960,7 @@ erDiagram
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
 |---|---|---|---|
+| `requestHash` | `TEXT` | 否 |  |
 | `id` | `TEXT` | 是 | PK |
 | `idempotencyKey` | `TEXT` | 是 | unique |
 | `questionId` | `TEXT` | 是 | FK |

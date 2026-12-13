@@ -12,6 +12,8 @@ test("逐题矩阵按状态筛选、生成引用并打开原答", async ({ page 
     await db.batch([
       { sql: "INSERT INTO Question (id,currentVersionId,updatedAt) VALUES (?,?,CURRENT_TIMESTAMP)", args: [id, versionId] },
       { sql: "INSERT INTO QuestionVersion (id,questionId,versionNumber,changeKind,stemText,createdBy) VALUES (?,?,1,'initial_capture','合成题：褪色的原因','teacher')", args: [versionId, id] },
+      { sql: "INSERT INTO QuestionVersion (id,questionId,versionNumber,changeKind,stemText,createdBy) VALUES (?,?,2,'ocr_correction','修订后的题干','teacher')", args: [id+"-v2", id] },
+      { sql: "UPDATE Question SET currentVersionId=? WHERE id=?", args: [id+"-v2", id] },
       { sql: `INSERT INTO StudentQuestionResponse
           (id,idempotencyKey,questionId,questionVersionId,studentId,classId,sessionId,occurredAt,submissionStatus,assistLevel,outcome,classification,initialAnswerText,updatedAt)
           VALUES (?,?,?,?,?,?,?,'2026-07-01','submitted','prompted','correct','prompted_correct','合成原答：漂白',CURRENT_TIMESTAMP)`,
@@ -26,6 +28,7 @@ test("逐题矩阵按状态筛选、生成引用并打开原答", async ({ page 
     await expect(page.getByText(/^sel_/)).toBeVisible();
     await cell.click();
     await expect(page.getByText("题目证据与作答详情")).toBeVisible();
+    await expect(page.getByText("合成题：褪色的原因", { exact: true })).toBeVisible();
     await expect(page.getByText("合成原答：漂白").last()).toBeVisible();
   } finally {
     await db.execute({ sql: "DELETE FROM StudentQuestionResponse WHERE id=?", args: [id] });

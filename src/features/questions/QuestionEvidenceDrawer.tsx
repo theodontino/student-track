@@ -19,6 +19,7 @@ import type { QuestionDetailData, SeenSummaryEntry } from "./types";
 
 interface QuestionEvidenceDrawerProps {
   questionId: string | null;
+  focusedResponseId: string | null;
   focusedStudentId: string | null;
   sessions: SessionSummary[];
   activeSelectionRef: string | null;
@@ -29,6 +30,7 @@ interface QuestionEvidenceDrawerProps {
 export function QuestionEvidenceDrawer({
   questionId,
   focusedStudentId,
+  focusedResponseId,
   sessions,
   activeSelectionRef,
   onClose,
@@ -54,6 +56,7 @@ export function QuestionEvidenceDrawer({
       return;
     }
     let cancelled = false;
+    setDetail(null);
     setLoading(true);
     setError("");
     setShortlistNotice(null);
@@ -62,10 +65,11 @@ export function QuestionEvidenceDrawer({
       .then((data) => {
         if (cancelled) return;
         setDetail(data);
-        const preferred = focusedStudentId
+        const preferred = focusedResponseId ? data.responses.find(r => r.responseId === focusedResponseId) : focusedStudentId
           ? data.responses.find((r) => r.studentId === focusedStudentId)
-          : data.responses[0];
-        setSelectedResponseId(preferred?.responseId ?? data.responses[0]?.responseId ?? "");
+          : undefined;
+        if (focusedResponseId && !preferred) { setDetail(null); setError("原作答已不可用，请刷新报表"); return; }
+        setSelectedResponseId(preferred?.responseId ?? "");
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "读取题目详情失败");
@@ -74,7 +78,7 @@ export function QuestionEvidenceDrawer({
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [questionId, focusedStudentId]);
+  }, [questionId, focusedStudentId, focusedResponseId]);
 
   useEffect(() => {
     if (!targetSessionId && sessions.length > 0) {
@@ -85,7 +89,7 @@ export function QuestionEvidenceDrawer({
 
   const activeResponse = useMemo(() => {
     if (!detail) return null;
-    return detail.responses.find((r) => r.responseId === selectedResponseId) ?? detail.responses[0] ?? null;
+    return detail.responses.find((r) => r.responseId === selectedResponseId) ?? null;
   }, [detail, selectedResponseId]);
 
   const outdatedCount = useMemo(
@@ -107,7 +111,7 @@ export function QuestionEvidenceDrawer({
         body: JSON.stringify({
           targetSessionId,
           questionId: detail.id,
-          pinnedVersionId: detail.currentVersionId,
+          pinnedVersionId: currentVersion?.id ?? detail.currentVersionId,
           selectionReason: selectionReason.trim() || undefined,
           selectionSourceRef: activeSelectionRef || undefined,
         }),
@@ -141,7 +145,9 @@ export function QuestionEvidenceDrawer({
     }
   }
 
-  const currentVersion = detail?.currentVersion ?? null;
+  const currentVersion = activeResponse
+    ? detail?.versions.find(v => v.id === activeResponse.questionVersionId) ?? null
+    : detail?.currentVersion ?? null;
   const assetIds = [
     ...(currentVersion?.originalImageAssetId ? [currentVersion.originalImageAssetId] : []),
     ...(currentVersion?.diagramAssetIds ?? []),
@@ -157,9 +163,9 @@ export function QuestionEvidenceDrawer({
             <Card className="p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="info">当前 v{currentVersion?.versionNumber ?? 1}</Badge>
+                  <Badge tone="info">{activeResponse ? "作答时" : "当前"} v{currentVersion?.versionNumber ?? "缺失"}</Badge>
                   <Badge tone="neutral">{detail.subject} · {detail.level}</Badge>
-                  {detail.analysisStatus === "pending_supplement" ? (
+                  {currentVersion?.analysisStatus !== "complete" ? (
                     <Badge tone="warning">解析：待补</Badge>
                   ) : (
                     <Badge tone="success">解析完整</Badge>
@@ -214,8 +220,8 @@ export function QuestionEvidenceDrawer({
                     <img
                       key={assetId}
                       src={`/api/question-assets/${encodeURIComponent(assetId)}/content`}
-                      alt="题目原图或配图"
-                      className="max-h-56 rounded border border-[var(--color-border)] object-contain"
+                      alt="题目原图或配图（加载失败时请补录）"
+                      className="w-full h-auto rounded border border-[var(--color-border)] object-contain"
                     />
                   ))}
                 </div>
@@ -260,6 +266,7 @@ export function QuestionEvidenceDrawer({
                     onChange={(e) => setSelectedResponseId(e.target.value)}
                     aria-label="选择学生作答"
                   >
+                    <option value="">当前题面</option>
                     {detail.responses.map((r) => (
                       <option key={r.responseId} value={r.responseId}>
                         {r.studentName} · v{r.questionVersionNumber}{r.versionComparison.isOutdated ? "(旧版)" : ""} · {r.occurredAt}

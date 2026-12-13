@@ -13,8 +13,8 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const CapturePayloadSchema = CaptureQuestionOpSchema.omit({ operation: true });
-const ConfirmPayloadSchema = ConfirmCaptureRegionOpSchema.omit({ operation: true });
+const CapturePayloadSchema = CaptureQuestionOpSchema.omit({ operation: true, createdBy: true }).strict();
+const ConfirmPayloadSchema = ConfirmCaptureRegionOpSchema.omit({ operation: true, createdBy: true }).strict();
 
 export async function POST(request: NextRequest) {
   try {
@@ -30,10 +30,10 @@ export async function POST(request: NextRequest) {
         regions: parsed.regions,
         questionNo: parsed.questionNo,
         overrides: parsed.overrides,
-        createdBy: parsed.createdBy ?? "teacher",
+        createdBy: "teacher",
       });
       return NextResponse.json(result, {
-        status: result.deduplicated ? 200 : 201,
+        status: result.status !== "captured" ? 202 : result.deduplicated ? 200 : 201,
         headers: { "Cache-Control": "no-store" },
       });
     }
@@ -56,7 +56,7 @@ export async function POST(request: NextRequest) {
       answerOverride: parsed.answerOverride,
       analysisOverride: parsed.analysisOverride,
       diagramAssetIds: parsed.diagramAssetIds,
-      createdBy: parsed.createdBy ?? "teacher",
+      createdBy: "teacher",
     });
 
     const status = result.status === "needs_manual_region"

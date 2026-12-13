@@ -3,7 +3,7 @@ import type { AfterClassOp } from "@/lib/contracts/after-class-ops";
 import { prisma } from "@/lib/prisma";
 import { feedbackHistory, reviewFeedbackRecording } from "./feedback-recording-review-service";
 import { assertClassAvailable, assertSessionAvailable } from "./academic-scope-recycle-service";
-import { sha256 } from "./feedback-plan-audit";
+import { previewSettlement } from "./reward-settlement-service";
 
 function conflict(): never {
   throw new ApiError("版本或来源内容已变化，请读取当前记录后核对", 409, "conflict", false);
@@ -110,23 +110,6 @@ async function resume(jobId: string, revision?: number) {
     verifyBeforeRetry: reconciliation.filter(r => r.verify).map(r => r.ref) };
 }
 
-async function reward(input: Extract<AfterClassOp, { operation: "preview_reward" | "confirm_reward" }>) {
-  const { studentId, period, sourceKey, ruleVersion, base, multiplierBps } = input;
-  if (!await prisma.student.count({ where: { id: studentId } })) missing();
-  const points = Math.round(base * multiplierBps / 10000);
-  const ruleSnapshot = JSON.stringify({ ruleVersion, base, multiplierBps, rounding: "half_up" });
-  const key = { studentId, period, sourceKey: "award:" + sourceKey };
-  const preview = { ...key, ruleSnapshot, points };
-  const previewHash = sha256(JSON.stringify(preview));
-  if (input.operation === "preview_reward") return { ...preview, sourceKey, previewHash };
-  if (previewHash !== input.previewHash) conflict();
-  const row = await prisma.rewardEntry.upsert({
-    where: { studentId_period_sourceKey: key }, create: preview, update: {},
-  });
-  if (row.ruleSnapshot !== ruleSnapshot) conflict();
-  return row;
-}
-
 async function execute(input: AfterClassOp) {
   switch (input.operation) {
     case "get_feedback_history": return feedbackHistory(input);
@@ -225,46 +208,20 @@ async function execute(input: AfterClassOp) {
       if (row.reference !== reference) conflict();
       return row;
     }
-    case "preview_reward":
-    case "confirm_reward": return reward(input);
-    case "preview_reward_batch":
-    case "confirm_reward_batch": {
-      const receipts = [];
-      for (const item of input.items) {
-        const { studentId, sourceKey, period } = item;
-        try {
-          const entry = "previewHash" in item
-            ? await reward({ ...item, operation: "confirm_reward", teacherConfirmed: true })
-            : await reward({ ...item, operation: "preview_reward" });
-          receipts.push({ studentId, sourceKey, period, outcome: "previewHash" in entry ? "preview" : "posted", entry });
-        } catch (error) {
-          receipts.push({ studentId, sourceKey, period, outcome: error instanceof ApiError ? "conflict" : "verify_receipt" });
-        }
-      }
-      return { receipts, needsAttention: receipts.some(r => !["posted", "preview"].includes(r.outcome)) };
-    }
+    case "preview_reward": return previewSettlement({ classId: input.classId, period: input.period, ruleVersion: input.ruleVersion });
     case "get_class_rewards": {
       await assertClassAvailable(input.classId);
-      const rows = await prisma.studentClassEnrollment.findMany({
-        where: { classId: input.classId, rosterStatus: "ACTIVE" },
-        select: { student: { select: { id: true, name: true, rewards: {
-          where: { period: input.period }, select: { points: true, reversalOf: true },
-        } } } },
+      const ledger = { period: input.period, settlement: { classId: input.classId } };
+      const rows = await prisma.student.findMany({
+        where: { OR: [{ enrollments: { some: { classId: input.classId, rosterStatus: "ACTIVE" } } }, { rewards: { some: ledger } }] },
+        select: { id: true, name: true, rewards: { where: ledger, select: { points: true, reversalOf: true } } },
       });
-      return rows.map(({ student }) => ({
+      return rows.map(student => ({
         studentId: student.id, name: student.name, period: input.period,
         balance: student.rewards.reduce((n, entry) => n + entry.points, 0),
         reversals: student.rewards.filter(entry => entry.reversalOf).length,
         awards: student.rewards.filter(entry => !entry.reversalOf).length,
       }));
-    }
-    case "reverse_reward": {
-      const { studentId, entryId } = input;
-      const row = await prisma.rewardEntry.findFirst({ where: { id: entryId, studentId, reversalOf: null } });
-      if (!row) missing();
-      return prisma.rewardEntry.upsert({ where: { reversalOf: entryId }, update: {},
-        create: { studentId, period: row.period, sourceKey: "reverse:" + entryId, reversalOf: entryId,
-          points: -row.points, ruleSnapshot: row.ruleSnapshot } });
     }
     case "list_rewards": {
       const entries = await prisma.rewardEntry.findMany({

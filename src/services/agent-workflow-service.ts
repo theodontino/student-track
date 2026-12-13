@@ -140,8 +140,6 @@ export async function runAgentOperation(input: AgentOperation) {
     case "get_feedback_history":
     case "review_feedback_recording":
     case "list_due_commitments":
-    case "preview_reward_batch":
-    case "confirm_reward_batch":
     case "get_class_rewards":
     case "correct_step_encounter":
     case "get_card_history":
@@ -153,8 +151,6 @@ export async function runAgentOperation(input: AgentOperation) {
     case "list_checkpoints":
     case "get_checkpoint":
     case "preview_reward":
-    case "confirm_reward":
-    case "reverse_reward":
     case "list_rewards":
       return runAfterClass(input);
   }

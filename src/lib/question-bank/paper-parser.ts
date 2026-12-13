@@ -83,7 +83,7 @@ interface PdfTextItemLike {
 
 const LEAK_LINE_RE = /^(?:【\s*(?:学生作答|学生答案|我的答案|手写作答|批改|批改记录|订正|学生姓名)\s*】|(?:学生作答|学生答案|我的答案|手写作答|批改记录|订正结果|学生得分)\s*[：:])/;
 const LEAK_INLINE_RE = /\[STUDENT_RESPONSE\][\s\S]*?(?:\[\/STUDENT_RESPONSE\]|(?=\n\n)|$)/g;
-const DIAGRAM_HINT_RE = /(?:如图|图\s*\d+|装置图|示意图|流程图|曲线图|!\[图\d+\]\([^)]+\))/;
+const DIAGRAM_HINT_RE = /(?:如图|下图|右图|左图|下表|如表|图表|图\s*\d+|装置图|示意图|流程图|曲线图|!\[图\d+\]\([^)]+\))/;
 
 export function normalizeQuestionNo(raw: string): string {
   const trimmed = raw.trim();
@@ -461,11 +461,11 @@ function splitLinesIntoQuestions(lines: ParsedTextLine[], pages: ParsedPageInfo[
   }
 
   const sharedSet = new Set<number>();
-  const sharedTexts: { text: string; range: [number, number] | null; sectionIdx: number; anchorIdx: number }[] = [];
+  const sharedTexts: { lines: ParsedTextLine[]; text: string; range: [number, number] | null; sectionIdx: number; anchorIdx: number }[] = [];
   for (const sb of sharedBlocks) {
     for (let k = sb.startIdx; k < sb.endIdx; k += 1) sharedSet.add(k);
     const cleaned = lines.slice(sb.startIdx, sb.endIdx).map((l) => l.text.replace(SHARED_HEADER_RE, "").trim()).filter(Boolean).join("\n");
-    if (cleaned) sharedTexts.push({ text: cleaned, range: sb.range, sectionIdx: sb.sectionIdx, anchorIdx: sb.endIdx });
+    if (cleaned) sharedTexts.push({ lines: lines.slice(sb.startIdx, sb.endIdx), text: cleaned, range: sb.range, sectionIdx: sb.sectionIdx, anchorIdx: sb.endIdx });
   }
 
   const rawBlocks = accepted.map((item, pos) => {
@@ -501,12 +501,13 @@ function splitLinesIntoQuestions(lines: ParsedTextLine[], pages: ParsedPageInfo[
     const split = presplitBlock(rawClean.cleanText, fallback);
     const sharedClean = matchedShared ? sanitizeStudentAnswerLeak(matchedShared.text) : { cleanText: "", leakedMarkers: [] };
     leakedMarkersFound.push(...rawClean.leakedMarkers, ...sharedClean.leakedMarkers);
-    const regions = buildRegionsForLines(b.chunk, pages);
-    const pageNums = b.chunk.map((c) => c.page);
+    const sharedLines = matchedShared?.lines ?? [];
+    const regions = [...buildRegionsForLines(sharedLines, pages), ...buildRegionsForLines(b.chunk, pages)];
+    const pageNums = [...sharedLines, ...b.chunk].map((c) => c.page);
     const pageStart = Math.min(...pageNums);
     const pageEnd = Math.max(...pageNums);
     const diagramRefs = [...new Set([...`${sharedClean.cleanText}\n${rawClean.cleanText}`.matchAll(MD_IMG_RE)].map((m) => m[1]))];
-    if (diagramRefs.length === 0 && DIAGRAM_HINT_RE.test(split.stemText)) diagramRefs.push("inline_diagram_hint");
+    if (diagramRefs.length === 0 && DIAGRAM_HINT_RE.test(sharedClean.cleanText + "\n" + split.stemText)) diagramRefs.push("inline_diagram_hint");
     return {
       qSeq: pos + 1,
       questionNo: hasMajor ? String(b.num) : `(${b.num})`,
@@ -521,7 +522,7 @@ function splitLinesIntoQuestions(lines: ParsedTextLine[], pages: ParsedPageInfo[
       analysisStatus: split.analysisStatus,
       pageStart,
       pageEnd,
-      hasCrossPage: pageEnd > pageStart || regions.length > 1,
+      hasCrossPage: pageEnd > pageStart,
       hasSharedStem: Boolean(sharedClean.cleanText),
       regions,
       diagramRefs,

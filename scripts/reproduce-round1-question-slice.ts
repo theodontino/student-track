@@ -130,7 +130,9 @@ async function main() {
       pageImagesBase64: [assets.page1PngBuffer.toString("base64"), assets.page2PngBuffer.toString("base64")],
     });
     const material = ing.resource.material as { id: string; sha256: string };
-    const cap = await runCliCall(agentUrl, { operation: "capture_question", materialId: material.id, questionNo: "第 3 题", subject: "chemistry", level: "L2" });
+    const { storeQuestionAsset } = await import("../src/services/question-asset-storage");
+    const diagram = await storeQuestionAsset(assets.apparatusPngBuffer, "diagram_crop", "image/png");
+    const cap = await runCliCall(agentUrl, { operation: "capture_question", diagramAssetIds: [diagram.id], materialId: material.id, questionNo: "第 3 题", subject: "chemistry", level: "L2" });
     const q3 = cap.resource.question as { id: string };
     const v1 = cap.resource.version as { id: string; stemText: string; analysisStatus: string };
     const app = cap.resource.appearance as { id: string; hasCrossPage: boolean; hasSharedStem: boolean };
@@ -164,6 +166,7 @@ async function main() {
     assert.equal(dupCap.resource.deduplicated, true);
     const rev = await runCliCall(agentUrl, {
       operation: "revise_question_version",
+      expectedVersionId: v1.id,
       questionId: q3.id,
       changeKind: "ocr_correction",
       stemText: v1.stemText.replaceAll("品红溶夜", "品红溶液"),

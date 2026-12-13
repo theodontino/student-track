@@ -115,14 +115,14 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           answerOverride: input.answerOverride,
           analysisOverride: input.analysisOverride,
           diagramAssetIds: input.diagramAssetIds,
-          createdBy: input.createdBy ?? "agent",
+          createdBy: "agent",
         });
         if (result.status === "needs_manual_region") {
           return {
             operation: input.operation,
             state: "needs_attention" as const,
             resource: result,
-            next: ["confirm_capture_region"],
+            next: ["ingest_source_material", "confirm_capture_region"],
             retryable: false,
           };
         }
@@ -140,18 +140,17 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           regions: input.regions,
           questionNo: input.questionNo,
           overrides: input.overrides,
-          createdBy: input.createdBy ?? "agent",
+          createdBy: "agent",
         });
+        if (result.status !== "captured") return { operation: input.operation, state: "needs_attention" as const,
+          resource: result, next: ["ingest_source_material", "confirm_capture_region"], retryable: false };
         await audit(input.operation, "Question", result.question.id);
-        return completed(input.operation, result, [
-          "record_question_responses",
-          "get_question_detail",
-          "shortlist_question",
-        ]);
+        return completed(input.operation, result, ["record_question_responses", "get_question_detail", "shortlist_question"]);
       }
 
       case "revise_question_version": {
         const result = await reviseQuestionVersion({
+          expectedVersionId: input.expectedVersionId,
           questionId: input.questionId,
           changeKind: input.changeKind,
           stemText: input.stemText,
@@ -163,7 +162,7 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           originalImageAssetId: input.originalImageAssetId,
           diagramAssetIds: input.diagramAssetIds,
           changeNote: input.changeNote,
-          createdBy: input.createdBy ?? "agent",
+          createdBy: "agent",
         });
         await audit(input.operation, "Question", result.question.id);
         return completed(input.operation, result, ["get_question_detail", "query_questions"]);
@@ -185,7 +184,8 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
         const receipts = await recordQuestionResponses(mappedItems);
         const createdCount = receipts.filter((r) => r.status === "created").length;
         const deduplicatedCount = receipts.filter((r) => r.status === "deduplicated").length;
-        const errorCount = receipts.filter((r) => r.status === "error").length;
+        const conflictCount = receipts.filter(r => r.status === "conflict").length;
+        const errorCount = conflictCount + receipts.filter((r) => r.status === "error").length;
         if (createdCount > 0) {
           await audit(input.operation, "StudentQuestionResponse", receipts[0]?.responseId ?? "batch");
         }
@@ -199,7 +199,7 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           state,
           resource: {
             receipts,
-            summary: { total: receipts.length, createdCount, deduplicatedCount, errorCount },
+            summary: { total: receipts.length, createdCount, deduplicatedCount, conflictCount, errorCount },
           },
           next: ["query_questions", "get_question_detail", "get_question_matrix"],
           retryable: false,
@@ -271,10 +271,7 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
       }
 
       case "resolve_report_selection": {
-        const resolved = await resolveReportSelectionSnapshot(input.selectionId, {
-          authorizedStudentIds: input.authorizedStudentIds,
-          authorizedClassIds: input.authorizedClassIds,
-        });
+        const resolved = await resolveReportSelectionSnapshot(input.selectionId);
         return completed(input.operation, resolved, ["get_question_detail", "shortlist_question"]);
       }
     }

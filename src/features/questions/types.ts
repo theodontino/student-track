@@ -6,7 +6,7 @@ export type ResponseClassification =
   | "missing"
   | "unknown";
 
-export type SubmissionStatus = "submitted" | "missing" | "not_assigned";
+export type SubmissionStatus = "submitted" | "missing" | "not_assigned" | "not_collected";
 export type DenominatorMode = "submitted" | "assigned";
 export type QuestionVersionMode = "latest" | "all";
 
@@ -61,6 +61,8 @@ export interface MatrixCell extends ResponseLayersView {
 }
 
 export interface MatrixRow {
+  sessionId: string | null;
+  sessionCode: string | null;
   studentId: string;
   studentName: string;
   studentCode: string;
@@ -94,6 +96,8 @@ export interface MatrixColumn {
 }
 
 export interface MatrixSummary {
+  unknownCount: number;
+  ungradedCount: number;
   studentCount: number;
   questionCount: number;
   submittedCount: number;
@@ -221,7 +225,7 @@ export const CLASSIFICATION_META: Record<
   prompted_wrong: { label: "提示后仍错", shortLabel: "提示错", tone: "danger" },
   independent_wrong: { label: "独立答错", shortLabel: "独立错", tone: "danger" },
   missing: { label: "未交", shortLabel: "未交", tone: "warning" },
-  unknown: { label: "未布置/未知", shortLabel: "未布置", tone: "neutral" },
+  unknown: { label: "判定未知", shortLabel: "未知", tone: "neutral" },
 };
 
 export function formatRatePercent(rate: RateMetric): string {

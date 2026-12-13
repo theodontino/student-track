@@ -76,6 +76,8 @@ export const ResponseClassificationSchema = z.enum([
   "missing",
   "unknown",
 ]);
+export const MatrixClassificationSchema = z.union([ResponseClassificationSchema, z.enum(["not_collected", "not_assigned", "ungraded"])]);
+export type MatrixClassification = z.infer<typeof MatrixClassificationSchema>;
 export type ResponseClassification = z.infer<typeof ResponseClassificationSchema>;
 
 export const ShortlistStatusSchema = z.enum(["shortlisted", "removed"]);

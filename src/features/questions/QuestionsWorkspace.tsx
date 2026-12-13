@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge,
   Button,
@@ -50,7 +50,8 @@ export default function QuestionsWorkspace() {
   const [classId, setClassId] = useState("");
   const [studentId, setStudentId] = useState("");
   const [questionId, setQuestionId] = useState("");
-  const [classification, setClassification] = useState<"" | ResponseClassification>("");
+  type MatrixFilter = "" | ResponseClassification | "not_assigned" | "not_collected" | "ungraded";
+  const [classification, setClassification] = useState<MatrixFilter>("");
   const [versionMode, setVersionMode] = useState<QuestionVersionMode>("all");
   const [denominatorMode, setDenominatorMode] = useState<DenominatorMode>("submitted");
 
@@ -59,6 +60,7 @@ export default function QuestionsWorkspace() {
   const [error, setError] = useState("");
 
   const [drawerQuestionId, setDrawerQuestionId] = useState<string | null>(null);
+  const [drawerResponseId, setDrawerResponseId] = useState<string | null>(null);
   const [drawerStudentId, setDrawerStudentId] = useState<string | null>(null);
 
   const [selectionBusy, setSelectionBusy] = useState(false);
@@ -94,25 +96,31 @@ export default function QuestionsWorkspace() {
 
   const queryString = useMemo(() => {
     const sp = new URLSearchParams();
+    if (semesterId) sp.set("semesterId", semesterId);
     if (classId) sp.set("classIds", classId);
     if (studentId) sp.set("studentIds", studentId);
     if (questionId) sp.set("questionIds", questionId);
     if (classification) sp.set("classifications", classification);
     if (versionMode !== "all") sp.set("questionVersionMode", versionMode);
     return sp.toString();
-  }, [classId, studentId, questionId, classification, versionMode]);
+  }, [semesterId, classId, studentId, questionId, classification, versionMode]);
 
+  const requestId = useRef(0);
   const loadMatrix = useCallback(async () => {
+    const id = ++requestId.current;
+    setSelectionResult(null);
+    setMatrix(null);
+    setSelectionError("");
     setLoading(true);
     setError("");
     try {
       const url = queryString ? `/api/questions/matrix?${queryString}` : "/api/questions/matrix";
       const data = await requestJson<QuestionResponseMatrixResult>(url);
-      setMatrix(data);
+      if (id === requestId.current) setMatrix(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载逐题作答表失败");
+      if (id === requestId.current) setError(err instanceof Error ? err.message : "加载逐题作答表失败");
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }, [queryString]);
 
@@ -122,6 +130,7 @@ export default function QuestionsWorkspace() {
 
   async function handleCreateSelection() {
     if (!matrix) return;
+    const id = requestId.current;
     setSelectionBusy(true);
     setSelectionError("");
     setCopied(false);
@@ -133,19 +142,20 @@ export default function QuestionsWorkspace() {
           reportKind: "question_response_matrix",
           denominatorMode,
           filters: {
+            semesterId: semesterId || undefined,
             classIds: classId ? [classId] : [],
             studentIds: studentId ? [studentId] : [],
             questionIds: questionId ? [questionId] : [],
             classifications: classification ? [classification] : [],
             questionVersionMode: versionMode,
           },
-          selectedStudentIds: matrix.rows.map((r) => r.studentId),
+          selectedStudentIds: [...new Set(matrix.rows.map((r) => r.studentId))],
           selectedQuestionIds: matrix.columns.map((c) => c.questionId),
         }),
       });
-      setSelectionResult(created);
+      if (id === requestId.current) setSelectionResult(created);
     } catch (err) {
-      setSelectionError(err instanceof Error ? err.message : "生成选区引用失败");
+      if (id === requestId.current) setSelectionError(err instanceof Error ? err.message : "生成选区引用失败");
     } finally {
       setSelectionBusy(false);
     }
@@ -186,7 +196,7 @@ export default function QuestionsWorkspace() {
               <option value="submitted">引用口径：按已交</option>
               <option value="assigned">引用口径：按已布置</option>
             </Select>
-            <Button onClick={handleCreateSelection} disabled={selectionBusy || !matrix}>
+            <Button onClick={handleCreateSelection} disabled={selectionBusy || loading || !matrix?.rows.length || !matrix.columns.length}>
               {selectionBusy ? "生成中…" : "生成引用 (sel_)"}
             </Button>
           </div>
@@ -244,10 +254,13 @@ export default function QuestionsWorkspace() {
 
           <Select
             value={classification}
-            onChange={(e) => setClassification(e.target.value as "" | ResponseClassification)}
+            onChange={(e) => setClassification(e.target.value as MatrixFilter)}
             aria-label="按作答状态筛选"
           >
             <option value="">全部作答状态</option>
+            <option value="not_assigned">未布置</option>
+            <option value="not_collected">未采集</option>
+            <option value="ungraded">未评分</option>
             {(Object.keys(CLASSIFICATION_META) as ResponseClassification[]).map((key) => (
               <option key={key} value={key}>{CLASSIFICATION_META[key].label}</option>
             ))}
@@ -268,7 +281,8 @@ export default function QuestionsWorkspace() {
       {!loading && !error && matrix && (
         <QuestionMatrixTable
           matrix={matrix}
-          onSelectCell={(qId, sId) => {
+          onSelectCell={(qId, sId, responseId) => {
+            setDrawerResponseId(responseId ?? null);
             setDrawerQuestionId(qId);
             setDrawerStudentId(sId);
           }}
@@ -277,6 +291,7 @@ export default function QuestionsWorkspace() {
 
       <QuestionEvidenceDrawer
         questionId={drawerQuestionId}
+        focusedResponseId={drawerResponseId}
         focusedStudentId={drawerStudentId}
         sessions={sessions}
         activeSelectionRef={selectionResult?.selectionId ?? null}

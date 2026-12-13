@@ -134,6 +134,7 @@ describe("question bank agent ops & HTTP routes smoke", () => {
 
     await runAgentOperation(AgentOperationSchema.parse({
       operation: "revise_question_version",
+      expectedVersionId: (confirmed.resource as { version: { id: string } }).version.id,
       questionId,
       changeKind: "ocr_correction",
       stemText: "将 Cl2 通入品红溶液后褪色，加热后是否恢复？",

@@ -8,7 +8,9 @@ interface QuestionResponseDetailPanelProps {
 }
 
 export function QuestionResponseDetailPanel({ response }: QuestionResponseDetailPanelProps) {
-  const meta = CLASSIFICATION_META[response.classification];
+  const meta = response.submissionStatus === "not_assigned" ? { label: "未布置", tone: "neutral" as const }
+    : response.submissionStatus === "submitted" && response.gradingLayer.outcome === "ungraded"
+      ? { label: "未评分", tone: "neutral" as const } : CLASSIFICATION_META[response.classification];
   const { originalLayer, gradingLayer, aiDiagnosisLayer, teacherLayer } = response;
   const aiText = aiDiagnosisLayer === null || aiDiagnosisLayer === undefined
     ? null

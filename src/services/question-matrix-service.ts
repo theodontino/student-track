@@ -7,6 +7,7 @@ import {
   SubmissionStatusSchema,
   type AssistLevel,
   type Outcome,
+  type MatrixClassification,
   type ResponseClassification,
   type SubmissionStatus,
 } from "@/lib/contracts/question-bank";
@@ -28,11 +29,12 @@ export type QuestionVersionMode = "latest" | "all";
 export type EvidenceQuality = "has_explanation" | "option_only" | "image_only" | "missing_evidence";
 
 export interface QuestionResponseMatrixParams {
+  semesterId?: string;
   classIds?: string[];
   questionIds?: string[];
   studentIds?: string[];
   sessionIds?: string[];
-  classifications?: ResponseClassification[];
+  classifications?: MatrixClassification[];
   questionVersionMode?: QuestionVersionMode;
 }
 
@@ -50,8 +52,9 @@ export interface MatrixCell extends ResponseLayersView {
   questionVersionNumber: number | null;
   isOutdatedVersion: boolean;
   sessionId: string | null;
+  sourceAppearanceId: string | null;
   occurredAt: string | null;
-  submissionStatus: SubmissionStatus;
+  submissionStatus: SubmissionStatus | "not_collected";
   assistLevel: AssistLevel;
   outcome: Outcome;
   classification: ResponseClassification;
@@ -60,6 +63,8 @@ export interface MatrixCell extends ResponseLayersView {
 }
 
 export interface MatrixRow {
+  sessionId: string | null;
+  sessionCode: string | null;
   studentId: string;
   studentName: string;
   studentCode: string;
@@ -69,6 +74,9 @@ export interface MatrixRow {
 }
 
 export interface MatrixSummary {
+  aggregation: "latest_per_student_class_session_question";
+  ungradedCount: number;
+  unknownCount: number;
   studentCount: number;
   questionCount: number;
   submittedCount: number;
@@ -77,7 +85,7 @@ export interface MatrixSummary {
   independentCorrectRateBySubmitted: RateMetric;
   independentCorrectRateByAssigned: RateMetric;
   classificationCounts: Record<ResponseClassification, number>;
-  submissionStatusCounts: Record<SubmissionStatus, number>;
+  submissionStatusCounts: Record<SubmissionStatus | "not_collected", number>;
   evidenceCredibilitySummary: {
     totalSubmitted: number;
     withExplanationCount: number;
@@ -129,11 +137,12 @@ export interface MatrixColumn {
 
 export interface QuestionResponseMatrixResult {
   filters: {
+    semesterId?: string;
     classIds: string[];
     questionIds: string[];
     studentIds: string[];
     sessionIds: string[];
-    classifications: ResponseClassification[];
+    classifications: MatrixClassification[];
     questionVersionMode: QuestionVersionMode;
   };
   columns: MatrixColumn[];
@@ -191,12 +200,15 @@ export function computeMatrixSummary(
   questionIds: string[],
 ): MatrixSummary {
   const classificationCounts = emptyClassificationCounts();
-  const submissionStatusCounts: Record<SubmissionStatus, number> = {
+  const submissionStatusCounts: Record<SubmissionStatus | "not_collected", number> = {
     submitted: 0,
     missing: 0,
     not_assigned: 0,
+    not_collected: 0,
   };
 
+  let ungradedCount = 0;
+  let unknownCount = 0;
   let submittedCount = 0;
   let assignedCount = 0;
   let independentCorrectCount = 0;
@@ -218,8 +230,13 @@ export function computeMatrixSummary(
     for (const qId of questionIds) {
       const cell = row.cells[qId];
       if (!cell) continue;
-      classificationCounts[cell.classification] += 1;
       submissionStatusCounts[cell.submissionStatus] += 1;
+      if (cell.submissionStatus === "not_collected") continue;
+      if (cell.submissionStatus === "submitted" && cell.outcome === "ungraded") ungradedCount++;
+      else if (cell.submissionStatus === "submitted" && cell.classification === "unknown") unknownCount++;
+      if (cell.submissionStatus !== "not_assigned" && !(cell.submissionStatus === "submitted" && cell.outcome === "ungraded")) {
+        classificationCounts[cell.classification] += 1;
+      }
 
       if (isSubmittedResponse(cell.submissionStatus)) submittedCount += 1;
       if (isAssignedResponse(cell.submissionStatus)) assignedCount += 1;
@@ -250,6 +267,7 @@ export function computeMatrixSummary(
             insufficientStudentIds.push(row.studentId);
           } else if (cell.evidenceQuality === "image_only") {
             pcImageOnly += 1;
+            insufficientStudentIds.push(row.studentId);
           } else {
             pcMissingEvidence += 1;
             insufficientStudentIds.push(row.studentId);
@@ -268,7 +286,9 @@ export function computeMatrixSummary(
     .sort((a, b) => b.count - a.count || a.expression.localeCompare(b.expression));
 
   return {
-    studentCount: rows.length,
+    aggregation: "latest_per_student_class_session_question",
+    ungradedCount, unknownCount,
+    studentCount: new Set(rows.map(r => r.studentId)).size,
     questionCount: questionIds.length,
     submittedCount,
     assignedCount,
@@ -283,32 +303,33 @@ export function computeMatrixSummary(
       optionOnlyCount,
       imageOnlyCount,
       missingEvidenceCount,
-      insufficientEvidenceCount: optionOnlyCount + missingEvidenceCount,
+      insufficientEvidenceCount: optionOnlyCount + imageOnlyCount + missingEvidenceCount,
       promptedCorrectBreakdown: {
         total: pcTotal,
         withExplanationCount: pcExplained,
         optionOnlyCount: pcOptionOnly,
         imageOnlyCount: pcImageOnly,
         missingEvidenceCount: pcMissingEvidence,
-        insufficientEvidenceCount: pcOptionOnly + pcMissingEvidence,
-        explainedStudentIds,
-        insufficientStudentIds,
+        insufficientEvidenceCount: pcOptionOnly + pcImageOnly + pcMissingEvidence,
+        explainedStudentIds: normalizeIdList(explainedStudentIds),
+        insufficientStudentIds: normalizeIdList(insufficientStudentIds),
         commonInitialExpressions,
       },
     },
   };
 }
 
-function makeNotAssignedCell(questionId: string): MatrixCell {
+function makeUncollectedCell(questionId: string, sessionId: string | null): MatrixCell {
   return {
     responseId: null,
     questionId,
     questionVersionId: null,
     questionVersionNumber: null,
     isOutdatedVersion: false,
-    sessionId: null,
+    sessionId,
     occurredAt: null,
-    submissionStatus: "not_assigned",
+    sourceAppearanceId: null,
+    submissionStatus: "not_collected",
     assistLevel: "unknown",
     outcome: "ungraded",
     classification: "unknown",
@@ -348,8 +369,19 @@ export async function buildQuestionResponseMatrix(
   const classifications = Array.from(new Set(params.classifications ?? []));
   const questionVersionMode: QuestionVersionMode = params.questionVersionMode ?? "all";
 
+  const matches = (row: { submissionStatus: string; outcome: string; classification: string }) => {
+    const state = row.submissionStatus === "not_assigned" ? "not_assigned"
+      : row.submissionStatus === "submitted" && row.outcome === "ungraded" ? "ungraded"
+      : ResponseClassificationSchema.parse(row.classification);
+    return !classifications.length || classifications.includes(state);
+  };
   const rawResponses = await prisma.studentQuestionResponse.findMany({
     where: {
+      AND: [
+        ...(params.semesterId ? [{ OR: [{ class: { semesterId: params.semesterId } }, { session: { semesterId: params.semesterId } }] }] : []),
+        { OR: [{ classId: null }, { class: { deletedAt: null, semester: { deletedAt: null } } }] },
+        { OR: [{ sessionId: null }, { session: { semester: { deletedAt: null }, OR: [{ classId: null }, { class: { deletedAt: null } }] } }] },
+      ],
       ...(requestedQuestionIds.length > 0 ? { questionId: { in: requestedQuestionIds } } : {}),
       ...(classIds.length > 0 ? { classId: { in: classIds } } : {}),
       ...(studentIds.length > 0 ? { studentId: { in: studentIds } } : {}),
@@ -358,6 +390,7 @@ export async function buildQuestionResponseMatrix(
     include: {
       student: { select: { id: true, name: true, studentId: true } },
       class: { select: { id: true, name: true, code: true } },
+      session: { select: { code: true } },
       questionVersion: { select: { id: true, versionNumber: true } },
     },
     orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
@@ -379,7 +412,9 @@ export async function buildQuestionResponseMatrix(
 
   const questionMap = new Map(questions.map((q) => [q.id, q]));
 
-  // Collapse per (studentId, questionId): one entry per student-question in the same scope.
+  // Each lesson is a distinct observation. Later submissions supersede missing records only in that lesson.
+  const scopeKey = (r: { studentId: string; classId: string | null; sessionId: string | null }) =>
+    JSON.stringify([r.studentId, r.classId, r.sessionId]);
   const collapsedMap = new Map<string, {
     row: (typeof rawResponses)[number];
     attemptCount: number;
@@ -390,7 +425,7 @@ export async function buildQuestionResponseMatrix(
     if (questionVersionMode === "latest" && q?.currentVersionId && resp.questionVersionId !== q.currentVersionId) {
       continue;
     }
-    const key = `${resp.studentId}::${resp.questionId}`;
+    const key = `${scopeKey(resp)}::${resp.questionId}`;
     const prev = collapsedMap.get(key);
     collapsedMap.set(key, {
       row: resp,
@@ -399,6 +434,8 @@ export async function buildQuestionResponseMatrix(
   }
 
   const studentMetaMap = new Map<string, {
+    sessionId: string | null;
+    sessionCode: string | null;
     studentId: string;
     studentName: string;
     studentCode: string;
@@ -408,12 +445,12 @@ export async function buildQuestionResponseMatrix(
 
   for (const entry of collapsedMap.values()) {
     const { row } = entry;
-    const classification = ResponseClassificationSchema.parse(row.classification);
-    if (classifications.length > 0 && !classifications.includes(classification)) {
+    if (!matches(row) && !classifications.includes("not_collected")) {
       continue;
     }
-    if (!studentMetaMap.has(row.studentId)) {
-      studentMetaMap.set(row.studentId, {
+    if (!studentMetaMap.has(scopeKey(row))) {
+      studentMetaMap.set(scopeKey(row), {
+        sessionId: row.sessionId, sessionCode: row.session?.code ?? null,
         studentId: row.student.id,
         studentName: row.student.name,
         studentCode: row.student.studentId,
@@ -423,10 +460,14 @@ export async function buildQuestionResponseMatrix(
     }
   }
 
-  if (classifications.length === 0 && (classIds.length > 0 || studentIds.length > 0)) {
+  if ((!classifications.length || classifications.includes("not_collected")) && (classIds.length || studentIds.length || sessionIds.length || params.semesterId)) {
+    const sessions = await prisma.classSession.findMany({
+      where: { id: { in: sessionIds }, semester: { deletedAt: null } },
+      select: { id: true, code: true, classId: true, semesterId: true },
+    });
     const enrollments = await prisma.studentClassEnrollment.findMany({
       where: {
-        rosterStatus: "ACTIVE",
+        semesterId: params.semesterId, rosterStatus: "ACTIVE", class: { deletedAt: null }, semester: { deletedAt: null },
         ...(classIds.length > 0 ? { classId: { in: classIds } } : {}),
         ...(studentIds.length > 0 ? { studentId: { in: studentIds } } : {}),
       },
@@ -435,15 +476,18 @@ export async function buildQuestionResponseMatrix(
         class: { select: { id: true, name: true, code: true } },
       },
     });
+    const represented = new Set([...studentMetaMap.values()].map(r => JSON.stringify([r.studentId, r.classId])));
     for (const e of enrollments) {
-      if (!studentMetaMap.has(e.student.id)) {
-        studentMetaMap.set(e.student.id, {
-          studentId: e.student.id,
-          studentName: e.student.name,
-          studentCode: e.student.studentId,
-          classId: e.classId,
-          className: e.class.name ?? e.class.code,
-        });
+      const targets = sessionIds.length
+        ? sessions.filter(s => s.classId === e.classId && s.semesterId === e.semesterId)
+        : represented.has(JSON.stringify([e.studentId, e.classId])) ? [] : [null];
+      for (const session of targets) {
+        const meta = {
+          sessionId: session?.id ?? null, sessionCode: session?.code ?? null,
+          studentId: e.student.id, studentName: e.student.name, studentCode: e.student.studentId,
+          classId: e.classId, className: e.class.name ?? e.class.code,
+        };
+        if (!studentMetaMap.has(scopeKey(meta))) studentMetaMap.set(scopeKey(meta), meta);
       }
     }
   }
@@ -451,30 +495,32 @@ export async function buildQuestionResponseMatrix(
   const sortedStudents = Array.from(studentMetaMap.values()).sort((a, b) =>
     (a.className ?? "").localeCompare(b.className ?? "")
     || a.studentName.localeCompare(b.studentName)
-    || a.studentId.localeCompare(b.studentId));
+    || a.studentId.localeCompare(b.studentId) || (a.sessionCode ?? "").localeCompare(b.sessionCode ?? ""));
 
+  questions.sort((a,b) => a.id.localeCompare(b.id));
   const orderedQuestionIds = questions.map((q) => q.id);
 
   const rows: MatrixRow[] = sortedStudents.map((student) => {
     const cells: Record<string, MatrixCell> = {};
     for (const qId of orderedQuestionIds) {
       const q = questionMap.get(qId);
-      const collapsed = collapsedMap.get(`${student.studentId}::${qId}`);
+      const collapsed = collapsedMap.get(`${scopeKey(student)}::${qId}`);
       if (!collapsed) {
-        if (classifications.length === 0) {
-          cells[qId] = makeNotAssignedCell(qId);
+        if (!classifications.length || classifications.includes("not_collected")) {
+          cells[qId] = makeUncollectedCell(qId, student.sessionId);
         }
         continue;
       }
       const { row, attemptCount } = collapsed;
       const classification = ResponseClassificationSchema.parse(row.classification);
-      if (classifications.length > 0 && !classifications.includes(classification)) {
+      if (!matches(row)) {
         continue;
       }
       const submissionStatus = SubmissionStatusSchema.parse(row.submissionStatus);
       const layers = projectResponseLayers(row);
       cells[qId] = {
         responseId: row.id,
+        sourceAppearanceId: row.sourceAppearanceId,
         questionId: qId,
         questionVersionId: row.questionVersionId,
         questionVersionNumber: row.questionVersion.versionNumber,
@@ -495,7 +541,7 @@ export async function buildQuestionResponseMatrix(
       };
     }
     return { ...student, cells };
-  });
+  }).filter(row => !classifications.length || Object.keys(row.cells).length > 0);
 
   const columns: MatrixColumn[] = questions.map((q) => {
     const currentVersion = (q.currentVersionId
@@ -529,6 +575,7 @@ export async function buildQuestionResponseMatrix(
 
   return {
     filters: {
+      semesterId: params.semesterId,
       classIds,
       questionIds: requestedQuestionIds,
       studentIds,
@@ -592,92 +639,42 @@ function generateSelectionId(): string {
   return `sel_${suffix}`;
 }
 
-async function computeSelectionFingerprint(
-  filters: QuestionResponseMatrixResult["filters"],
-  questionIds: string[],
-): Promise<string> {
-  const effectiveQIds = normalizeIdList(
-    questionIds.length > 0 ? questionIds : filters.questionIds,
-  );
-  const [questions, responses] = await Promise.all([
-    effectiveQIds.length > 0
-      ? prisma.question.findMany({
-        where: { id: { in: effectiveQIds } },
-        select: {
-          id: true,
-          currentVersionId: true,
-          updatedAt: true,
-          versions: { select: { id: true, versionNumber: true }, orderBy: { versionNumber: "asc" } },
-        },
-        orderBy: { id: "asc" },
-      })
-      : Promise.resolve([]),
-    prisma.studentQuestionResponse.findMany({
-      where: {
-        ...(effectiveQIds.length > 0 ? { questionId: { in: effectiveQIds } } : {}),
-        ...(filters.classIds.length > 0 ? { classId: { in: filters.classIds } } : {}),
-        ...(filters.studentIds.length > 0 ? { studentId: { in: filters.studentIds } } : {}),
-        ...(filters.sessionIds.length > 0 ? { sessionId: { in: filters.sessionIds } } : {}),
-        ...(filters.classifications.length > 0
-          ? { classification: { in: filters.classifications } }
-          : {}),
-      },
-      select: {
-        id: true,
-        questionId: true,
-        questionVersionId: true,
-        studentId: true,
-        classId: true,
-        sessionId: true,
-        occurredAt: true,
-        submissionStatus: true,
-        assistLevel: true,
-        outcome: true,
-        classification: true,
-        initialAnswerText: true,
-        revisedAnswerText: true,
-        promptsJson: true,
-        score: true,
-        maxScore: true,
-        teacherComment: true,
-        aiDiagnosisJson: true,
-        updatedAt: true,
-      },
-      orderBy: { id: "asc" },
-    }),
-  ]);
+function selectionFingerprint(snapshot: QuestionResponseMatrixResult) {
+  return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+}
 
-  const payload = {
-    filters,
-    questions: questions.map((q) => ({
-      id: q.id,
-      currentVersionId: q.currentVersionId,
-      versions: q.versions,
-    })),
-    responses: responses.map((r) => ({
-      ...r,
-      updatedAt: r.updatedAt.toISOString(),
-    })),
-  };
+function selectedIds(requested: string[] | undefined, available: string[]) {
+  const ids = normalizeIdList(requested ?? available);
+  const allowed = new Set(available);
+  if (!ids.length || ids.some(id => !allowed.has(id))) throw new ServiceError("选区为空或超出原报表范围", 400);
+  return ids;
+}
 
-  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+function projectSelection(matrix: QuestionResponseMatrixResult, students: string[], questions: string[]) {
+  const rows = matrix.rows.filter(r => students.includes(r.studentId)).map(r => ({
+    ...r, cells: Object.fromEntries(Object.entries(r.cells).filter(([id]) => questions.includes(id))),
+  })).filter(r => !matrix.filters.classifications.length || Object.keys(r.cells).length > 0);
+  const filters = { ...matrix.filters, studentIds: students, questionIds: questions,
+    classIds: normalizeIdList(rows.flatMap(r => r.classId ? [r.classId] : [])),
+    sessionIds: matrix.filters.sessionIds.length ? normalizeIdList(rows.flatMap(r => r.sessionId ? [r.sessionId] : [])) : [] };
+  return filterMatrixByRows({ ...matrix, filters, columns: matrix.columns.filter(c => questions.includes(c.questionId)) }, rows);
 }
 
 export async function createReportSelectionSnapshot(
   params: CreateSelectionSnapshotParams = {},
 ): Promise<SelectionSnapshotRecordView> {
-  const reportKind = (params.reportKind ?? "question_response_matrix").trim() || "question_response_matrix";
+  const reportKind = z.literal("question_response_matrix").parse(params.reportKind ?? "question_response_matrix");
   const denominatorMode = denominatorModeSchema.parse(params.denominatorMode ?? "submitted");
 
   const matrix = await buildQuestionResponseMatrix(params.filters ?? {});
-  const selectedStudentIds = params.selectedStudentIds?.length
-    ? normalizeIdList(params.selectedStudentIds)
-    : matrix.rows.map((r) => r.studentId);
-  const selectedQuestionIds = params.selectedQuestionIds?.length
-    ? normalizeIdList(params.selectedQuestionIds)
-    : matrix.columns.map((c) => c.questionId);
-
-  const dataFingerprint = await computeSelectionFingerprint(matrix.filters, selectedQuestionIds);
+  const selectedStudentIds = selectedIds(params.selectedStudentIds, matrix.rows.map(r => r.studentId));
+  const selectedQuestionIds = selectedIds(params.selectedQuestionIds, matrix.columns.map(c => c.questionId));
+  const snapshot = projectSelection(matrix, selectedStudentIds, selectedQuestionIds);
+  if (snapshot.summary.studentCount !== selectedStudentIds.length) throw new ServiceError("所选学生在选定题目中无匹配记录", 400);
+  if (selectedQuestionIds.some(id => !snapshot.rows.some(row => row.cells[id]))) {
+    throw new ServiceError("所选题目在选区内没有匹配单元格", 400);
+  }
+  const dataFingerprint = selectionFingerprint(snapshot);
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const id = generateSelectionId();
@@ -693,7 +690,7 @@ export async function createReportSelectionSnapshot(
           }),
           denominatorMode,
           dataFingerprint,
-          snapshotSummaryJson: JSON.stringify(matrix),
+          snapshotSummaryJson: JSON.stringify(snapshot),
         },
       });
       return {
@@ -704,7 +701,7 @@ export async function createReportSelectionSnapshot(
         selectedStudentIds,
         selectedQuestionIds,
         filters: matrix.filters,
-        snapshot: matrix,
+        snapshot,
         createdAt: created.createdAt.toISOString(),
       };
     } catch (error) {
@@ -759,13 +756,13 @@ function buildChangeSummary(
   if (!changed) return [];
   const diffs: string[] = [];
   if (original.summary.submittedCount !== current.summary.submittedCount) {
-    diffs.push(`已交人数: ${original.summary.submittedCount} -> ${current.summary.submittedCount}`);
+    diffs.push(`已交人次: ${original.summary.submittedCount} -> ${current.summary.submittedCount}`);
   }
   if (original.summary.assignedCount !== current.summary.assignedCount) {
-    diffs.push(`已布置人数: ${original.summary.assignedCount} -> ${current.summary.assignedCount}`);
+    diffs.push(`已布置人次: ${original.summary.assignedCount} -> ${current.summary.assignedCount}`);
   }
   if (original.summary.independentCorrectCount !== current.summary.independentCorrectCount) {
-    diffs.push(`独立答对人数: ${original.summary.independentCorrectCount} -> ${current.summary.independentCorrectCount}`);
+    diffs.push(`独立答对人次: ${original.summary.independentCorrectCount} -> ${current.summary.independentCorrectCount}`);
   }
   for (const origCol of original.columns) {
     const currCol = current.columns.find((c) => c.questionId === origCol.questionId);
@@ -822,87 +819,68 @@ export async function resolveReportSelectionSnapshot(
     },
   );
 
-  const selectedStudentIds = selectedIds.studentIds ?? rawOriginalSnapshot.rows.map((r) => r.studentId);
-  const selectedQuestionIds = selectedIds.questionIds ?? rawOriginalSnapshot.columns.map((c) => c.questionId);
-
-  const hasStudentAuth = authorization?.authorizedStudentIds !== undefined;
-  const hasClassAuth = authorization?.authorizedClassIds !== undefined;
-  const allowedStudentSet = new Set(authorization?.authorizedStudentIds ?? []);
-  const allowedClassSet = new Set(authorization?.authorizedClassIds ?? []);
-
-  let originalSnapshot = rawOriginalSnapshot;
-  let restrictedByAuthorization = false;
-  let effectiveAuthorizedStudentIds = filters.studentIds;
-  let effectiveAuthorizedClassIds = filters.classIds;
-  let effectiveSelectedStudentIds = selectedStudentIds;
-
-  if (hasStudentAuth || hasClassAuth) {
-    if (hasClassAuth && filters.classIds.length > 0) {
-      const classOverlap = filters.classIds.filter((cid) => allowedClassSet.has(cid));
-      if (classOverlap.length === 0) {
-        throw new ServiceError("无权访问该选区关联班级的数据", 403);
-      }
-      effectiveAuthorizedClassIds = classOverlap;
-    } else if (hasClassAuth) {
-      effectiveAuthorizedClassIds = Array.from(allowedClassSet);
-    }
-
-    if (hasStudentAuth && selectedStudentIds.length > 0) {
-      const studentOverlap = selectedStudentIds.filter((sid) => allowedStudentSet.has(sid));
-      if (studentOverlap.length === 0) {
-        throw new ServiceError("无权访问该选区关联学生的数据", 403);
-      }
-    }
-
-    const authorizedRows = rawOriginalSnapshot.rows.filter((row) => {
-      if (hasStudentAuth && !allowedStudentSet.has(row.studentId)) return false;
-      if (hasClassAuth && (!row.classId || !allowedClassSet.has(row.classId))) return false;
-      return true;
-    });
-
-    if (rawOriginalSnapshot.rows.length > 0 && authorizedRows.length === 0) {
-      throw new ServiceError("无权访问该选区范围的学生数据", 403);
-    }
-
-    if (authorizedRows.length < rawOriginalSnapshot.rows.length) {
-      restrictedByAuthorization = true;
-      originalSnapshot = filterMatrixByRows(rawOriginalSnapshot, authorizedRows);
-      effectiveSelectedStudentIds = authorizedRows.map((r) => r.studentId);
-    }
-
-    if (hasStudentAuth) {
-      const baseStudents = filters.studentIds.length > 0
-        ? filters.studentIds.filter((sid) => allowedStudentSet.has(sid))
-        : Array.from(allowedStudentSet);
-      if (baseStudents.length === 0) {
-        throw new ServiceError("无权访问该选区范围的学生数据", 403);
-      }
-      effectiveAuthorizedStudentIds = baseStudents;
-    }
+  const selectedStudentIds = normalizeIdList(selectedIds.studentIds ?? []);
+  const selectedQuestionIds = normalizeIdList(selectedIds.questionIds ?? []);
+  if (!selectedStudentIds.length || !selectedQuestionIds.length ||
+      selectedStudentIds.some(id => !rawOriginalSnapshot.rows.some(r => r.studentId === id)) ||
+      selectedQuestionIds.some(id => !rawOriginalSnapshot.columns.some(c => c.questionId === id))) {
+    throw new ServiceError("选区记录无效，请重新圈选", 409);
   }
-
-  const currentFilters: QuestionResponseMatrixParams = {
-    ...filters,
-    classIds: effectiveAuthorizedClassIds,
-    studentIds: effectiveAuthorizedStudentIds,
-  };
-  const currentSnapshot = await buildQuestionResponseMatrix(currentFilters);
-  const currentFingerprint = await computeSelectionFingerprint(filters, selectedQuestionIds);
-  const dataChangedSinceSnapshot = currentFingerprint !== record.dataFingerprint;
+  // HTTP callers cannot supply permissions. The local teacher has the live, non-recycled
+  // school scope. An internal restricted principal can only narrow that scope.
+  const selected = projectSelection(rawOriginalSnapshot, selectedStudentIds, selectedQuestionIds);
+  if (!rawOriginalSnapshot.summary.aggregation && selected.rows.some(row =>
+    Object.values(row.cells).some(cell => cell.sessionId && cell.sessionId !== row.sessionId))) {
+    throw new ServiceError("旧版选区合并了课次，无法核实证据归属，请重新圈选", 409);
+  }
+  const liveClasses = await prisma.class.findMany({
+    where: { id: { in: selected.filters.classIds }, deletedAt: null, semester: { deletedAt: null } }, select: { id: true },
+  });
+  const active = new Set(liveClasses.map(c => c.id));
+  const studentScope = authorization?.authorizedStudentIds;
+  const classScope = authorization?.authorizedClassIds;
+  const liveSessions = await prisma.classSession.findMany({
+    where: { id: { in: normalizeIdList(selected.rows.flatMap(r => r.sessionId ? [r.sessionId] : [])) },
+      semester: { deletedAt: null }, OR: [{ classId: null }, { class: { deletedAt: null } }] },
+    select: { id: true, classId: true },
+  });
+  const sessions = new Map(liveSessions.map(r => [r.id, r.classId]));
+  const rows = selected.rows.filter(row =>
+    (!studentScope || studentScope.includes(row.studentId)) &&
+    (!row.sessionId || sessions.get(row.sessionId) === row.classId) &&
+    (row.classId ? active.has(row.classId) && (!classScope || classScope.includes(row.classId)) &&
+      (!filters.classIds.length || filters.classIds.includes(row.classId)) : !classScope && !filters.classIds.length));
+  const effectiveSelectedStudentIds = selectedStudentIds.filter(id => rows.some(r => r.studentId === id));
+  if (!effectiveSelectedStudentIds.length) throw new ServiceError("无权访问该选区范围的学生数据", 403);
+  const restrictedByAuthorization = rows.length !== selected.rows.length;
+  const originalSnapshot = projectSelection({ ...selected, rows }, effectiveSelectedStudentIds, selectedQuestionIds);
+  if (filters.sessionIds.length && !originalSnapshot.filters.sessionIds.length) {
+    throw new ServiceError("历史选区缺少可授权课次，请重新圈选", 409);
+  }
+  const current = await buildQuestionResponseMatrix({
+    ...originalSnapshot.filters,
+    classIds: rows.some(row => !row.classId) ? [] : originalSnapshot.filters.classIds,
+  });
+  const pairs = new Set(rows.map(row => JSON.stringify([row.studentId, row.classId])));
+  const scopedCurrent = filterMatrixByRows({ ...current, filters: originalSnapshot.filters },
+    current.rows.filter(row => pairs.has(JSON.stringify([row.studentId, row.classId]))));
+  const originalFingerprint = selectionFingerprint(originalSnapshot);
+  const currentFingerprint = selectionFingerprint(scopedCurrent);
+  const dataChangedSinceSnapshot = currentFingerprint !== originalFingerprint;
 
   return {
     selectionId: record.id,
     reportKind: record.reportKind,
     denominatorMode: denominatorModeSchema.parse(record.denominatorMode),
-    filters,
+    filters: originalSnapshot.filters,
     selectedStudentIds: effectiveSelectedStudentIds,
     selectedQuestionIds,
     originalSnapshot,
-    currentSnapshot,
-    originalFingerprint: record.dataFingerprint,
+    currentSnapshot: scopedCurrent,
+    originalFingerprint,
     currentFingerprint,
     dataChangedSinceSnapshot,
-    changeSummary: buildChangeSummary(originalSnapshot, currentSnapshot, dataChangedSinceSnapshot),
+    changeSummary: buildChangeSummary(originalSnapshot, scopedCurrent, dataChangedSinceSnapshot),
     restrictedByAuthorization,
     createdAt: record.createdAt.toISOString(),
   };

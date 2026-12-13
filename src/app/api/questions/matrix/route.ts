@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { MatrixClassificationSchema } from "@/lib/contracts/question-bank";
 import { ApiError } from "@/lib/api-errors";
 import {
-  parseClassificationList,
   parseQueryStringList,
   questionBankRouteError,
 } from "@/lib/question-bank/route-helpers";
@@ -23,11 +23,12 @@ export async function GET(request: NextRequest) {
     }
 
     const matrix = await buildQuestionResponseMatrix({
+      semesterId: sp.get("semesterId")?.trim() || undefined,
       classIds: parseQueryStringList(sp, "classIds", "classId"),
       questionIds: parseQueryStringList(sp, "questionIds", "questionId"),
       studentIds: parseQueryStringList(sp, "studentIds", "studentId"),
       sessionIds: parseQueryStringList(sp, "sessionIds", "sessionId"),
-      classifications: parseClassificationList(sp, "classifications", "classification"),
+      classifications: parseQueryStringList(sp, "classifications", "classification")?.map(value => MatrixClassificationSchema.parse(value)),
       questionVersionMode,
     });
 

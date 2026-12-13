@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ApiError } from "@/lib/api-errors";
 import { CreateReportSelectionOpSchema } from "@/lib/contracts/question-bank-agent-ops";
-import { parseQueryStringList, questionBankRouteError } from "@/lib/question-bank/route-helpers";
+import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
 import {
   createReportSelectionSnapshot,
   resolveReportSelectionSnapshot,
@@ -10,7 +10,7 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const CreateSelectionPayloadSchema = CreateReportSelectionOpSchema.omit({ operation: true });
+const CreateSelectionPayloadSchema = CreateReportSelectionOpSchema.omit({ operation: true }).strict();
 
 export async function GET(request: NextRequest) {
   try {
@@ -20,14 +20,10 @@ export async function GET(request: NextRequest) {
       throw new ApiError("请提供 selectionId 参数", 400, "invalid_request", false);
     }
 
-    const authorizedStudentIds = parseQueryStringList(sp, "authorizedStudentIds");
-    const authorizedClassIds = parseQueryStringList(sp, "authorizedClassIds");
-    const resolved = await resolveReportSelectionSnapshot(
-      selectionId,
-      authorizedStudentIds || authorizedClassIds
-        ? { authorizedStudentIds, authorizedClassIds }
-        : undefined,
-    );
+    if (sp.has("authorizedStudentIds") || sp.has("authorizedClassIds")) {
+      return NextResponse.json({ error: "授权范围由服务端确定" }, { status: 400 });
+    }
+    const resolved = await resolveReportSelectionSnapshot(selectionId);
 
     return NextResponse.json(resolved, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

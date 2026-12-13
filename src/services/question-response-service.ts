@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { Prisma } from "@/generated/prisma/client";
 import { z } from "zod";
 import {
   AnnotationSourceSchema,
@@ -36,6 +38,7 @@ const recordItemSchema = z.object({
   questionVersionId: nonEmptyString.nullable().optional(),
   sourceAppearanceId: nonEmptyString.nullable().optional(),
   studentId: nonEmptyString,
+  semesterId: nonEmptyString.nullable().optional(),
   classId: nonEmptyString.nullable().optional(),
   sessionId: nonEmptyString.nullable().optional(),
   occurredAt: z.string().trim().min(1).max(64),
@@ -62,7 +65,7 @@ export type RecordQuestionResponseInput = z.input<typeof recordItemSchema>;
 
 export interface RecordQuestionResponseReceipt {
   idempotencyKey: string;
-  status: "created" | "deduplicated" | "error";
+  status: "created" | "deduplicated" | "conflict" | "error";
   responseId?: string;
   classification?: ResponseClassification;
   questionVersionId?: string;
@@ -118,9 +121,7 @@ function safeErrorMessage(error: unknown): string {
   if (error instanceof z.ZodError) {
     return error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`).join("; ");
   }
-  if (error instanceof Error) {
-    return error.message.slice(0, 300);
-  }
+
   return "作答记录写入失败";
 }
 
@@ -184,6 +185,65 @@ async function resolveResponseImageAssetId(
   return null;
 }
 
+type ParsedResponse = z.output<typeof recordItemSchema>;
+
+function canonical(value: unknown): unknown {
+  if (value instanceof Uint8Array) return { sha256: createHash("sha256").update(value).digest("hex") };
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([key, item]) => [key, canonical(item)]));
+  }
+  return value;
+}
+
+function responseHash(item: ParsedResponse) {
+  const fields = Object.fromEntries(Object.entries(item).filter(([, value]) => value != null));
+  fields.assistLevel = normalizeAssistLevel(item.assistLevel, item.prompts);
+  return createHash("sha256").update(JSON.stringify(canonical(fields))).digest("hex");
+}
+
+async function replay(idempotencyKey: string, hash: string): Promise<RecordQuestionResponseReceipt | null> {
+  const row = await prisma.studentQuestionResponse.findUnique({
+    where: { idempotencyKey }, select: { id: true, requestHash: true, classification: true, questionVersionId: true },
+  });
+  if (!row) return null;
+  if (!row.requestHash || row.requestHash !== hash) {
+    return { idempotencyKey, status: "conflict", error: row.requestHash ? "幂等键已用于不同作答" : "历史请求内容无法核验，请先核对原记录" };
+  }
+  return { idempotencyKey, status: "deduplicated", responseId: row.id,
+    questionVersionId: row.questionVersionId, classification: ResponseClassificationSchema.parse(row.classification) };
+}
+
+async function responseScope(tx: Prisma.TransactionClient, item: ParsedResponse) {
+  const { studentId, sessionId } = item;
+  const session = sessionId ? await tx.classSession.findUnique({
+    where: { id: sessionId }, select: { classId: true, semesterId: true, semester: { select: { deletedAt: true } } },
+  }) : null;
+  if (sessionId && (!session || session.semester.deletedAt)) throw new ServiceError("课次不存在或已回收", 404);
+  if (session && item.classId && item.classId !== session.classId) throw new ServiceError("课次和班级不一致", 409);
+  const classId = session?.classId ?? item.classId ?? null;
+  const classroom = classId ? await tx.class.findFirst({
+    where: { id: classId, deletedAt: null, semester: { deletedAt: null } }, select: { semesterId: true },
+  }) : null;
+  if (classId && !classroom) throw new ServiceError("班级或学期不存在或已回收", 404);
+  const semesterId = session?.semesterId ?? classroom?.semesterId ?? item.semesterId;
+  if (!semesterId) return null; // Standalone practice has no class attribution.
+  if ((item.semesterId && item.semesterId !== semesterId) || (classroom && classroom.semesterId !== semesterId)) {
+    throw new ServiceError("学期与班级或课次不一致", 409);
+  }
+  const enrollment = await tx.studentClassEnrollment.findFirst({
+    where: { studentId, semesterId, classId: classId ?? undefined, semester: { deletedAt: null },
+      class: { semesterId, deletedAt: null } },
+  });
+  // Transferred students may still have an authoritative record in the earlier session.
+  if (!enrollment && !(sessionId && classId && (
+    await tx.attendance.count({ where: { studentId, sessionId, present: true } }) ||
+    await tx.sessionMetric.count({ where: { studentId, sessionId } })
+  ))) throw new ServiceError("学生不属于指定学期和班级，且无该课次历史记录", 409);
+  return classId ?? (session ? null : enrollment?.classId ?? null);
+}
+
 export async function recordQuestionResponses(
   items: RecordQuestionResponseInput[],
 ): Promise<RecordQuestionResponseReceipt[]> {
@@ -194,23 +254,17 @@ export async function recordQuestionResponses(
       ? rawItem.idempotencyKey.trim()
       : "";
 
+    let hash = "";
     try {
       const parsed = recordItemSchema.parse(rawItem);
-      const existing = await prisma.studentQuestionResponse.findUnique({
-        where: { idempotencyKey: parsed.idempotencyKey },
-        select: { id: true, classification: true, questionVersionId: true },
-      });
-      if (existing) {
-        receipts.push({
-          idempotencyKey: parsed.idempotencyKey,
-          status: "deduplicated",
-          responseId: existing.id,
-          classification: ResponseClassificationSchema.parse(existing.classification),
-          questionVersionId: existing.questionVersionId,
-        });
-        continue;
+      hash = responseHash(parsed);
+      const prior = await replay(parsed.idempotencyKey, hash);
+      if (prior) { receipts.push(prior); continue; }
+      if (parsed.submissionStatus !== "submitted" && (parsed.outcome !== "ungraded" || parsed.score != null ||
+        parsed.initialAnswerText || parsed.revisedAnswerText || parsed.initialImageAssetId || parsed.initialImageBuffer ||
+        parsed.revisedImageAssetId || parsed.revisedImageBuffer || parsed.prompts.length || parsed.assistLevel !== "unknown")) {
+        throw new ServiceError("未交或未布置的记录不能包含作答、提示或成绩", 400);
       }
-
       const question = await prisma.question.findUnique({
         where: { id: parsed.questionId },
         select: { id: true, currentVersionId: true },
@@ -249,30 +303,6 @@ export async function recordQuestionResponses(
         }
       }
 
-      let resolvedClassId: string | null = parsed.classId ?? null;
-      if (parsed.sessionId) {
-        const session = await prisma.classSession.findUnique({
-          where: { id: parsed.sessionId },
-          select: { id: true, classId: true },
-        });
-        if (!session) {
-          throw new ServiceError(`课次不存在: ${parsed.sessionId}`, 404);
-        }
-        if (parsed.classId === undefined) {
-          resolvedClassId = session.classId;
-        }
-      }
-
-      if (resolvedClassId) {
-        const klass = await prisma.class.findUnique({
-          where: { id: resolvedClassId },
-          select: { id: true },
-        });
-        if (!klass) {
-          throw new ServiceError(`班级不存在: ${resolvedClassId}`, 404);
-        }
-      }
-
       const initialImageAssetId = await resolveResponseImageAssetId(
         parsed.initialImageAssetId,
         parsed.initialImageBuffer,
@@ -291,32 +321,36 @@ export async function recordQuestionResponses(
         outcome: parsed.outcome,
       });
 
-      const created = await prisma.studentQuestionResponse.create({
-        data: {
-          idempotencyKey: parsed.idempotencyKey,
-          questionId: question.id,
-          questionVersionId: version.id,
-          sourceAppearanceId: parsed.sourceAppearanceId ?? null,
-          studentId: student.id,
-          classId: resolvedClassId,
-          sessionId: parsed.sessionId ?? null,
-          occurredAt: parsed.occurredAt,
-          submissionStatus: parsed.submissionStatus,
-          assistLevel: effectiveAssistLevel,
-          outcome: parsed.outcome,
-          classification,
-          initialAnswerText: parsed.initialAnswerText ?? null,
-          initialImageAssetId,
-          initialLocatorJson: serializeOptionalJson(parsed.initialLocator),
-          promptsJson: JSON.stringify(parsed.prompts),
-          revisedAnswerText: parsed.revisedAnswerText ?? null,
-          revisedImageAssetId,
-          score: parsed.score ?? null,
-          maxScore: parsed.maxScore ?? null,
-          aiDiagnosisJson: serializeOptionalJson(parsed.aiDiagnosis),
-          teacherComment: parsed.teacherComment ?? null,
-        },
-        select: { id: true, classification: true, questionVersionId: true },
+      const created = await prisma.$transaction(async tx => {
+        const resolvedClassId = await responseScope(tx, parsed);
+        return tx.studentQuestionResponse.create({
+          data: {
+            requestHash: hash,
+            idempotencyKey: parsed.idempotencyKey,
+            questionId: question.id,
+            questionVersionId: version.id,
+            sourceAppearanceId: parsed.sourceAppearanceId ?? null,
+            studentId: student.id,
+            classId: resolvedClassId,
+            sessionId: parsed.sessionId ?? null,
+            occurredAt: parsed.occurredAt,
+            submissionStatus: parsed.submissionStatus,
+            assistLevel: effectiveAssistLevel,
+            outcome: parsed.outcome,
+            classification,
+            initialAnswerText: parsed.initialAnswerText ?? null,
+            initialImageAssetId,
+            initialLocatorJson: serializeOptionalJson(parsed.initialLocator),
+            promptsJson: JSON.stringify(parsed.prompts),
+            revisedAnswerText: parsed.revisedAnswerText ?? null,
+            revisedImageAssetId,
+            score: parsed.score ?? null,
+            maxScore: parsed.maxScore ?? null,
+            aiDiagnosisJson: serializeOptionalJson(parsed.aiDiagnosis),
+            teacherComment: parsed.teacherComment ?? null,
+          },
+          select: { id: true, classification: true, questionVersionId: true },
+        });
       });
 
       receipts.push({
@@ -334,20 +368,8 @@ export async function recordQuestionResponses(
         && "code" in error
         && (error as { code?: string }).code === "P2002"
       ) {
-        const existing = await prisma.studentQuestionResponse.findUnique({
-          where: { idempotencyKey: fallbackKey },
-          select: { id: true, classification: true, questionVersionId: true },
-        });
-        if (existing) {
-          receipts.push({
-            idempotencyKey: fallbackKey,
-            status: "deduplicated",
-            responseId: existing.id,
-            classification: ResponseClassificationSchema.parse(existing.classification),
-            questionVersionId: existing.questionVersionId,
-          });
-          continue;
-        }
+        const prior = await replay(fallbackKey, hash);
+        if (prior) { receipts.push(prior); continue; }
       }
       receipts.push({
         idempotencyKey: fallbackKey,
@@ -534,7 +556,7 @@ export interface QuestionQueryItem {
   responses: QuestionResponseView[];
   comparisonSummary: {
     totalResponses: number;
-    classificationCounts: Record<ResponseClassification, number>;
+    classificationCounts: Record<ResponseClassification | "not_assigned" | "ungraded", number>;
     summaryText: string;
     items: Array<{
       responseId: string;
@@ -665,7 +687,10 @@ function buildResponseView(
 }
 
 function buildComparisonSummary(responses: QuestionResponseView[]): QuestionQueryItem["comparisonSummary"] {
-  const counts: Record<ResponseClassification, number> = {
+  const state = (r: QuestionResponseView) => r.submissionStatus === "not_assigned" ? "not_assigned"
+    : r.submissionStatus === "submitted" && r.outcome === "ungraded" ? "ungraded" : r.classification;
+  const counts: QuestionQueryItem["comparisonSummary"]["classificationCounts"] = {
+    ungraded: 0, not_assigned: 0,
     independent_correct: 0,
     prompted_correct: 0,
     prompted_wrong: 0,
@@ -674,7 +699,7 @@ function buildComparisonSummary(responses: QuestionResponseView[]): QuestionQuer
     unknown: 0,
   };
   for (const r of responses) {
-    counts[r.classification] += 1;
+    counts[state(r)] += 1;
   }
 
   const parts = responses.map((r) => {
@@ -683,9 +708,9 @@ function buildComparisonSummary(responses: QuestionResponseView[]): QuestionQuer
     const revised = r.originalLayer.revisedAnswerText;
     if (promptCount > 0 || revised) {
       const promptDesc = r.originalLayer.prompts.map((p) => p.promptText).join(" / ") || "有提示";
-      return `${r.studentName}(${r.classification}): 首答=${first}; 提示=${promptDesc}; 修订=${revised ?? "无"}`;
+      return `${r.studentName}(${state(r)}): 首答=${first}; 提示=${promptDesc}; 修订=${revised ?? "无"}`;
     }
-    return `${r.studentName}(${r.classification}): 首答=${first}`;
+    return `${r.studentName}(${state(r)}): 首答=${first}`;
   });
 
   return {
@@ -707,6 +732,17 @@ function buildComparisonSummary(responses: QuestionResponseView[]): QuestionQuer
     })),
   };
 }
+
+const liveSession = {
+  semester: { deletedAt: null }, OR: [{ classId: null }, { class: { deletedAt: null } }],
+};
+
+const visibleResponses: Prisma.StudentQuestionResponseWhereInput = {
+  AND: [
+    { OR: [{ classId: null }, { class: { deletedAt: null, semester: { deletedAt: null } } }] },
+    { OR: [{ sessionId: null }, { session: liveSession }] },
+  ],
+};
 
 export async function queryQuestions(
   filters: QueryQuestionsFilters = {},
@@ -730,11 +766,11 @@ export async function queryQuestions(
   if (excludeSessionIds) {
     const [respUsed, usageUsed] = await Promise.all([
       prisma.studentQuestionResponse.findMany({
-        where: { sessionId: { in: excludeSessionIds } },
+        where: { ...visibleResponses, submissionStatus: "submitted", sessionId: { in: excludeSessionIds } },
         select: { questionId: true },
       }),
       prisma.questionUsageRecord.findMany({
-        where: { sessionId: { in: excludeSessionIds } },
+        where: { session: liveSession, sessionId: { in: excludeSessionIds } },
         select: { questionId: true },
       }),
     ]);
@@ -745,7 +781,7 @@ export async function queryQuestions(
   if (excludeUsedForStudentIds) {
     const [respUsed, enrollments, attendances, metrics] = await Promise.all([
       prisma.studentQuestionResponse.findMany({
-        where: { studentId: { in: excludeUsedForStudentIds } },
+        where: { ...visibleResponses, submissionStatus: "submitted", studentId: { in: excludeUsedForStudentIds } },
         select: { questionId: true },
       }),
       prisma.studentClassEnrollment.findMany({
@@ -778,7 +814,7 @@ export async function queryQuestions(
     }
     if (touchedSessionIds.size > 0) {
       const usageUsed = await prisma.questionUsageRecord.findMany({
-        where: { sessionId: { in: Array.from(touchedSessionIds) } },
+        where: { session: liveSession, sessionId: { in: Array.from(touchedSessionIds) } },
         select: { questionId: true },
       });
       for (const row of usageUsed) excludedQuestionIds.add(row.questionId);
@@ -791,6 +827,7 @@ export async function queryQuestions(
   const hasAnyResponseFilter = hasScopeResponseFilter || Boolean(targetClassifications);
 
   const responseScopeWhere = {
+    ...visibleResponses,
     ...(classIds ? { classId: { in: classIds } } : {}),
     ...(studentIds ? { studentId: { in: studentIds } } : {}),
     ...(sessionIds ? { sessionId: { in: sessionIds } } : {}),
@@ -815,7 +852,10 @@ export async function queryQuestions(
           responses: {
             some: {
               ...responseScopeWhere,
-              ...(targetClassifications ? { classification: { in: targetClassifications } } : {}),
+              ...(targetClassifications ? {
+                classification: { in: targetClassifications },
+                OR: [{ submissionStatus: "missing" }, { submissionStatus: "submitted", outcome: { not: "ungraded" } }],
+              } : {}),
             },
           },
         }
@@ -879,7 +919,8 @@ export async function queryQuestions(
     const appearances = q.appearances.map(mapAppearanceDto);
     const scopeResponses = q.responses.map((r) => buildResponseView(r, q.currentVersionId));
     const matchedResponses = targetClassifications
-      ? scopeResponses.filter((r) => targetClassifications.includes(r.classification))
+      ? scopeResponses.filter((r) => targetClassifications.includes(r.classification) &&
+        (r.submissionStatus === "missing" || (r.submissionStatus === "submitted" && r.outcome !== "ungraded")))
       : scopeResponses;
 
     return {
@@ -966,6 +1007,7 @@ export async function getQuestionDetail(questionId: string): Promise<QuestionDet
       appearances: { include: { material: true }, orderBy: { createdAt: "asc" } },
       annotations: { orderBy: { createdAt: "asc" } },
       responses: {
+        where: visibleResponses,
         include: {
           student: { select: { name: true } },
           class: { select: { name: true, code: true } },
@@ -1139,12 +1181,12 @@ async function computeQuestionSeenSummary(
   const studentIds = targetStudents.map((s) => s.id);
   const [responses, usageRecords] = await Promise.all([
     prisma.studentQuestionResponse.findMany({
-      where: { questionId, studentId: { in: studentIds } },
+      where: { ...visibleResponses, questionId, studentId: { in: studentIds }, submissionStatus: "submitted" },
       select: { studentId: true, classification: true, occurredAt: true, sessionId: true },
       orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
     }),
     prisma.questionUsageRecord.findMany({
-      where: { questionId, sessionId: { not: null } },
+      where: { questionId, session: liveSession },
       include: {
         session: {
           select: {
@@ -1241,9 +1283,14 @@ export async function shortlistQuestionForSession(input: {
   seenSummary: StudentQuestionSeenEntry[];
   actualUsageCount: number;
 }> {
+  if (input.selectionSourceRef) {
+    // A selection can justify a new practice question that was not in the report.
+    const { resolveReportSelectionSnapshot } = await import("./question-matrix-service");
+    await resolveReportSelectionSnapshot(input.selectionSourceRef);
+  }
   const [session, question] = await Promise.all([
     prisma.classSession.findUnique({
-      where: { id: input.targetSessionId },
+      where: { id: input.targetSessionId, ...liveSession },
       select: { id: true, semesterId: true, classId: true },
     }),
     prisma.question.findUnique({
@@ -1332,7 +1379,7 @@ export async function getSessionQuestionShortlist(targetSessionId: string): Prom
   }>;
 }> {
   const session = await prisma.classSession.findUnique({
-    where: { id: targetSessionId },
+    where: { id: targetSessionId, ...liveSession },
     select: { id: true, semesterId: true, classId: true },
   });
   if (!session) {

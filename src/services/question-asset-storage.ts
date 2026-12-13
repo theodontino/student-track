@@ -235,6 +235,8 @@ export async function cropRegion(
     throw new Error(`Cannot crop asset without dimensions: ${assetId}`);
   }
 
+  if (rect.x < 0 || rect.y < 0 || Math.round(rect.x) + Math.round(rect.w) > imgWidth ||
+    Math.round(rect.y) + Math.round(rect.h) > imgHeight) throw new Error("裁剪区域超出原图");
   const left = Math.max(0, Math.min(imgWidth - 1, Math.round(rect.x)));
   const top = Math.max(0, Math.min(imgHeight - 1, Math.round(rect.y)));
   const width = Math.max(1, Math.min(imgWidth - left, Math.round(rect.w)));

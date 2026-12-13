@@ -5,8 +5,8 @@ import {
   PromptEntrySchema,
   QuestionAnalysisStatusSchema,
   QuestionChangeKindSchema,
-  QuestionCreatedBySchema,
   RegionRectSchema,
+  MatrixClassificationSchema,
   ResponseClassificationSchema,
   SourceKindSchema,
   SubmissionStatusSchema,
@@ -36,6 +36,7 @@ const responseRecordInputSchema = z.object({
   questionVersionId: id.nullable().optional(),
   sourceAppearanceId: id.nullable().optional(),
   studentId: id,
+  semesterId: id.nullable().optional(),
   classId: id.nullable().optional(),
   sessionId: id.nullable().optional(),
   occurredAt: z.string().trim().min(1).max(64),
@@ -59,11 +60,12 @@ const responseRecordInputSchema = z.object({
 }).strict();
 
 const matrixFiltersSchema = z.object({
+  semesterId: id.optional(),
   classIds: z.array(id).max(50).optional(),
   questionIds: z.array(id).max(200).optional(),
   studentIds: z.array(id).max(200).optional(),
   sessionIds: z.array(id).max(50).optional(),
-  classifications: z.array(ResponseClassificationSchema).max(10).optional(),
+  classifications: z.array(MatrixClassificationSchema).max(10).optional(),
   questionVersionMode: z.enum(["latest", "all"]).optional(),
 }).strict();
 
@@ -96,7 +98,7 @@ export const CaptureQuestionOpSchema = z.object({
   answerOverride: z.string().max(10000).nullable().optional(),
   analysisOverride: z.string().max(20000).nullable().optional(),
   diagramAssetIds: z.array(id).max(20).optional(),
-  createdBy: QuestionCreatedBySchema.optional(),
+  createdBy: z.literal("agent").optional(),
 });
 
 export const ConfirmCaptureRegionOpSchema = z.object({
@@ -105,13 +107,14 @@ export const ConfirmCaptureRegionOpSchema = z.object({
   regions: z.array(RegionRectSchema).min(1).max(20),
   questionNo: z.string().trim().min(1).max(80).optional(),
   overrides: captureOverridesSchema.optional(),
-  createdBy: QuestionCreatedBySchema.optional(),
+  createdBy: z.literal("agent").optional(),
 });
 
 export const ReviseQuestionVersionOpSchema = z.object({
   operation: z.literal("revise_question_version"),
+  expectedVersionId: id,
   questionId: id,
-  changeKind: QuestionChangeKindSchema,
+  changeKind: QuestionChangeKindSchema.exclude(["initial_capture"]),
   stemText: z.string().min(1).max(10000).optional(),
   sharedStemText: z.string().max(10000).nullable().optional(),
   options: z.array(z.string().max(2000)).max(20).optional(),
@@ -121,7 +124,7 @@ export const ReviseQuestionVersionOpSchema = z.object({
   originalImageAssetId: id.nullable().optional(),
   diagramAssetIds: z.array(id).max(20).optional(),
   changeNote: z.string().max(1000).nullable().optional(),
-  createdBy: QuestionCreatedBySchema.optional(),
+  createdBy: z.literal("agent").optional(),
 });
 
 export const RecordQuestionResponsesOpSchema = z.object({
@@ -180,11 +183,12 @@ export const RemoveShortlistItemOpSchema = z.object({
 
 export const GetQuestionMatrixOpSchema = z.object({
   operation: z.literal("get_question_matrix"),
+  semesterId: id.optional(),
   classIds: z.array(id).max(50).optional(),
   questionIds: z.array(id).max(200).optional(),
   studentIds: z.array(id).max(200).optional(),
   sessionIds: z.array(id).max(50).optional(),
-  classifications: z.array(ResponseClassificationSchema).max(10).optional(),
+  classifications: z.array(MatrixClassificationSchema).max(10).optional(),
   questionVersionMode: z.enum(["latest", "all"]).optional(),
 });
 
@@ -195,14 +199,12 @@ export const CreateReportSelectionOpSchema = z.object({
   selectedStudentIds: z.array(id).max(200).optional(),
   selectedQuestionIds: z.array(id).max(200).optional(),
   denominatorMode: z.enum(["submitted", "assigned"]).optional(),
-});
+}).strict();
 
 export const ResolveReportSelectionOpSchema = z.object({
   operation: z.literal("resolve_report_selection"),
   selectionId,
-  authorizedStudentIds: z.array(id).max(200).optional(),
-  authorizedClassIds: z.array(id).max(50).optional(),
-});
+}).strict();
 
 export const questionBankAgentOpSchemas = [
   IngestSourceMaterialOpSchema,

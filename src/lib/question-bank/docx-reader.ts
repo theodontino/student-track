@@ -228,17 +228,17 @@ export function readDocxBuffer(buffer: Buffer): DocxReadResult {
   const unsupportedMedia: string[] = [];
 
   const registerImage = (rId: string | undefined): string => {
-    if (!rId) return "";
+    if (!rId) return "![缺图](docx-missing)";
     const cached = imageCache.get(rId);
     if (cached) return cached;
     const entryPath = relsMap.get(rId);
     const imgBuf = entryPath ? entries.get(entryPath) : undefined;
-    if (!entryPath || !imgBuf) return "";
+    if (!entryPath || !imgBuf) return `![缺图](docx-missing-${rId})`;
     const ext = path.posix.extname(entryPath).toLowerCase();
     const mimeType = IMAGE_MIME_BY_EXT[ext];
     if (!mimeType) {
       unsupportedMedia.push(entryPath);
-      return "";
+      return `![缺图](docx-missing-${rId})`;
     }
     const key = `docx-img-${embeddedImages.length + 1}`;
     embeddedImages.push({ key, filename: path.posix.basename(entryPath), mimeType, buffer: imgBuf });

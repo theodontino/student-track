@@ -27,7 +27,8 @@ import {
   type ParsedQuestionCandidate,
   type ParsedSourceMaterial,
 } from "@/lib/question-bank/paper-parser";
-import { cropRegion, stitchVertical, storeQuestionAsset } from "@/services/question-asset-storage";
+import { ServiceError } from "./service-error";
+import { readQuestionAsset, cropRegion, stitchVertical, storeQuestionAsset } from "@/services/question-asset-storage";
 
 export class StudentAnswerLeakError extends Error {
   readonly markers: string[];
@@ -109,6 +110,7 @@ export interface CaptureQuestionFromMaterialInput {
 export type CaptureQuestionResult =
   | {
       status: "needs_manual_region";
+      integrity: "incomplete";
       draftId: string;
       materialId: string;
       questionNo: string;
@@ -117,6 +119,7 @@ export type CaptureQuestionResult =
     }
   | {
       status: "captured";
+      integrity: "complete";
       deduplicated: boolean;
       question: QuestionDetailDto;
       version: QuestionVersionDto;
@@ -197,6 +200,7 @@ export async function assertCleanQuestionContent(payload: {
       select: { id: true, assetKind: true },
     });
     const leaked = assets.filter((a) => a.assetKind === "response_crop");
+    if (assets.length !== uniqueAssetIds.length) throw new ServiceError("引用的题图不存在", 400);
     if (leaked.length > 0) {
       throw new StudentAnswerLeakError("禁止将学生作答截图 (response_crop) 绑定为题目原图", leaked.map((a) => a.id));
     }
@@ -334,9 +338,12 @@ export async function getQuestionDetail(questionId: string): Promise<QuestionDet
 export async function ingestSourceMaterial(
   input: IngestSourceMaterialInput,
 ): Promise<IngestSourceMaterialResult> {
+  const kind = inferSourceKindFromMime(input.mimeType);
+  if (input.sourceKind && input.sourceKind !== kind) throw new ServiceError("材料类型与原件格式不符", 400);
   const sha256 = sha256Hex(input.buffer);
   const existing = await prisma.sourceMaterial.findUnique({ where: { sha256 } });
-  if (existing) {
+  if (existing && existing.mimeType !== input.mimeType) throw new ServiceError("补录材料类型不一致", 409);
+  if (existing && !input.pageImages?.length && kind === "pdf") {
     const meta = parseStoredMaterialMeta(existing.pagesJson);
     return {
       material: {
@@ -368,7 +375,7 @@ export async function ingestSourceMaterial(
     };
   }
 
-  const inferredKind = input.sourceKind ?? inferSourceKindFromMime(input.mimeType);
+  const inferredKind = kind;
   const fileAsset = await storeQuestionAsset(input.buffer, "source_material", input.mimeType);
   const parsed = await parseSourceMaterial({
     buffer: input.buffer,
@@ -387,6 +394,12 @@ export async function ingestSourceMaterial(
     pageRasterAssetIds.push(fileAsset.id);
   }
 
+  if (existing) {
+    const prior = parseStoredMaterialMeta(existing.pagesJson).pageRasterAssetIds;
+    if (prior.some((id, index) => id && id !== pageRasterAssetIds[index])) {
+      throw new ServiceError("补录须按页序提供完整页图，不能替换或丢弃已有页面", 409);
+    }
+  }
   const embeddedImageAssetMap: Record<string, string> = {};
   for (const img of parsed.embeddedImages) {
     const asset = await storeQuestionAsset(img.buffer, "diagram_crop", img.mimeType);
@@ -403,6 +416,13 @@ export async function ingestSourceMaterial(
     questions: parsed.questions,
   };
 
+  if (existing) {
+    const updated = await prisma.sourceMaterial.updateMany({
+      where: { id: existing.id, pagesJson: existing.pagesJson },
+      data: { pagesJson: JSON.stringify(pagesMeta), pageCount: Math.max(1, parsed.pageCount) },
+    });
+    if (!updated.count) throw new ServiceError("材料已更新，请重新读取", 409);
+  }
   const created = await prisma.sourceMaterial.upsert({
     where: { sha256 },
     create: {
@@ -435,7 +455,7 @@ export async function ingestSourceMaterial(
     parsed,
     pageRasterAssetIds,
     embeddedImageAssetMap,
-    deduplicated: false,
+    deduplicated: Boolean(existing),
   };
 }
 
@@ -455,7 +475,7 @@ async function cropAndStitchRegions(
   for (const rect of regions) {
     const pageNum = rect.page ?? defaultPage;
     const rasterId = pageRasterAssetIds[pageNum - 1];
-    if (!rasterId) continue;
+    if (!rasterId) throw new ServiceError("缺少题目页图", 409);
     const cropped = await cropRegion(rasterId, rect, "question_crop");
     croppedIds.push(cropped.id);
   }
@@ -471,6 +491,13 @@ function findCandidate(questions: ParsedQuestionCandidate[], rawQuestionNo?: str
   return questions.find((q) => normalizeQuestionNo(q.questionNo) === target || q.questionNo === rawQuestionNo.trim()) ?? null;
 }
 
+async function verifyQuestionImage(id: string) {
+  const { asset, buffer } = await readQuestionAsset(id);
+  if (!asset.mimeType.startsWith("image/") || !asset.width || !asset.height || sha256Hex(buffer) !== asset.sha256) {
+    throw new ServiceError("题图无效或文件已损坏", 409);
+  }
+}
+
 async function executeCapture(
   input: CaptureQuestionFromMaterialInput,
   material: { id: string; sourceKind: string; pagesJson: string },
@@ -478,11 +505,22 @@ async function executeCapture(
   candidate: ParsedQuestionCandidate | null,
   finalRegions: RegionRect[],
   normalizedNo: string,
+  draftId?: string,
 ): Promise<CaptureQuestionResult> {
+  async function incomplete(reason: string): Promise<CaptureQuestionResult> {
+    const { studentAnswerLeakCheck: _check, ...saved } = input;
+    void _check;
+    const data = { reason, candidateJson: JSON.stringify(saved), questionNo: normalizedNo || "unknown" };
+    const draft = draftId
+      ? await prisma.questionCaptureDraft.update({ where: { id: draftId, status: "needs_manual_region" }, data })
+      : await prisma.questionCaptureDraft.create({ data: { ...data, materialId: material.id, status: "needs_manual_region" } });
+    return { status: "needs_manual_region", integrity: "incomplete", draftId: draft.id, materialId: material.id,
+      questionNo: draft.questionNo, reason, pages: meta.pages };
+  }
   const validRegions = finalRegions.map((r) => RegionRectSchema.parse(r));
   const pageNums = validRegions.map((r) => r.page ?? candidate?.pageStart ?? 1);
-  const pageStart = candidate ? candidate.pageStart : (pageNums.length > 0 ? Math.min(...pageNums) : 1);
-  const pageEnd = candidate ? candidate.pageEnd : (pageNums.length > 0 ? Math.max(...pageNums) : 1);
+  const pageStart = Math.min(candidate?.pageStart ?? pageNums[0] ?? 1, ...pageNums);
+  const pageEnd = Math.max(candidate?.pageEnd ?? pageNums[0] ?? 1, ...pageNums);
   const hasExplicitRegions = Boolean(input.regions?.length || input.region);
 
   const locatorFingerprint = candidate && !hasExplicitRegions
@@ -502,8 +540,19 @@ async function executeCapture(
     if (!question || !question.currentVersion) {
       throw new Error(`Existing appearance points to missing question: ${existingAppearance.questionId}`);
     }
+    const version = question.currentVersion;
+    if (candidate?.hasSharedStem && !version.sharedStemText?.trim()) return incomplete("已有题目缺少共用题干，请修订补齐");
+    if (candidate?.diagramRefs.length && !hasExplicitRegions && !version.diagramAssetIds.length) {
+      return incomplete("已有题目缺少图表，请修订补齐");
+    }
+    if ((material.sourceKind === "pdf" || material.sourceKind === "image") && !version.originalImageAssetId) {
+      return incomplete("已有题面缺少原图，请补录页图后修订旧版本");
+    }
+    try {
+      for (const id of [version.originalImageAssetId, ...version.diagramAssetIds]) if (id) await verifyQuestionImage(id);
+    } catch { return incomplete("已有题图文件缺失，请补录"); }
     return {
-      status: "captured",
+      status: "captured", integrity: "complete",
       deduplicated: true,
       question,
       version: question.currentVersion,
@@ -525,7 +574,26 @@ async function executeCapture(
     .map((ref) => meta.embeddedImageAssetMap[ref])
     .filter((id): id is string => Boolean(id));
   const diagramAssetIds = [...new Set([...(input.diagramAssetIds ?? []), ...mappedDiagrams])];
-  const originalImageAssetId = await cropAndStitchRegions(validRegions, meta.pageRasterAssetIds, pageStart);
+  const requiresRaster = material.sourceKind !== "docx" || hasExplicitRegions;
+  if (candidate?.hasSharedStem && !sharedStemText?.trim()) return incomplete("缺少共用题干");
+  if (!stemText || (!requiresRaster && !candidate && !input.stemOverride)) return incomplete("缺少题干");
+  const unresolved = (candidate?.diagramRefs ?? []).filter(ref => !meta.embeddedImageAssetMap[ref]);
+  if (unresolved.length > new Set(input.diagramAssetIds ?? []).size && !hasExplicitRegions) {
+    return incomplete("图表未定位，请补充配图或圈选含完整图表的区域");
+  }
+  if (requiresRaster) {
+    if (!validRegions.length) return incomplete("缺少题面区域，请圈选题目");
+    for (let page = pageStart; page <= pageEnd; page++) {
+      if (!pageNums.includes(page) || !meta.pageRasterAssetIds[page - 1]) return incomplete(`第 ${page} 页缺少页图或裁剪区域`);
+    }
+  }
+  let originalImageAssetId: string | null = null;
+  try {
+    if (requiresRaster) originalImageAssetId = await cropAndStitchRegions(validRegions, meta.pageRasterAssetIds, pageStart);
+    for (const id of diagramAssetIds) await verifyQuestionImage(id);
+  } catch { return incomplete("题图读取、裁剪或拼接失败，请检查页图及区域"); }
+  if (requiresRaster && !originalImageAssetId) return incomplete("未获得完整题面图");
+
 
   await assertCleanQuestionContent({
     sharedStemText,
@@ -537,7 +605,7 @@ async function executeCapture(
   });
 
   const createdBy = QuestionCreatedBySchema.parse(input.createdBy ?? "agent");
-  const hasCrossPage = candidate ? candidate.hasCrossPage : (pageEnd > pageStart || validRegions.length > 1);
+  const hasCrossPage = pageEnd > pageStart;
   const hasSharedStem = Boolean(sharedStemText && sharedStemText.trim());
   const questionNoLabel = normalizedNo || candidate?.questionNo || `p${pageStart}`;
 
@@ -597,7 +665,7 @@ async function executeCapture(
   if (!question || !question.currentVersion) throw new Error("Failed to load created question");
   const appearance = question.appearances.find((a) => a.id === createdIds.appearanceId);
   if (!appearance) throw new Error("Failed to load created appearance");
-  return { status: "captured", deduplicated: false, question, version: question.currentVersion, appearance };
+  return { status: "captured", integrity: "complete", deduplicated: false, question, version: question.currentVersion, appearance };
 }
 
 export async function captureQuestionFromMaterial(
@@ -608,7 +676,7 @@ export async function captureQuestionFromMaterial(
   const meta = parseStoredMaterialMeta(material.pagesJson);
   const explicitRegions = input.regions ?? (input.region ? [input.region] : []);
   const normalizedNo = input.questionNo ? normalizeQuestionNo(input.questionNo) : "";
-  const candidate = input.forceManualRegion ? null : findCandidate(meta.questions, input.questionNo);
+  const candidate = findCandidate(meta.questions, input.questionNo);
 
   const needsManual = explicitRegions.length === 0 && (
     Boolean(input.forceManualRegion)
@@ -643,7 +711,7 @@ export async function captureQuestionFromMaterial(
       },
     });
     return {
-      status: "needs_manual_region",
+      status: "needs_manual_region", integrity: "incomplete",
       draftId: draft.id,
       materialId: material.id,
       questionNo: normalizedNo || "unknown",
@@ -678,7 +746,7 @@ export interface ConfirmQuestionCaptureRegionsInput {
 
 export async function confirmQuestionCaptureRegions(
   input: ConfirmQuestionCaptureRegionsInput,
-): Promise<Extract<CaptureQuestionResult, { status: "captured" }> & { draftId: string }> {
+): Promise<CaptureQuestionResult & { draftId: string }> {
   if (!input.regions || input.regions.length === 0) {
     throw new Error("confirmQuestionCaptureRegions requires at least one region");
   }
@@ -720,9 +788,10 @@ export async function confirmQuestionCaptureRegions(
     candidate,
     captureInput.regions!,
     resolvedNo === "unknown" ? "" : resolvedNo,
+    draft.id,
   );
   if (result.status !== "captured") {
-    throw new Error("Expected captured result after manual region confirmation");
+    return result;
   }
   await prisma.questionCaptureDraft.update({
     where: { id: draft.id },
@@ -736,6 +805,7 @@ export async function confirmQuestionCaptureRegions(
 }
 
 export interface ReviseQuestionVersionInput {
+  expectedVersionId: string;
   questionId: string;
   changeKind: QuestionChangeKind;
   stemText?: string;
@@ -755,15 +825,22 @@ export async function reviseQuestionVersion(
   input: ReviseQuestionVersionInput,
 ): Promise<{ question: QuestionDetailDto; version: QuestionVersionDto }> {
   const changeKind = QuestionChangeKindSchema.parse(input.changeKind);
+  if (changeKind === "initial_capture") throw new ServiceError("修订不能标为初次收题", 400);
   const createdBy = QuestionCreatedBySchema.parse(input.createdBy ?? "teacher");
 
+  for (const id of [input.originalImageAssetId, ...(input.diagramAssetIds ?? [])]) {
+    if (id) await verifyQuestionImage(id);
+  }
   const versionId = await prisma.$transaction(async (tx) => {
     const question = await tx.question.findUnique({
       where: { id: input.questionId },
       include: { versions: { orderBy: { versionNumber: "desc" } } },
     });
     if (!question) throw new Error(`Question not found: ${input.questionId}`);
-    const latest = question.versions[0];
+    if (!input.expectedVersionId || question.currentVersionId !== input.expectedVersionId) {
+      throw new ServiceError("题目版本已变化，请读取当前版本后重新修订", 409);
+    }
+    const latest = question.versions.find(v => v.id === input.expectedVersionId);
     if (!latest) throw new Error(`Question ${input.questionId} has no versions`);
 
     const nextStem = input.stemText !== undefined ? input.stemText : latest.stemText;
@@ -804,11 +881,17 @@ export async function reviseQuestionVersion(
         changeNote: input.changeNote ?? null,
       },
     });
-    await tx.question.update({
-      where: { id: question.id },
+    const changed = await tx.question.updateMany({
+      where: { id: question.id, currentVersionId: input.expectedVersionId },
       data: { currentVersionId: created.id, analysisStatus: nextStatus },
     });
+    if (changed.count !== 1) throw new ServiceError("题目版本冲突", 409);
     return created.id;
+  }).catch((error: unknown) => {
+    if (error && typeof error === "object" && "code" in error && ["P2002", "P2034"].includes(String(error.code))) {
+      throw new ServiceError("题目版本冲突", 409);
+    }
+    throw error;
   });
 
   const detail = await getQuestionDetail(input.questionId);

@@ -1327,6 +1327,7 @@ model QuestionAnnotation {
 }
 
 model StudentQuestionResponse {
+  requestHash String? // null means a legacy payload cannot be verified
   id                  String   @id @default(cuid())
   idempotencyKey      String   @unique
   questionId          String
@@ -1477,6 +1478,9 @@ model StepCardAssignment {
 }
 
 model RewardEntry {
+  settlementId String?
+  sourceEventId String? @unique
+  settlement RewardSettlement? @relation(fields: [settlementId], references: [id], onDelete: Restrict)
   id String @id @default(cuid())
   studentId String
   student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
@@ -1511,4 +1515,16 @@ model FeedbackRecordingReview {
   decision String
   createdAt DateTime @default(now())
   @@id([itemId, recordingId, itemRevision, recordingUpdatedAt])
+}
+
+model RewardSettlement {
+  id String @id @default(cuid())
+  classId String
+  period String
+  ruleVersion String
+  ruleSnapshot String
+  previewHash String @unique
+  confirmedAt DateTime @default(now())
+  entries RewardEntry[]
+  @@unique([classId, period])
 }

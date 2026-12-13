@@ -9,6 +9,7 @@
     "npm": ">=11 <12"
   },
   "scripts": {
+    "rewards:review": "node --import tsx scripts/review-rewards.ts",
     "predev": "node --import tsx scripts/purge-expired-recycle-bin.ts",
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",

@@ -293,6 +293,7 @@ describe("ST 2.0 round-1 5-step E2E & section-5 regression", () => {
     // Step 5c: Revise OCR typo -> v2, historical Li Si response still pinned to v1
     const revised = await runAgentOperation(AgentOperationSchema.parse({
       operation: "revise_question_version",
+      expectedVersionId: v1Id,
       questionId,
       changeKind: "ocr_correction",
       stemText: capPayload.version.stemText.replaceAll("品红溶夜", "品红溶液"),
@@ -350,6 +351,7 @@ describe("ST 2.0 round-1 5-step E2E & section-5 regression", () => {
     cleanupState.materialIds.push(materialId);
     const capRes = await runAgentOperation(AgentOperationSchema.parse({
       operation: "capture_question",
+      diagramAssetIds: [(await storeQuestionAsset(assets.apparatusPngBuffer, "diagram_crop", "image/png")).id],
       materialId,
       questionNo: "3",
       subject: "chemistry",

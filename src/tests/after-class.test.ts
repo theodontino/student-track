@@ -1,4 +1,8 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { reverseReviewedEntry, settleReviewedPeriod } from "@/services/reward-settlement-service";
+import { vi, afterAll, beforeAll, expect, it } from "vitest";
 import { AgentOperationSchema } from "@/lib/agent-operations";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
@@ -43,24 +47,44 @@ it("reconciles missing receipts, replays writes and rejects a late host", async 
   expect(await run({ operation: "get_checkpoint", jobId })).toMatchObject({ revision: 2, verifyBeforeRetry: [] });
 });
 
-it("previews, confirms once and reverses without changing any response", async () => {
-  const key = { studentId, period: "test-term" };
-  const preview = { operation: "preview_reward", ...key, sourceKey: "test-source", ruleVersion: "test-v1", base: 3, multiplierBps: 15000 };
-  const result = await run(preview) as { previewHash: string; points: number };
-  expect(result.points).toBe(5);
-  const list = { operation: "list_rewards", ...key };
-  expect(await run(list)).toMatchObject({ balance: 0, entries: [] });
-  const confirm = { ...preview, operation: "confirm_reward", previewHash: result.previewHash, teacherConfirmed: true };
-  await expect(run({ ...confirm, teacherConfirmed: false })).rejects.toThrow();
-  await expect(run({ ...confirm, base: 6 })).rejects.toThrow(/版本/);
-  const entry = await run(confirm) as { id: string };
-  expect(await run(confirm)).toEqual(entry);
-  await run({ ...preview, ruleVersion: "test-v2", base: 100 });
-  expect(await run(list)).toMatchObject({ balance: 5, entries: [{ points: 5 }] });
-  const reverse = { operation: "reverse_reward", studentId, entryId: entry.id, teacherConfirmed: true };
-  await run(reverse);
-  await run(reverse);
-  expect(await run(list)).toMatchObject({ balance: 0, entries: expect.any(Array) });
-  expect(await prisma.rewardEntry.count({ where: { studentId } })).toBe(2);
-  expect(await prisma.studentQuestionResponse.count({ where: { studentId } })).toBe(0);
+it("freezes reviewed classroom events once and reverses by compensating entry", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "st-rule-"));
+  const path = join(dir, "rules.json");
+  vi.stubEnv("STUDENT_TRACK_REWARD_RULES", path);
+  const semester = await prisma.semester.create({ data: { name: "test-rewards", startDate: "2099-01-01", endDate: "2099-12-31" } });
+  const { id: classId } = await prisma.class.create({ data: { code: "test-rewards", name: "测试", semesterId: semester.id } });
+  const scope = { classId, period: "2099-01", ruleVersion: "test-v1" };
+  try {
+    await writeFile(path, JSON.stringify([{ version: scope.ruleVersion, basePoints: 3, eventBps: 15000, periodBps: 20000 }]));
+    const session = await prisma.classSession.create({ data: { classId, semesterId: semester.id, date: "2099-01-05",
+      code: "209901050001", semesterNumber: 1, lessonNumber: 1 } });
+    const event = await prisma.event.create({ data: { sessionId: session.id, studentId, type: "课堂表现", description: "回答", rawText: "回答" } });
+    const preview = { operation: "preview_reward", ...scope };
+    await expect(run(preview)).rejects.toThrow(/归属/);
+    await prisma.studentClassEnrollment.create({ data: { studentId, classId, semesterId: semester.id } });
+    const result = await run(preview) as { previewHash: string };
+    expect(result).toMatchObject({ frozen: false, entries: [{ sourceEventId: event.id, points: 9 }] });
+    expect(AgentOperationSchema.safeParse({ ...preview, operation: "confirm_reward", teacherConfirmed: true }).success).toBe(false);
+    await prisma.event.update({ where: { id: event.id }, data: { description: "修订" } });
+    await expect(settleReviewedPeriod(scope, result.previewHash)).rejects.toThrow(/重新预览/);
+    const { previewHash } = await run(preview) as { previewHash: string };
+    const settlement = await settleReviewedPeriod(scope, previewHash);
+    expect(await settleReviewedPeriod(scope, previewHash)).toEqual(settlement);
+    await writeFile(path, "[]");
+    expect(await run(preview)).toMatchObject({ frozen: true, entries: [{ points: 9 }] });
+    const entry = await prisma.rewardEntry.findUniqueOrThrow({ where: { sourceEventId: event.id } });
+    await reverseReviewedEntry(entry.id, settlement.id);
+    await reverseReviewedEntry(entry.id, settlement.id);
+    expect(await run({ operation: "list_rewards", studentId, period: scope.period })).toMatchObject({ balance: 0 });
+    expect(await prisma.rewardEntry.count({ where: { studentId } })).toBe(2);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(dir, { recursive: true });
+    await prisma.rewardEntry.deleteMany({ where: { studentId } });
+    await prisma.rewardSettlement.deleteMany({ where: { classId } });
+    await prisma.studentClassEnrollment.deleteMany({ where: { classId } });
+    await prisma.classSession.deleteMany({ where: { classId } });
+    await prisma.class.delete({ where: { id: classId } });
+    await prisma.semester.delete({ where: { id: semester.id } });
+  }
 });

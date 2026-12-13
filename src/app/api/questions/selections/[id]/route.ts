@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { parseQueryStringList, questionBankRouteError } from "@/lib/question-bank/route-helpers";
+import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
 import { resolveReportSelectionSnapshot } from "@/services/question-matrix-service";
 
 export const runtime = "nodejs";
@@ -12,15 +12,10 @@ export async function GET(
   try {
     const { id } = await params;
     const sp = request.nextUrl.searchParams;
-    const authorizedStudentIds = parseQueryStringList(sp, "authorizedStudentIds");
-    const authorizedClassIds = parseQueryStringList(sp, "authorizedClassIds");
-
-    const resolved = await resolveReportSelectionSnapshot(
-      id.trim(),
-      authorizedStudentIds || authorizedClassIds
-        ? { authorizedStudentIds, authorizedClassIds }
-        : undefined,
-    );
+    if (sp.has("authorizedStudentIds") || sp.has("authorizedClassIds")) {
+      return NextResponse.json({ error: "授权范围由服务端确定" }, { status: 400 });
+    }
+    const resolved = await resolveReportSelectionSnapshot(id.trim());
 
     return NextResponse.json(resolved, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

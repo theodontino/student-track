@@ -11,7 +11,7 @@ import {
 
 interface QuestionMatrixTableProps {
   matrix: QuestionResponseMatrixResult;
-  onSelectCell: (questionId: string, studentId: string | null) => void;
+  onSelectCell: (questionId: string, studentId: string | null, responseId?: string | null) => void;
 }
 
 function getColumnLabel(col: MatrixColumn): string {
@@ -21,7 +21,10 @@ function getColumnLabel(col: MatrixColumn): string {
 }
 
 function getCellDisplay(cell: MatrixCell | undefined) {
-  if (!cell || cell.submissionStatus === "not_assigned") {
+  if (!cell) return { label: "未命中筛选", tone: "neutral" as const };
+  if (cell.submissionStatus === "not_collected") return { label: "未采集", tone: "neutral" as const };
+  if (cell.submissionStatus === "submitted" && cell.outcome === "ungraded") return { label: "未评分", tone: "neutral" as const };
+  if (cell.submissionStatus === "not_assigned") {
     return { label: "未布置", tone: "neutral" as const };
   }
   const meta = CLASSIFICATION_META[cell.classification];
@@ -34,6 +37,7 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
 
   return (
     <div className="space-y-4">
+      <p className="text-sm">按学生、班级和课次分行，每题取该课次最近一条记录。无课次的作答单列，比例按作答人次计算。</p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <MetricCard
           label="按已交统计（独立答对 / 已交）"
@@ -56,7 +60,7 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
         <MetricCard
           label="错题与未交分布"
           value={`提示仍错 ${summary.classificationCounts.prompted_wrong} · 独立错 ${summary.classificationCounts.independent_wrong}`}
-          detail={`未交 ${summary.classificationCounts.missing} · 未布置/未知 ${summary.classificationCounts.unknown}`}
+          detail={`未交 ${summary.classificationCounts.missing} · 未评分 ${summary.ungradedCount} · 未知 ${summary.unknownCount}`}
           tone="danger"
         />
       </div>
@@ -70,7 +74,10 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
             <Badge tone="danger">提示后仍错 ({summary.classificationCounts.prompted_wrong})</Badge>
             <Badge tone="danger">独立答错 ({summary.classificationCounts.independent_wrong})</Badge>
             <Badge tone="warning">未交 ({summary.classificationCounts.missing})</Badge>
-            <Badge tone="neutral">未布置/未知 ({summary.classificationCounts.unknown})</Badge>
+            <Badge tone="neutral">未布置 ({summary.submissionStatusCounts.not_assigned})</Badge>
+            <Badge tone="neutral">未采集 ({summary.submissionStatusCounts.not_collected})</Badge>
+            <Badge tone="neutral">未评分 ({summary.ungradedCount})</Badge>
+            <Badge tone="neutral">未知 ({summary.unknownCount})</Badge>
           </div>
           <span>点击任一单元格或题号查看原题、版本差异与四层作答证据</span>
         </div>
@@ -117,13 +124,13 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
               <tbody>
                 {rows.map((row) => (
                   <tr
-                    key={row.studentId}
+                    key={JSON.stringify([row.studentId, row.classId, row.sessionId])}
                     className="border-b border-[var(--color-border)] hover:bg-[var(--color-surface-hover)]"
                   >
                     <td className="sticky left-0 z-10 bg-[var(--color-surface)] px-3 py-2.5 font-medium text-[var(--color-ink)]">
                       <div>{row.studentName}</div>
                       <div className="text-xs font-normal text-[var(--color-muted)]">
-                        {row.className ?? "未分班"} · {row.studentCode}
+                        {row.className ?? "未分班"} · {row.studentCode} · {row.sessionCode ?? "无课次"}
                       </div>
                     </td>
                     {columns.map((col) => {
@@ -133,7 +140,8 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
                         <td key={col.questionId} className="px-3 py-2 align-middle">
                           <button
                             type="button"
-                            onClick={() => onSelectCell(col.questionId, row.studentId)}
+                            disabled={!cell?.responseId}
+                            onClick={() => onSelectCell(col.questionId, row.studentId, cell.responseId)}
                             className="flex w-full flex-col items-start gap-1 rounded-md p-1 text-left hover:bg-[var(--color-surface-subtle)]"
                           >
                             <div className="flex flex-wrap items-center gap-1">

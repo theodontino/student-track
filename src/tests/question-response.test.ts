@@ -258,7 +258,7 @@ describe("question response, evidence, shortlist, and matrix services", () => {
       questionVersionId: fx.v1.id,
     });
 
-    // Idempotent duplicate submission must deduplicate without creating extra rows.
+    // Reusing a key without the original evidence is a conflict.
     const dupReceipts = await recordQuestionResponses([
       {
         idempotencyKey: `resp-ls-${fx.suffix}`,
@@ -271,9 +271,7 @@ describe("question response, evidence, shortlist, and matrix services", () => {
       },
     ]);
     expect(dupReceipts[0]).toMatchObject({
-      status: "deduplicated",
-      responseId: receipts[1]!.responseId,
-      classification: "prompted_correct",
+      status: "conflict",
     });
 
     const matrixBefore = await buildQuestionResponseMatrix({
@@ -366,7 +364,7 @@ describe("question response, evidence, shortlist, and matrix services", () => {
       targetSessionId: fx.nextSessionA.id,
       questionId: fx.question.id,
       selectionReason: "下节复测提示后改对迁移",
-      selectionSourceRef: "sel_demo1234",
+      selectionSourceRef: (await createReportSelectionSnapshot({ filters: { questionIds: [fx.question.id] } })).selectionId,
     });
 
     expect(shortlisted.actualUsageCount).toBe(usageBefore);
@@ -704,4 +702,39 @@ describe("question response, evidence, shortlist, and matrix services", () => {
     });
     expect(excludedBySession.items.some((i) => i.questionId === fx.question.id)).toBe(false);
   });
+});
+
+it("checks attribution, preserves historical lessons and limits the snapshot to selected evidence", async () => {
+  const fx = await createBaseQuestionFixture();
+  const a = await createEnrolledStudent(fx.semester.id, fx.classA.id, "test-a-" + fx.suffix, "甲");
+  const b = await createEnrolledStudent(fx.semester.id, fx.classB.id, "test-b-" + fx.suffix, "乙");
+  await prisma.studentClassEnrollment.updateMany({ where: { studentId: a.id }, data: { rosterStatus: "INACTIVE" } });
+  const base = { idempotencyKey: "history-" + fx.suffix, questionId: fx.question.id, studentId: a.id,
+    sessionId: fx.sessionA.id, occurredAt: "2099-01-10", submissionStatus: "submitted" as const };
+  const invalid = await recordQuestionResponses([{ ...base, studentId: b.id }, { ...base, classId: fx.classB.id },
+    { ...base, semesterId: "other" }]);
+  expect(invalid.map(x => x.status)).toEqual(["error", "error", "error"]);
+  const race = { ...base, idempotencyKey: base.idempotencyKey + "-race", studentId: b.id, classId: fx.classB.id, sessionId: null };
+  const concurrent = await Promise.all(["A", "B"].map(initialAnswerText => recordQuestionResponses([{ ...race, initialAnswerText }])));
+  expect(concurrent.flat().map(x => x.status).sort()).toEqual(["conflict", "created"]);
+  const first = { ...base, initialLocator: { page: 1, line: 2 } };
+  const results = await recordQuestionResponses([first, { ...base, initialLocator: { line: 2, page: 1 }, prompts: [] },
+    { ...base, idempotencyKey: base.idempotencyKey + "-2", sessionId: fx.nextSessionA.id, outcome: "correct" }]);
+  expect(results.map(x => x.status)).toEqual(["created", "deduplicated", "created"]);
+  const filters = { classIds: [fx.classA.id, fx.classB.id], questionIds: [fx.question.id] };
+  await expect(createReportSelectionSnapshot({ filters, selectedQuestionIds: ["outside"] })).rejects.toThrow(/范围/);
+  await expect(createReportSelectionSnapshot({ filters, selectedStudentIds: ["outside"] })).rejects.toThrow(/范围/);
+  const snap = await createReportSelectionSnapshot({ filters, selectedStudentIds: [a.id] });
+  expect(snap.snapshot.summary).toMatchObject({ studentCount: 1, submittedCount: 2, ungradedCount: 1, unknownCount: 1 });
+  expect(snap.snapshot.rows.map(r => r.cells[fx.question.id]?.responseId)).toEqual([results[0].responseId, results[2].responseId]);
+  expect(await resolveReportSelectionSnapshot(snap.selectionId)).toMatchObject({
+    dataChangedSinceSnapshot: false, originalFingerprint: snap.dataFingerprint, selectedStudentIds: [a.id],
+  });
+  await prisma.class.update({ where: { id: fx.classA.id }, data: { deletedAt: new Date() } });
+  try {
+    expect((await recordQuestionResponses([{ ...base, idempotencyKey: base.idempotencyKey + "-3" }]))[0].status).toBe("error");
+    await expect(resolveReportSelectionSnapshot(snap.selectionId)).rejects.toThrow(/无权/);
+  } finally {
+    await prisma.class.update({ where: { id: fx.classA.id }, data: { deletedAt: null } });
+  }
 });
