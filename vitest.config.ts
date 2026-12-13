@@ -44,6 +44,7 @@ export default defineConfig({
     exclude: [
       ...configDefaults.exclude,
       "e2e/**",
+      ".verification-logs/**",
       ...(isCoreEdition ? coreTestExcludes : []),
     ],
     coverage: {

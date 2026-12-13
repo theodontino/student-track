@@ -21,6 +21,7 @@ const eslintConfig = defineConfig([
     "coverage/**",
     "playwright-report/**",
     "test-results/**",
+    ".verification-logs/**",
     "next-env.d.ts",
     // Generated files:
     "src/generated/**",

@@ -53,6 +53,7 @@ model Class {
   teacherTasks  TeacherTask[]
   classGroupMembership ClassGroupMembership?
   leadingClassGroups ClassGroup[] @relation("ClassGroupLeadClass")
+  questionResponses StudentQuestionResponse[]
 
   @@unique([semesterId, code])
   @@index([semesterId, name])
@@ -102,6 +103,7 @@ model Student {
   communicationPreferenceCandidates CommunicationPreferenceCandidate[]
   photos StudentPhoto[]
   stepElementEncounters StepElementEncounter[]
+  questionResponses StudentQuestionResponse[]
 
   @@index([studentId])
 }
@@ -434,6 +436,9 @@ model ClassSession {
   recordings SessionRecording[]
   stepElementEncounters StepElementEncounter[]
   configHistory ClassSessionConfigHistory[]
+  questionResponses StudentQuestionResponse[]
+  questionShortlistItems LessonQuestionShortlistItem[]
+  questionUsageRecords QuestionUsageRecord[]
 
   @@unique([semesterId, classId, lessonNumber])
   @@index([semesterId, type, date])
@@ -1150,4 +1155,256 @@ model CommunicationRevision {
   @@unique([communicationId, draftId])
   @@index([communicationId, confirmedAt])
   @@index([handoffPackageId])
+}
+
+// 14. ST 2.0 题库、受控媒体与学生作答模型
+
+model QuestionAsset {
+  id              String   @id @default(cuid())
+  assetKind       String   // "source_material" | "page_raster" | "question_crop" | "diagram_crop" | "response_crop"
+  mimeType        String
+  sizeBytes       Int
+  width           Int?
+  height          Int?
+  sha256          String   @unique
+  relativeLocator String
+  createdAt       DateTime @default(now())
+
+  sourceMaterials          SourceMaterial[]
+  questionVersionOriginals QuestionVersion[]         @relation("QuestionVersionOriginalImage")
+  responseInitialImages    StudentQuestionResponse[] @relation("ResponseInitialImage")
+  responseRevisedImages    StudentQuestionResponse[] @relation("ResponseRevisedImage")
+
+  @@index([assetKind, createdAt])
+}
+
+model SourceMaterial {
+  id         String   @id @default(cuid())
+  sha256     String   @unique
+  title      String
+  sourceKind String   // "pdf" | "docx" | "image" | "chem_qb_import"
+  fileAssetId String
+  mimeType   String
+  pageCount  Int
+  usageScope String   @default("private_teaching")
+  originNote String?
+  pagesJson  String   @default("[]")
+  createdAt  DateTime @default(now())
+
+  fileAsset     QuestionAsset              @relation(fields: [fileAssetId], references: [id], onDelete: Restrict)
+  captureDrafts QuestionCaptureDraft[]
+  appearances   QuestionSourceAppearance[]
+
+  @@index([sourceKind, createdAt])
+  @@index([fileAssetId])
+}
+
+model QuestionCaptureDraft {
+  id            String   @id @default(cuid())
+  materialId    String
+  questionNo    String
+  status        String   // "needs_manual_region" | "confirmed" | "cancelled"
+  candidateJson String
+  reason        String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  material SourceMaterial @relation(fields: [materialId], references: [id], onDelete: Cascade)
+
+  @@index([materialId, status])
+  @@index([status, updatedAt])
+}
+
+model Question {
+  id               String   @id @default(cuid())
+  subject          String   @default("chemistry")
+  level            String   @default("L0")
+  currentVersionId String?
+  parentQuestionId String?
+  analysisStatus   String   @default("complete") // "complete" | "pending_supplement"
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  parentQuestion   Question?                   @relation("QuestionAdaptation", fields: [parentQuestionId], references: [id], onDelete: SetNull)
+  adaptedQuestions Question[]                  @relation("QuestionAdaptation")
+  appearances      QuestionSourceAppearance[]
+  versions         QuestionVersion[]
+  annotations      QuestionAnnotation[]
+  responses        StudentQuestionResponse[]
+  shortlistItems   LessonQuestionShortlistItem[]
+  usageRecords     QuestionUsageRecord[]
+
+  @@index([subject, level])
+  @@index([parentQuestionId])
+  @@index([currentVersionId])
+}
+
+model QuestionSourceAppearance {
+  id                 String   @id @default(cuid())
+  materialId         String
+  questionId         String
+  locatorFingerprint String
+  questionNo         String
+  sectionTitle       String?
+  pageStart          Int
+  pageEnd            Int
+  hasCrossPage       Boolean  @default(false)
+  hasSharedStem      Boolean  @default(false)
+  regionsJson        String   @default("[]")
+  maxScore           Float?
+  createdAt          DateTime @default(now())
+
+  material  SourceMaterial            @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  question  Question                  @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  responses StudentQuestionResponse[]
+
+  @@unique([materialId, locatorFingerprint])
+  @@index([questionId])
+  @@index([materialId, questionNo])
+}
+
+model QuestionVersion {
+  id                   String   @id @default(cuid())
+  questionId           String
+  versionNumber        Int
+  changeKind           String   // "initial_capture" | "ocr_correction" | "content_revision" | "adaptation"
+  sharedStemText       String?
+  stemText             String
+  optionsJson          String   @default("[]")
+  answerText           String?
+  analysisText         String?
+  analysisStatus       String   @default("complete")
+  originalImageAssetId String?
+  diagramAssetIdsJson  String   @default("[]")
+  createdBy            String   // "agent" | "teacher" | "import"
+  changeNote           String?
+  createdAt            DateTime @default(now())
+
+  question             Question                    @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  originalImageAsset   QuestionAsset?              @relation("QuestionVersionOriginalImage", fields: [originalImageAssetId], references: [id], onDelete: SetNull)
+  responses            StudentQuestionResponse[]
+  shortlistPinnedItems LessonQuestionShortlistItem[] @relation("ShortlistPinnedVersion")
+  usageRecords         QuestionUsageRecord[]
+
+  @@unique([questionId, versionNumber])
+  @@index([originalImageAssetId])
+}
+
+model QuestionAnnotation {
+  id           String   @id @default(cuid())
+  questionId   String
+  dimension    String
+  tag          String
+  description  String?
+  evidence     String?
+  targetPart   String?
+  source       String   // "ai" | "teacher" | "classroom"
+  supersedesId String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  question     Question             @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  supersedes   QuestionAnnotation?  @relation("AnnotationSupersession", fields: [supersedesId], references: [id], onDelete: SetNull)
+  supersededBy QuestionAnnotation[] @relation("AnnotationSupersession")
+
+  @@index([questionId, isActive])
+  @@index([dimension, tag, isActive])
+  @@index([supersedesId])
+}
+
+model StudentQuestionResponse {
+  id                  String   @id @default(cuid())
+  idempotencyKey      String   @unique
+  questionId          String
+  questionVersionId   String
+  sourceAppearanceId  String?
+  studentId           String
+  classId             String?
+  sessionId           String?
+  occurredAt          String
+  submissionStatus    String   // "submitted" | "missing" | "not_assigned"
+  assistLevel         String   // "independent" | "prompted" | "unknown"
+  outcome             String   // "correct" | "wrong" | "partial" | "ungraded"
+  classification      String   // "independent_correct" | "prompted_correct" | "prompted_wrong" | "independent_wrong" | "missing" | "unknown"
+  initialAnswerText   String?
+  initialImageAssetId String?
+  initialLocatorJson  String?
+  promptsJson         String   @default("[]")
+  revisedAnswerText   String?
+  revisedImageAssetId String?
+  score               Float?
+  maxScore            Float?
+  aiDiagnosisJson     String?
+  teacherComment      String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  question          Question                  @relation(fields: [questionId], references: [id], onDelete: Restrict)
+  questionVersion   QuestionVersion           @relation(fields: [questionVersionId], references: [id], onDelete: Restrict)
+  sourceAppearance  QuestionSourceAppearance? @relation(fields: [sourceAppearanceId], references: [id], onDelete: SetNull)
+  student           Student                   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  class             Class?                    @relation(fields: [classId], references: [id], onDelete: SetNull)
+  session           ClassSession?             @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  initialImageAsset QuestionAsset?            @relation("ResponseInitialImage", fields: [initialImageAssetId], references: [id], onDelete: SetNull)
+  revisedImageAsset QuestionAsset?            @relation("ResponseRevisedImage", fields: [revisedImageAssetId], references: [id], onDelete: SetNull)
+
+  @@index([questionId, questionVersionId])
+  @@index([studentId, occurredAt])
+  @@index([classId, sessionId])
+  @@index([sessionId, questionId])
+  @@index([classification])
+  @@index([sourceAppearanceId])
+}
+
+model LessonQuestionShortlistItem {
+  id                 String   @id @default(cuid())
+  targetSessionId    String
+  questionId         String
+  pinnedVersionId    String?
+  status             String   @default("shortlisted") // "shortlisted" | "removed"
+  selectionReason    String?
+  selectionSourceRef String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  targetSession ClassSession     @relation(fields: [targetSessionId], references: [id], onDelete: Cascade)
+  question      Question         @relation(fields: [questionId], references: [id], onDelete: Restrict)
+  pinnedVersion QuestionVersion? @relation("ShortlistPinnedVersion", fields: [pinnedVersionId], references: [id], onDelete: SetNull)
+
+  @@unique([targetSessionId, questionId])
+  @@index([targetSessionId, status])
+  @@index([questionId])
+  @@index([pinnedVersionId])
+}
+
+model QuestionUsageRecord {
+  id                String   @id @default(cuid())
+  questionId        String
+  questionVersionId String?
+  sessionId         String?
+  usageKind         String   // "taught" | "assigned" | "retested"
+  occurredAt        String
+  createdAt         DateTime @default(now())
+
+  question        Question         @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  questionVersion QuestionVersion? @relation(fields: [questionVersionId], references: [id], onDelete: SetNull)
+  session         ClassSession?    @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([questionId, occurredAt])
+  @@index([sessionId, usageKind])
+  @@index([questionVersionId])
+}
+
+model ReportSelectionSnapshot {
+  id                  String   @id
+  reportKind          String
+  filtersJson         String
+  selectedIdsJson     String
+  denominatorMode     String
+  dataFingerprint     String
+  snapshotSummaryJson String
+  createdAt           DateTime @default(now())
+
+  @@index([reportKind, createdAt])
+  @@index([dataFingerprint])
 }
