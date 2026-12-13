@@ -1,0 +1,1429 @@
+import { z } from "zod";
+import {
+  AnnotationSourceSchema,
+  AssistLevelSchema,
+  OutcomeSchema,
+  PromptEntrySchema,
+  QuestionAnalysisStatusSchema,
+  QuestionChangeKindSchema,
+  QuestionCreatedBySchema,
+  RegionRectSchema,
+  ResponseClassificationSchema,
+  SourceKindSchema,
+  SubmissionStatusSchema,
+  type AssistLevel,
+  type Outcome,
+  type PromptEntry,
+  type QuestionAnalysisStatus,
+  type QuestionAnnotationDto,
+  type QuestionAssetDto,
+  type QuestionSourceAppearanceDto,
+  type QuestionVersionDto,
+  type RegionRect,
+  type ResponseClassification,
+  type SubmissionStatus,
+} from "@/lib/contracts/question-bank";
+import { prisma } from "@/lib/prisma";
+import { deriveResponseClassification, normalizeAssistLevel } from "@/lib/question-bank/classification";
+import { storeQuestionAsset, toQuestionAssetDto } from "@/services/question-asset-storage";
+import { ServiceError } from "@/services/service-error";
+
+const nonEmptyString = z.string().trim().min(1).max(200);
+
+const recordItemSchema = z.object({
+  idempotencyKey: nonEmptyString,
+  questionId: nonEmptyString,
+  questionVersionId: nonEmptyString.nullable().optional(),
+  sourceAppearanceId: nonEmptyString.nullable().optional(),
+  studentId: nonEmptyString,
+  classId: nonEmptyString.nullable().optional(),
+  sessionId: nonEmptyString.nullable().optional(),
+  occurredAt: z.string().trim().min(1).max(64),
+  submissionStatus: SubmissionStatusSchema,
+  assistLevel: AssistLevelSchema.default("unknown"),
+  outcome: OutcomeSchema.default("ungraded"),
+  initialAnswerText: z.string().max(10_000).nullable().optional(),
+  initialImageAssetId: nonEmptyString.nullable().optional(),
+  initialImageBuffer: z.custom<Uint8Array>((val) => val instanceof Uint8Array, "Expected binary buffer").optional(),
+  initialImageMimeType: z.string().trim().min(1).max(120).optional(),
+  initialLocator: z.unknown().optional(),
+  prompts: z.array(PromptEntrySchema).default([]),
+  revisedAnswerText: z.string().max(10_000).nullable().optional(),
+  revisedImageAssetId: nonEmptyString.nullable().optional(),
+  revisedImageBuffer: z.custom<Uint8Array>((val) => val instanceof Uint8Array, "Expected binary buffer").optional(),
+  revisedImageMimeType: z.string().trim().min(1).max(120).optional(),
+  score: z.number().finite().nullable().optional(),
+  maxScore: z.number().finite().nonnegative().nullable().optional(),
+  aiDiagnosis: z.unknown().optional(),
+  teacherComment: z.string().max(10_000).nullable().optional(),
+});
+
+export type RecordQuestionResponseInput = z.input<typeof recordItemSchema>;
+
+export interface RecordQuestionResponseReceipt {
+  idempotencyKey: string;
+  status: "created" | "deduplicated" | "error";
+  responseId?: string;
+  classification?: ResponseClassification;
+  questionVersionId?: string;
+  error?: string;
+}
+
+export interface ResponseLayersView {
+  originalLayer: {
+    initialAnswerText: string | null;
+    initialImageAssetId: string | null;
+    initialLocator: unknown;
+    prompts: PromptEntry[];
+    revisedAnswerText: string | null;
+    revisedImageAssetId: string | null;
+  };
+  gradingLayer: {
+    score: number | null;
+    maxScore: number | null;
+    outcome: Outcome;
+  };
+  aiDiagnosisLayer: unknown;
+  teacherLayer: {
+    teacherComment: string | null;
+  };
+}
+
+export function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function serializeOptionalJson(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    try {
+      JSON.parse(trimmed);
+      return trimmed;
+    } catch {
+      return JSON.stringify({ rawText: trimmed });
+    }
+  }
+  return JSON.stringify(value);
+}
+
+function safeErrorMessage(error: unknown): string {
+  if (error instanceof ServiceError) return error.message;
+  if (error instanceof z.ZodError) {
+    return error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`).join("; ");
+  }
+  if (error instanceof Error) {
+    return error.message.slice(0, 300);
+  }
+  return "作答记录写入失败";
+}
+
+export function projectResponseLayers(row: {
+  initialAnswerText: string | null;
+  initialImageAssetId: string | null;
+  initialLocatorJson: string | null;
+  promptsJson: string;
+  revisedAnswerText: string | null;
+  revisedImageAssetId: string | null;
+  score: number | null;
+  maxScore: number | null;
+  outcome: string;
+  aiDiagnosisJson: string | null;
+  teacherComment: string | null;
+}): ResponseLayersView {
+  return {
+    originalLayer: {
+      initialAnswerText: row.initialAnswerText,
+      initialImageAssetId: row.initialImageAssetId,
+      initialLocator: safeParseJson<unknown>(row.initialLocatorJson, null),
+      prompts: safeParseJson<PromptEntry[]>(row.promptsJson, []),
+      revisedAnswerText: row.revisedAnswerText,
+      revisedImageAssetId: row.revisedImageAssetId,
+    },
+    gradingLayer: {
+      score: row.score,
+      maxScore: row.maxScore,
+      outcome: OutcomeSchema.parse(row.outcome),
+    },
+    aiDiagnosisLayer: safeParseJson<unknown>(row.aiDiagnosisJson, null),
+    teacherLayer: {
+      teacherComment: row.teacherComment,
+    },
+  };
+}
+
+async function resolveResponseImageAssetId(
+  explicitAssetId: string | null | undefined,
+  buffer: Uint8Array | undefined,
+  mimeType: string | undefined,
+): Promise<string | null> {
+  if (explicitAssetId) {
+    const found = await prisma.questionAsset.findUnique({
+      where: { id: explicitAssetId },
+      select: { id: true },
+    });
+    if (!found) {
+      throw new ServiceError(`作答图片资产不存在: ${explicitAssetId}`, 404);
+    }
+    return found.id;
+  }
+  if (buffer && buffer.byteLength > 0) {
+    const asset = await storeQuestionAsset(
+      Buffer.from(buffer),
+      "response_crop",
+      mimeType ?? "image/png",
+    );
+    return asset.id;
+  }
+  return null;
+}
+
+export async function recordQuestionResponses(
+  items: RecordQuestionResponseInput[],
+): Promise<RecordQuestionResponseReceipt[]> {
+  const receipts: RecordQuestionResponseReceipt[] = [];
+
+  for (const rawItem of items) {
+    const fallbackKey = typeof rawItem?.idempotencyKey === "string"
+      ? rawItem.idempotencyKey.trim()
+      : "";
+
+    try {
+      const parsed = recordItemSchema.parse(rawItem);
+      const existing = await prisma.studentQuestionResponse.findUnique({
+        where: { idempotencyKey: parsed.idempotencyKey },
+        select: { id: true, classification: true, questionVersionId: true },
+      });
+      if (existing) {
+        receipts.push({
+          idempotencyKey: parsed.idempotencyKey,
+          status: "deduplicated",
+          responseId: existing.id,
+          classification: ResponseClassificationSchema.parse(existing.classification),
+          questionVersionId: existing.questionVersionId,
+        });
+        continue;
+      }
+
+      const question = await prisma.question.findUnique({
+        where: { id: parsed.questionId },
+        select: { id: true, currentVersionId: true },
+      });
+      if (!question) {
+        throw new ServiceError(`题目不存在: ${parsed.questionId}`, 404);
+      }
+
+      const targetVersionId = parsed.questionVersionId ?? question.currentVersionId;
+      if (!targetVersionId) {
+        throw new ServiceError("题目缺少当前版本，无法记录作答", 409);
+      }
+      const version = await prisma.questionVersion.findUnique({
+        where: { id: targetVersionId },
+        select: { id: true, questionId: true },
+      });
+      if (!version || version.questionId !== question.id) {
+        throw new ServiceError("目标题目版本不存在或不属于该题目", 400);
+      }
+
+      const student = await prisma.student.findUnique({
+        where: { id: parsed.studentId },
+        select: { id: true },
+      });
+      if (!student) {
+        throw new ServiceError(`学生不存在: ${parsed.studentId}`, 404);
+      }
+
+      if (parsed.sourceAppearanceId) {
+        const appearance = await prisma.questionSourceAppearance.findUnique({
+          where: { id: parsed.sourceAppearanceId },
+          select: { id: true, questionId: true },
+        });
+        if (!appearance || appearance.questionId !== question.id) {
+          throw new ServiceError("出处定位不存在或不属于该题目", 400);
+        }
+      }
+
+      let resolvedClassId: string | null = parsed.classId ?? null;
+      if (parsed.sessionId) {
+        const session = await prisma.classSession.findUnique({
+          where: { id: parsed.sessionId },
+          select: { id: true, classId: true },
+        });
+        if (!session) {
+          throw new ServiceError(`课次不存在: ${parsed.sessionId}`, 404);
+        }
+        if (parsed.classId === undefined) {
+          resolvedClassId = session.classId;
+        }
+      }
+
+      if (resolvedClassId) {
+        const klass = await prisma.class.findUnique({
+          where: { id: resolvedClassId },
+          select: { id: true },
+        });
+        if (!klass) {
+          throw new ServiceError(`班级不存在: ${resolvedClassId}`, 404);
+        }
+      }
+
+      const initialImageAssetId = await resolveResponseImageAssetId(
+        parsed.initialImageAssetId,
+        parsed.initialImageBuffer,
+        parsed.initialImageMimeType,
+      );
+      const revisedImageAssetId = await resolveResponseImageAssetId(
+        parsed.revisedImageAssetId,
+        parsed.revisedImageBuffer,
+        parsed.revisedImageMimeType,
+      );
+
+      const effectiveAssistLevel = normalizeAssistLevel(parsed.assistLevel, parsed.prompts);
+      const classification = deriveResponseClassification({
+        submissionStatus: parsed.submissionStatus,
+        assistLevel: effectiveAssistLevel,
+        outcome: parsed.outcome,
+      });
+
+      const created = await prisma.studentQuestionResponse.create({
+        data: {
+          idempotencyKey: parsed.idempotencyKey,
+          questionId: question.id,
+          questionVersionId: version.id,
+          sourceAppearanceId: parsed.sourceAppearanceId ?? null,
+          studentId: student.id,
+          classId: resolvedClassId,
+          sessionId: parsed.sessionId ?? null,
+          occurredAt: parsed.occurredAt,
+          submissionStatus: parsed.submissionStatus,
+          assistLevel: effectiveAssistLevel,
+          outcome: parsed.outcome,
+          classification,
+          initialAnswerText: parsed.initialAnswerText ?? null,
+          initialImageAssetId,
+          initialLocatorJson: serializeOptionalJson(parsed.initialLocator),
+          promptsJson: JSON.stringify(parsed.prompts),
+          revisedAnswerText: parsed.revisedAnswerText ?? null,
+          revisedImageAssetId,
+          score: parsed.score ?? null,
+          maxScore: parsed.maxScore ?? null,
+          aiDiagnosisJson: serializeOptionalJson(parsed.aiDiagnosis),
+          teacherComment: parsed.teacherComment ?? null,
+        },
+        select: { id: true, classification: true, questionVersionId: true },
+      });
+
+      receipts.push({
+        idempotencyKey: parsed.idempotencyKey,
+        status: "created",
+        responseId: created.id,
+        classification: ResponseClassificationSchema.parse(created.classification),
+        questionVersionId: created.questionVersionId,
+      });
+    } catch (error) {
+      if (
+        fallbackKey
+        && typeof error === "object"
+        && error !== null
+        && "code" in error
+        && (error as { code?: string }).code === "P2002"
+      ) {
+        const existing = await prisma.studentQuestionResponse.findUnique({
+          where: { idempotencyKey: fallbackKey },
+          select: { id: true, classification: true, questionVersionId: true },
+        });
+        if (existing) {
+          receipts.push({
+            idempotencyKey: fallbackKey,
+            status: "deduplicated",
+            responseId: existing.id,
+            classification: ResponseClassificationSchema.parse(existing.classification),
+            questionVersionId: existing.questionVersionId,
+          });
+          continue;
+        }
+      }
+      receipts.push({
+        idempotencyKey: fallbackKey,
+        status: "error",
+        error: safeErrorMessage(error),
+      });
+    }
+  }
+
+  return receipts;
+}
+
+function mapVersionDto(row: {
+  id: string;
+  questionId: string;
+  versionNumber: number;
+  changeKind: string;
+  sharedStemText: string | null;
+  stemText: string;
+  optionsJson: string;
+  answerText: string | null;
+  analysisText: string | null;
+  analysisStatus: string;
+  originalImageAssetId: string | null;
+  diagramAssetIdsJson: string;
+  createdBy: string;
+  changeNote: string | null;
+  createdAt: Date;
+}): QuestionVersionDto {
+  return {
+    id: row.id,
+    questionId: row.questionId,
+    versionNumber: row.versionNumber,
+    changeKind: QuestionChangeKindSchema.parse(row.changeKind),
+    sharedStemText: row.sharedStemText,
+    stemText: row.stemText,
+    options: safeParseJson<string[]>(row.optionsJson, []),
+    answerText: row.answerText,
+    analysisText: row.analysisText,
+    analysisStatus: QuestionAnalysisStatusSchema.parse(row.analysisStatus),
+    originalImageAssetId: row.originalImageAssetId,
+    diagramAssetIds: safeParseJson<string[]>(row.diagramAssetIdsJson, []),
+    createdBy: QuestionCreatedBySchema.parse(row.createdBy),
+    changeNote: row.changeNote,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function mapAppearanceDto(row: {
+  id: string;
+  materialId: string;
+  questionId: string;
+  locatorFingerprint: string;
+  questionNo: string;
+  sectionTitle: string | null;
+  pageStart: number;
+  pageEnd: number;
+  hasCrossPage: boolean;
+  hasSharedStem: boolean;
+  regionsJson: string;
+  maxScore: number | null;
+  createdAt: Date;
+  material: { title: string; sourceKind: string; usageScope: string };
+}): QuestionSourceAppearanceDto {
+  const rawRegions = safeParseJson<unknown[]>(row.regionsJson, []);
+  const regions: RegionRect[] = rawRegions.flatMap((entry) => {
+    const res = RegionRectSchema.safeParse(entry);
+    return res.success ? [res.data] : [];
+  });
+  return {
+    id: row.id,
+    materialId: row.materialId,
+    materialTitle: row.material.title,
+    sourceKind: SourceKindSchema.parse(row.material.sourceKind),
+    usageScope: row.material.usageScope,
+    questionId: row.questionId,
+    locatorFingerprint: row.locatorFingerprint,
+    questionNo: row.questionNo,
+    sectionTitle: row.sectionTitle,
+    pageStart: row.pageStart,
+    pageEnd: row.pageEnd,
+    hasCrossPage: row.hasCrossPage,
+    hasSharedStem: row.hasSharedStem,
+    regions,
+    maxScore: row.maxScore,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function mapAnnotationDto(row: {
+  id: string;
+  questionId: string;
+  dimension: string;
+  tag: string;
+  description: string | null;
+  evidence: string | null;
+  targetPart: string | null;
+  source: string;
+  supersedesId: string | null;
+  isActive: boolean;
+  createdAt: Date;
+}): QuestionAnnotationDto {
+  return {
+    id: row.id,
+    questionId: row.questionId,
+    dimension: row.dimension,
+    tag: row.tag,
+    description: row.description,
+    evidence: row.evidence,
+    targetPart: row.targetPart,
+    source: AnnotationSourceSchema.parse(row.source),
+    supersedesId: row.supersedesId,
+    isActive: row.isActive,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export interface QueryQuestionsFilters {
+  questionId?: string;
+  classId?: string;
+  classIds?: string[];
+  studentId?: string;
+  studentIds?: string[];
+  sessionId?: string;
+  sessionIds?: string[];
+  classification?: ResponseClassification;
+  classifications?: ResponseClassification[];
+  hasPromptedCorrect?: boolean;
+  dateFrom?: string;
+  dateTo?: string;
+  subject?: string;
+  level?: string;
+  searchText?: string;
+  excludeUsedForStudentIds?: string[];
+  excludeSessionIds?: string[];
+  limit?: number;
+  offset?: number;
+}
+
+export interface ResponseEvidenceLocator {
+  sourceAppearance: {
+    appearanceId: string;
+    materialId: string;
+    materialTitle: string;
+    questionNo: string;
+    pageStart: number;
+    pageEnd: number;
+    regions: RegionRect[];
+  } | null;
+  initialImageAssetId: string | null;
+  initialLocator: unknown;
+  revisedImageAssetId: string | null;
+}
+
+export interface QuestionResponseView extends ResponseLayersView {
+  responseId: string;
+  idempotencyKey: string;
+  studentId: string;
+  studentName: string;
+  classId: string | null;
+  className: string | null;
+  sessionId: string | null;
+  occurredAt: string;
+  questionVersionId: string;
+  questionVersionNumber: number;
+  isOutdatedVersion: boolean;
+  submissionStatus: SubmissionStatus;
+  assistLevel: AssistLevel;
+  outcome: Outcome;
+  classification: ResponseClassification;
+  evidenceLocators: ResponseEvidenceLocator;
+}
+
+export interface QuestionQueryItem {
+  questionId: string;
+  subject: string;
+  level: string;
+  analysisStatus: QuestionAnalysisStatus;
+  currentVersionId: string | null;
+  currentVersion: QuestionVersionDto | null;
+  appearances: QuestionSourceAppearanceDto[];
+  annotations: QuestionAnnotationDto[];
+  matchedResponses: QuestionResponseView[];
+  responses: QuestionResponseView[];
+  comparisonSummary: {
+    totalResponses: number;
+    classificationCounts: Record<ResponseClassification, number>;
+    summaryText: string;
+    items: Array<{
+      responseId: string;
+      studentId: string;
+      studentName: string;
+      classification: ResponseClassification;
+      questionVersionId: string;
+      questionVersionNumber: number;
+      initialAnswerText: string | null;
+      prompts: PromptEntry[];
+      revisedAnswerText: string | null;
+      teacherComment: string | null;
+      evidenceLocators: ResponseEvidenceLocator;
+    }>;
+  };
+  evidenceLocators: {
+    appearances: Array<{
+      appearanceId: string;
+      materialId: string;
+      materialTitle: string;
+      questionNo: string;
+      pageStart: number;
+      pageEnd: number;
+      hasCrossPage: boolean;
+      hasSharedStem: boolean;
+      regions: RegionRect[];
+    }>;
+    responses: Array<{
+      responseId: string;
+      studentId: string;
+      studentName: string;
+      classification: ResponseClassification;
+      initialImageAssetId: string | null;
+      initialLocator: unknown;
+      revisedImageAssetId: string | null;
+    }>;
+  };
+}
+
+function mergeIdList(single?: string, many?: string[]): string[] | undefined {
+  const combined = [
+    ...(single ? [single] : []),
+    ...(many ?? []),
+  ].map((s) => s.trim()).filter(Boolean);
+  return combined.length > 0 ? Array.from(new Set(combined)) : undefined;
+}
+
+function buildResponseView(
+  row: {
+    id: string;
+    idempotencyKey: string;
+    studentId: string;
+    classId: string | null;
+    sessionId: string | null;
+    occurredAt: string;
+    questionVersionId: string;
+    submissionStatus: string;
+    assistLevel: string;
+    outcome: string;
+    classification: string;
+    initialAnswerText: string | null;
+    initialImageAssetId: string | null;
+    initialLocatorJson: string | null;
+    promptsJson: string;
+    revisedAnswerText: string | null;
+    revisedImageAssetId: string | null;
+    score: number | null;
+    maxScore: number | null;
+    aiDiagnosisJson: string | null;
+    teacherComment: string | null;
+    student: { name: string };
+    class: { name: string | null; code: string } | null;
+    questionVersion: { versionNumber: number };
+    sourceAppearance: {
+      id: string;
+      materialId: string;
+      questionNo: string;
+      pageStart: number;
+      pageEnd: number;
+      regionsJson: string;
+      material: { title: string };
+    } | null;
+  },
+  currentVersionId: string | null,
+): QuestionResponseView {
+  const layers = projectResponseLayers(row);
+  const regions: RegionRect[] = row.sourceAppearance
+    ? safeParseJson<unknown[]>(row.sourceAppearance.regionsJson, []).flatMap((entry) => {
+      const parsed = RegionRectSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    })
+    : [];
+
+  return {
+    responseId: row.id,
+    idempotencyKey: row.idempotencyKey,
+    studentId: row.studentId,
+    studentName: row.student.name,
+    classId: row.classId,
+    className: row.class ? (row.class.name ?? row.class.code) : null,
+    sessionId: row.sessionId,
+    occurredAt: row.occurredAt,
+    questionVersionId: row.questionVersionId,
+    questionVersionNumber: row.questionVersion.versionNumber,
+    isOutdatedVersion: currentVersionId !== null && row.questionVersionId !== currentVersionId,
+    submissionStatus: SubmissionStatusSchema.parse(row.submissionStatus),
+    assistLevel: AssistLevelSchema.parse(row.assistLevel),
+    outcome: OutcomeSchema.parse(row.outcome),
+    classification: ResponseClassificationSchema.parse(row.classification),
+    ...layers,
+    evidenceLocators: {
+      sourceAppearance: row.sourceAppearance
+        ? {
+          appearanceId: row.sourceAppearance.id,
+          materialId: row.sourceAppearance.materialId,
+          materialTitle: row.sourceAppearance.material.title,
+          questionNo: row.sourceAppearance.questionNo,
+          pageStart: row.sourceAppearance.pageStart,
+          pageEnd: row.sourceAppearance.pageEnd,
+          regions,
+        }
+        : null,
+      initialImageAssetId: row.initialImageAssetId,
+      initialLocator: layers.originalLayer.initialLocator,
+      revisedImageAssetId: row.revisedImageAssetId,
+    },
+  };
+}
+
+function buildComparisonSummary(responses: QuestionResponseView[]): QuestionQueryItem["comparisonSummary"] {
+  const counts: Record<ResponseClassification, number> = {
+    independent_correct: 0,
+    prompted_correct: 0,
+    prompted_wrong: 0,
+    independent_wrong: 0,
+    missing: 0,
+    unknown: 0,
+  };
+  for (const r of responses) {
+    counts[r.classification] += 1;
+  }
+
+  const parts = responses.map((r) => {
+    const first = r.originalLayer.initialAnswerText ?? (r.originalLayer.initialImageAssetId ? "[图片作答]" : "[无原答]");
+    const promptCount = r.originalLayer.prompts.length;
+    const revised = r.originalLayer.revisedAnswerText;
+    if (promptCount > 0 || revised) {
+      const promptDesc = r.originalLayer.prompts.map((p) => p.promptText).join(" / ") || "有提示";
+      return `${r.studentName}(${r.classification}): 首答=${first}; 提示=${promptDesc}; 修订=${revised ?? "无"}`;
+    }
+    return `${r.studentName}(${r.classification}): 首答=${first}`;
+  });
+
+  return {
+    totalResponses: responses.length,
+    classificationCounts: counts,
+    summaryText: parts.join(" | "),
+    items: responses.map((r) => ({
+      responseId: r.responseId,
+      studentId: r.studentId,
+      studentName: r.studentName,
+      classification: r.classification,
+      questionVersionId: r.questionVersionId,
+      questionVersionNumber: r.questionVersionNumber,
+      initialAnswerText: r.originalLayer.initialAnswerText,
+      prompts: r.originalLayer.prompts,
+      revisedAnswerText: r.originalLayer.revisedAnswerText,
+      teacherComment: r.teacherLayer.teacherComment,
+      evidenceLocators: r.evidenceLocators,
+    })),
+  };
+}
+
+export async function queryQuestions(
+  filters: QueryQuestionsFilters = {},
+): Promise<{ total: number; items: QuestionQueryItem[] }> {
+  const classIds = mergeIdList(filters.classId, filters.classIds);
+  const studentIds = mergeIdList(filters.studentId, filters.studentIds);
+  const sessionIds = mergeIdList(filters.sessionId, filters.sessionIds);
+  const targetClassifications = (() => {
+    const set = new Set<ResponseClassification>();
+    if (filters.classification) set.add(filters.classification);
+    for (const c of filters.classifications ?? []) set.add(c);
+    if (filters.hasPromptedCorrect) set.add("prompted_correct");
+    return set.size > 0 ? Array.from(set) : undefined;
+  })();
+
+  const excludeUsedForStudentIds = mergeIdList(undefined, filters.excludeUsedForStudentIds);
+  const excludeSessionIds = mergeIdList(undefined, filters.excludeSessionIds);
+  const searchNeedle = filters.searchText?.trim().toLowerCase() ?? "";
+
+  const excludedQuestionIds = new Set<string>();
+  if (excludeSessionIds) {
+    const [respUsed, usageUsed] = await Promise.all([
+      prisma.studentQuestionResponse.findMany({
+        where: { sessionId: { in: excludeSessionIds } },
+        select: { questionId: true },
+      }),
+      prisma.questionUsageRecord.findMany({
+        where: { sessionId: { in: excludeSessionIds } },
+        select: { questionId: true },
+      }),
+    ]);
+    for (const row of respUsed) excludedQuestionIds.add(row.questionId);
+    for (const row of usageUsed) excludedQuestionIds.add(row.questionId);
+  }
+
+  if (excludeUsedForStudentIds) {
+    const [respUsed, enrollments, attendances, metrics] = await Promise.all([
+      prisma.studentQuestionResponse.findMany({
+        where: { studentId: { in: excludeUsedForStudentIds } },
+        select: { questionId: true },
+      }),
+      prisma.studentClassEnrollment.findMany({
+        where: { studentId: { in: excludeUsedForStudentIds }, rosterStatus: "ACTIVE" },
+        select: { classId: true, semesterId: true },
+      }),
+      prisma.attendance.findMany({
+        where: { studentId: { in: excludeUsedForStudentIds } },
+        select: { sessionId: true },
+      }),
+      prisma.sessionMetric.findMany({
+        where: { studentId: { in: excludeUsedForStudentIds }, sessionId: { not: null } },
+        select: { sessionId: true },
+      }),
+    ]);
+    for (const row of respUsed) excludedQuestionIds.add(row.questionId);
+
+    const touchedSessionIds = new Set<string>([
+      ...attendances.map((a) => a.sessionId),
+      ...metrics.map((m) => m.sessionId).filter((id): id is string => Boolean(id)),
+    ]);
+    if (enrollments.length > 0) {
+      const classSessions = await prisma.classSession.findMany({
+        where: {
+          OR: enrollments.map((e) => ({ classId: e.classId, semesterId: e.semesterId })),
+        },
+        select: { id: true },
+      });
+      for (const s of classSessions) touchedSessionIds.add(s.id);
+    }
+    if (touchedSessionIds.size > 0) {
+      const usageUsed = await prisma.questionUsageRecord.findMany({
+        where: { sessionId: { in: Array.from(touchedSessionIds) } },
+        select: { questionId: true },
+      });
+      for (const row of usageUsed) excludedQuestionIds.add(row.questionId);
+    }
+  }
+
+  const hasScopeResponseFilter = Boolean(
+    classIds || studentIds || sessionIds || filters.dateFrom || filters.dateTo,
+  );
+  const hasAnyResponseFilter = hasScopeResponseFilter || Boolean(targetClassifications);
+
+  const responseScopeWhere = {
+    ...(classIds ? { classId: { in: classIds } } : {}),
+    ...(studentIds ? { studentId: { in: studentIds } } : {}),
+    ...(sessionIds ? { sessionId: { in: sessionIds } } : {}),
+    ...(filters.dateFrom || filters.dateTo
+      ? {
+        occurredAt: {
+          ...(filters.dateFrom ? { gte: filters.dateFrom } : {}),
+          ...(filters.dateTo ? { lte: filters.dateTo } : {}),
+        },
+      }
+      : {}),
+  };
+
+  const questions = await prisma.question.findMany({
+    where: {
+      ...(filters.questionId ? { id: filters.questionId } : {}),
+      ...(filters.subject ? { subject: filters.subject } : {}),
+      ...(filters.level ? { level: filters.level } : {}),
+      ...(excludedQuestionIds.size > 0 ? { id: { notIn: Array.from(excludedQuestionIds) } } : {}),
+      ...(hasAnyResponseFilter
+        ? {
+          responses: {
+            some: {
+              ...responseScopeWhere,
+              ...(targetClassifications ? { classification: { in: targetClassifications } } : {}),
+            },
+          },
+        }
+        : {}),
+    },
+    include: {
+      versions: { orderBy: { versionNumber: "asc" } },
+      appearances: { include: { material: true }, orderBy: { createdAt: "asc" } },
+      annotations: { where: { isActive: true }, orderBy: { createdAt: "asc" } },
+      responses: {
+        where: responseScopeWhere,
+        include: {
+          student: { select: { name: true } },
+          class: { select: { name: true, code: true } },
+          questionVersion: { select: { versionNumber: true } },
+          sourceAppearance: {
+            select: {
+              id: true,
+              materialId: true,
+              questionNo: true,
+              pageStart: true,
+              pageEnd: true,
+              regionsJson: true,
+              material: { select: { title: true } },
+            },
+          },
+        },
+        orderBy: [{ occurredAt: "desc" }, { createdAt: "asc" }],
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+
+  const filteredQuestions = searchNeedle
+    ? questions.filter((q) => {
+      const versionTexts = q.versions.flatMap((v) => [
+        v.sharedStemText ?? "",
+        v.stemText,
+        v.answerText ?? "",
+        v.analysisText ?? "",
+      ]);
+      const annotationTexts = q.annotations.flatMap((a) => [a.tag, a.description ?? "", a.evidence ?? ""]);
+      const appearanceTexts = q.appearances.flatMap((a) => [
+        a.questionNo,
+        a.sectionTitle ?? "",
+        a.material.title,
+      ]);
+      return [...versionTexts, ...annotationTexts, ...appearanceTexts]
+        .some((text) => text.toLowerCase().includes(searchNeedle));
+    })
+    : questions;
+
+  const offset = Math.max(0, filters.offset ?? 0);
+  const limit = Math.min(200, Math.max(1, filters.limit ?? 50));
+  const paged = filteredQuestions.slice(offset, offset + limit);
+
+  const items: QuestionQueryItem[] = paged.map((q) => {
+    const currentRow = q.currentVersionId
+      ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
+      : q.versions.at(-1) ?? null;
+    const appearances = q.appearances.map(mapAppearanceDto);
+    const scopeResponses = q.responses.map((r) => buildResponseView(r, q.currentVersionId));
+    const matchedResponses = targetClassifications
+      ? scopeResponses.filter((r) => targetClassifications.includes(r.classification))
+      : scopeResponses;
+
+    return {
+      questionId: q.id,
+      subject: q.subject,
+      level: q.level,
+      analysisStatus: QuestionAnalysisStatusSchema.parse(q.analysisStatus),
+      currentVersionId: q.currentVersionId,
+      currentVersion: currentRow ? mapVersionDto(currentRow) : null,
+      appearances,
+      annotations: q.annotations.map(mapAnnotationDto),
+      matchedResponses,
+      responses: scopeResponses,
+      comparisonSummary: buildComparisonSummary(scopeResponses),
+      evidenceLocators: {
+        appearances: appearances.map((a) => ({
+          appearanceId: a.id,
+          materialId: a.materialId,
+          materialTitle: a.materialTitle,
+          questionNo: a.questionNo,
+          pageStart: a.pageStart,
+          pageEnd: a.pageEnd,
+          hasCrossPage: a.hasCrossPage,
+          hasSharedStem: a.hasSharedStem,
+          regions: a.regions,
+        })),
+        responses: scopeResponses.map((r) => ({
+          responseId: r.responseId,
+          studentId: r.studentId,
+          studentName: r.studentName,
+          classification: r.classification,
+          initialImageAssetId: r.originalLayer.initialImageAssetId,
+          initialLocator: r.originalLayer.initialLocator,
+          revisedImageAssetId: r.originalLayer.revisedImageAssetId,
+        })),
+      },
+    };
+  });
+
+  return { total: filteredQuestions.length, items };
+}
+
+export interface QuestionDetailResponseItem extends QuestionResponseView {
+  versionComparison: {
+    responseVersionId: string;
+    responseVersionNumber: number;
+    currentVersionId: string | null;
+    currentVersionNumber: number | null;
+    isOutdated: boolean;
+    notice: string | null;
+  };
+}
+
+export interface QuestionDetailView {
+  id: string;
+  subject: string;
+  level: string;
+  currentVersionId: string | null;
+  parentQuestionId: string | null;
+  analysisStatus: QuestionAnalysisStatus;
+  currentVersion: QuestionVersionDto | null;
+  versions: QuestionVersionDto[];
+  appearances: QuestionSourceAppearanceDto[];
+  annotations: QuestionAnnotationDto[];
+  annotationsBySource: {
+    ai: QuestionAnnotationDto[];
+    teacher: QuestionAnnotationDto[];
+    classroom: QuestionAnnotationDto[];
+  };
+  responses: QuestionDetailResponseItem[];
+  assets: QuestionAssetDto[];
+  assetIds: string[];
+  actualUsageCount: number;
+  activeShortlistCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function getQuestionDetail(questionId: string): Promise<QuestionDetailView> {
+  const question = await prisma.question.findUnique({
+    where: { id: questionId },
+    include: {
+      versions: { orderBy: { versionNumber: "asc" } },
+      appearances: { include: { material: true }, orderBy: { createdAt: "asc" } },
+      annotations: { orderBy: { createdAt: "asc" } },
+      responses: {
+        include: {
+          student: { select: { name: true } },
+          class: { select: { name: true, code: true } },
+          questionVersion: { select: { versionNumber: true } },
+          sourceAppearance: {
+            select: {
+              id: true,
+              materialId: true,
+              questionNo: true,
+              pageStart: true,
+              pageEnd: true,
+              regionsJson: true,
+              material: { select: { title: true } },
+            },
+          },
+        },
+        orderBy: [{ occurredAt: "desc" }, { createdAt: "asc" }],
+      },
+      _count: {
+        select: {
+          usageRecords: true,
+          shortlistItems: { where: { status: "shortlisted" } },
+        },
+      },
+    },
+  });
+
+  if (!question) {
+    throw new ServiceError(`题目不存在: ${questionId}`, 404);
+  }
+
+  const versions = question.versions.map(mapVersionDto);
+  const currentVersion = question.currentVersionId
+    ? versions.find((v) => v.id === question.currentVersionId) ?? null
+    : versions.at(-1) ?? null;
+  const currentVersionNumber = currentVersion?.versionNumber ?? null;
+
+  const annotations = question.annotations.map(mapAnnotationDto);
+  const assetIdSet = new Set<string>();
+  for (const v of versions) {
+    if (v.originalImageAssetId) assetIdSet.add(v.originalImageAssetId);
+    for (const id of v.diagramAssetIds) assetIdSet.add(id);
+  }
+  for (const r of question.responses) {
+    if (r.initialImageAssetId) assetIdSet.add(r.initialImageAssetId);
+    if (r.revisedImageAssetId) assetIdSet.add(r.revisedImageAssetId);
+  }
+
+  const assetIds = Array.from(assetIdSet);
+  const rawAssets = assetIds.length > 0
+    ? await prisma.questionAsset.findMany({
+      where: { id: { in: assetIds } },
+      select: {
+        id: true,
+        assetKind: true,
+        mimeType: true,
+        sizeBytes: true,
+        width: true,
+        height: true,
+        sha256: true,
+        createdAt: true,
+      },
+    })
+    : [];
+
+  const responses: QuestionDetailResponseItem[] = question.responses.map((row) => {
+    const view = buildResponseView(row, question.currentVersionId);
+    const isOutdated = question.currentVersionId !== null
+      && row.questionVersionId !== question.currentVersionId;
+    return {
+      ...view,
+      versionComparison: {
+        responseVersionId: row.questionVersionId,
+        responseVersionNumber: view.questionVersionNumber,
+        currentVersionId: question.currentVersionId,
+        currentVersionNumber,
+        isOutdated,
+        notice: isOutdated && currentVersionNumber !== null
+          ? `作答对应 v${view.questionVersionNumber}，当前题面为 v${currentVersionNumber}`
+          : null,
+      },
+    };
+  });
+
+  return {
+    id: question.id,
+    subject: question.subject,
+    level: question.level,
+    currentVersionId: question.currentVersionId,
+    parentQuestionId: question.parentQuestionId,
+    analysisStatus: QuestionAnalysisStatusSchema.parse(question.analysisStatus),
+    currentVersion,
+    versions,
+    appearances: question.appearances.map(mapAppearanceDto),
+    annotations,
+    annotationsBySource: {
+      ai: annotations.filter((a) => a.source === "ai"),
+      teacher: annotations.filter((a) => a.source === "teacher"),
+      classroom: annotations.filter((a) => a.source === "classroom"),
+    },
+    responses,
+    assets: rawAssets.map(toQuestionAssetDto),
+    assetIds,
+    actualUsageCount: question._count.usageRecords,
+    activeShortlistCount: question._count.shortlistItems,
+    createdAt: question.createdAt.toISOString(),
+    updatedAt: question.updatedAt.toISOString(),
+  };
+}
+
+export interface StudentQuestionSeenEntry {
+  studentId: string;
+  studentName: string;
+  seenStatus: "seen" | "no_record";
+  source: "response" | "usage_record" | null;
+  lastClassification: ResponseClassification | null;
+  occurredAt: string | null;
+  sessionId: string | null;
+  displayLabel: string;
+}
+
+export interface ShortlistItemDto {
+  id: string;
+  targetSessionId: string;
+  questionId: string;
+  pinnedVersionId: string | null;
+  status: "shortlisted" | "removed";
+  selectionReason: string | null;
+  selectionSourceRef: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+async function computeQuestionSeenSummary(
+  questionId: string,
+  targetSession: { id: string; semesterId: string; classId: string | null },
+  explicitStudentIds?: string[],
+): Promise<StudentQuestionSeenEntry[]> {
+  const targetStudents: Array<{ id: string; name: string }> = [];
+
+  if (explicitStudentIds && explicitStudentIds.length > 0) {
+    const rows = await prisma.student.findMany({
+      where: { id: { in: explicitStudentIds } },
+      select: { id: true, name: true },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+    });
+    targetStudents.push(...rows);
+  } else {
+    const enrollments = await prisma.studentClassEnrollment.findMany({
+      where: {
+        semesterId: targetSession.semesterId,
+        ...(targetSession.classId ? { classId: targetSession.classId } : {}),
+        rosterStatus: "ACTIVE",
+      },
+      include: { student: { select: { id: true, name: true } } },
+    });
+    const seenIds = new Set<string>();
+    for (const e of enrollments) {
+      if (!seenIds.has(e.student.id)) {
+        seenIds.add(e.student.id);
+        targetStudents.push(e.student);
+      }
+    }
+    targetStudents.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+
+  if (targetStudents.length === 0) {
+    return [];
+  }
+
+  const studentIds = targetStudents.map((s) => s.id);
+  const [responses, usageRecords] = await Promise.all([
+    prisma.studentQuestionResponse.findMany({
+      where: { questionId, studentId: { in: studentIds } },
+      select: { studentId: true, classification: true, occurredAt: true, sessionId: true },
+      orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+    }),
+    prisma.questionUsageRecord.findMany({
+      where: { questionId, sessionId: { not: null } },
+      include: {
+        session: {
+          select: {
+            id: true,
+            classId: true,
+            semesterId: true,
+            attendances: {
+              where: { studentId: { in: studentIds } },
+              select: { studentId: true },
+            },
+            sessionMetrics: {
+              where: { studentId: { in: studentIds } },
+              select: { studentId: true },
+            },
+          },
+        },
+      },
+      orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+    }),
+  ]);
+
+  const latestResponseByStudent = new Map<string, (typeof responses)[number]>();
+  for (const r of responses) {
+    if (!latestResponseByStudent.has(r.studentId)) {
+      latestResponseByStudent.set(r.studentId, r);
+    }
+  }
+
+  const latestUsageByStudent = new Map<string, { occurredAt: string; sessionId: string | null }>();
+  for (const usage of usageRecords) {
+    if (!usage.session) continue;
+    const touchedIds = new Set<string>([
+      ...usage.session.attendances.map((a) => a.studentId),
+      ...usage.session.sessionMetrics.map((m) => m.studentId),
+    ]);
+    for (const sid of touchedIds) {
+      if (!latestUsageByStudent.has(sid)) {
+        latestUsageByStudent.set(sid, { occurredAt: usage.occurredAt, sessionId: usage.sessionId });
+      }
+    }
+  }
+
+  return targetStudents.map((student) => {
+    const resp = latestResponseByStudent.get(student.id);
+    if (resp) {
+      return {
+        studentId: student.id,
+        studentName: student.name,
+        seenStatus: "seen" as const,
+        source: "response" as const,
+        lastClassification: ResponseClassificationSchema.parse(resp.classification),
+        occurredAt: resp.occurredAt,
+        sessionId: resp.sessionId,
+        displayLabel: "已查到作答记录",
+      };
+    }
+
+    const usage = latestUsageByStudent.get(student.id);
+    if (usage) {
+      return {
+        studentId: student.id,
+        studentName: student.name,
+        seenStatus: "seen" as const,
+        source: "usage_record" as const,
+        lastClassification: null,
+        occurredAt: usage.occurredAt,
+        sessionId: usage.sessionId,
+        displayLabel: "已查到课堂使用记录",
+      };
+    }
+
+    return {
+      studentId: student.id,
+      studentName: student.name,
+      seenStatus: "no_record" as const,
+      source: null,
+      lastClassification: null,
+      occurredAt: null,
+      sessionId: null,
+      displayLabel: "未查到记录",
+    };
+  });
+}
+
+export async function shortlistQuestionForSession(input: {
+  targetSessionId: string;
+  questionId: string;
+  pinnedVersionId?: string | null;
+  selectionReason?: string | null;
+  selectionSourceRef?: string | null;
+  studentIds?: string[];
+}): Promise<{
+  item: ShortlistItemDto;
+  seenSummary: StudentQuestionSeenEntry[];
+  actualUsageCount: number;
+}> {
+  const [session, question] = await Promise.all([
+    prisma.classSession.findUnique({
+      where: { id: input.targetSessionId },
+      select: { id: true, semesterId: true, classId: true },
+    }),
+    prisma.question.findUnique({
+      where: { id: input.questionId },
+      select: { id: true, currentVersionId: true },
+    }),
+  ]);
+
+  if (!session) {
+    throw new ServiceError(`目标课次不存在: ${input.targetSessionId}`, 404);
+  }
+  if (!question) {
+    throw new ServiceError(`题目不存在: ${input.questionId}`, 404);
+  }
+
+  const pinnedVersionId = input.pinnedVersionId ?? question.currentVersionId ?? null;
+  if (pinnedVersionId) {
+    const version = await prisma.questionVersion.findUnique({
+      where: { id: pinnedVersionId },
+      select: { id: true, questionId: true },
+    });
+    if (!version || version.questionId !== question.id) {
+      throw new ServiceError("指定版本不存在或不属于该题目", 400);
+    }
+  }
+
+  const upserted = await prisma.lessonQuestionShortlistItem.upsert({
+    where: {
+      targetSessionId_questionId: {
+        targetSessionId: session.id,
+        questionId: question.id,
+      },
+    },
+    create: {
+      targetSessionId: session.id,
+      questionId: question.id,
+      pinnedVersionId,
+      status: "shortlisted",
+      selectionReason: input.selectionReason ?? null,
+      selectionSourceRef: input.selectionSourceRef ?? null,
+    },
+    update: {
+      pinnedVersionId,
+      status: "shortlisted",
+      selectionReason: input.selectionReason ?? null,
+      selectionSourceRef: input.selectionSourceRef ?? null,
+    },
+  });
+
+  const [seenSummary, actualUsageCount] = await Promise.all([
+    computeQuestionSeenSummary(question.id, session, input.studentIds),
+    prisma.questionUsageRecord.count({ where: { questionId: question.id } }),
+  ]);
+
+  return {
+    item: {
+      id: upserted.id,
+      targetSessionId: upserted.targetSessionId,
+      questionId: upserted.questionId,
+      pinnedVersionId: upserted.pinnedVersionId,
+      status: upserted.status as "shortlisted" | "removed",
+      selectionReason: upserted.selectionReason,
+      selectionSourceRef: upserted.selectionSourceRef,
+      createdAt: upserted.createdAt.toISOString(),
+      updatedAt: upserted.updatedAt.toISOString(),
+    },
+    seenSummary,
+    actualUsageCount,
+  };
+}
+
+export async function getSessionQuestionShortlist(targetSessionId: string): Promise<{
+  targetSessionId: string;
+  items: Array<{
+    item: ShortlistItemDto;
+    question: {
+      id: string;
+      subject: string;
+      level: string;
+      currentVersionId: string | null;
+      stemText: string | null;
+      appearances: QuestionSourceAppearanceDto[];
+    };
+    seenSummary: StudentQuestionSeenEntry[];
+    actualUsageCount: number;
+  }>;
+}> {
+  const session = await prisma.classSession.findUnique({
+    where: { id: targetSessionId },
+    select: { id: true, semesterId: true, classId: true },
+  });
+  if (!session) {
+    throw new ServiceError(`目标课次不存在: ${targetSessionId}`, 404);
+  }
+
+  const rows = await prisma.lessonQuestionShortlistItem.findMany({
+    where: { targetSessionId, status: "shortlisted" },
+    include: {
+      question: {
+        include: {
+          versions: { orderBy: { versionNumber: "asc" } },
+          appearances: { include: { material: true }, orderBy: { createdAt: "asc" } },
+          _count: { select: { usageRecords: true } },
+        },
+      },
+    },
+    orderBy: { createdAt: "asc" },
+  });
+
+  const items = await Promise.all(
+    rows.map(async (row) => {
+      const targetVersion = (row.pinnedVersionId
+        ? row.question.versions.find((v) => v.id === row.pinnedVersionId)
+        : null)
+        ?? (row.question.currentVersionId
+          ? row.question.versions.find((v) => v.id === row.question.currentVersionId)
+          : null)
+        ?? row.question.versions.at(-1)
+        ?? null;
+
+      const seenSummary = await computeQuestionSeenSummary(row.questionId, session);
+      return {
+        item: {
+          id: row.id,
+          targetSessionId: row.targetSessionId,
+          questionId: row.questionId,
+          pinnedVersionId: row.pinnedVersionId,
+          status: row.status as "shortlisted" | "removed",
+          selectionReason: row.selectionReason,
+          selectionSourceRef: row.selectionSourceRef,
+          createdAt: row.createdAt.toISOString(),
+          updatedAt: row.updatedAt.toISOString(),
+        },
+        question: {
+          id: row.question.id,
+          subject: row.question.subject,
+          level: row.question.level,
+          currentVersionId: row.question.currentVersionId,
+          stemText: targetVersion?.stemText ?? null,
+          appearances: row.question.appearances.map(mapAppearanceDto),
+        },
+        seenSummary,
+        actualUsageCount: row.question._count.usageRecords,
+      };
+    }),
+  );
+
+  return { targetSessionId, items };
+}
+
+export async function removeShortlistedQuestion(input: {
+  targetSessionId: string;
+  questionId: string;
+}): Promise<ShortlistItemDto> {
+  const existing = await prisma.lessonQuestionShortlistItem.findUnique({
+    where: {
+      targetSessionId_questionId: {
+        targetSessionId: input.targetSessionId,
+        questionId: input.questionId,
+      },
+    },
+  });
+  if (!existing) {
+    throw new ServiceError("备选清单中未找到该题目", 404);
+  }
+
+  const updated = await prisma.lessonQuestionShortlistItem.update({
+    where: { id: existing.id },
+    data: { status: "removed" },
+  });
+
+  return {
+    id: updated.id,
+    targetSessionId: updated.targetSessionId,
+    questionId: updated.questionId,
+    pinnedVersionId: updated.pinnedVersionId,
+    status: updated.status as "shortlisted" | "removed",
+    selectionReason: updated.selectionReason,
+    selectionSourceRef: updated.selectionSourceRef,
+    createdAt: updated.createdAt.toISOString(),
+    updatedAt: updated.updatedAt.toISOString(),
+  };
+}

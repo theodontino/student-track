@@ -19,6 +19,7 @@ import { runAgentClassroomMaterialOperation } from "@/services/agent-classroom-m
 import { runAgentStudentRosterOperation } from "@/services/agent-student-roster-service";
 import { runAgentMediaOperation } from "@/services/agent-media-service";
 import { runAgentStepInboxOperation } from "@/services/agent-step-inbox-service";
+import { runAgentQuestionBankOperation } from "@/services/agent-question-bank-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -133,6 +134,15 @@ async function audit(operation: string, targetType: string, targetId: string) {
 }
 
 export async function runAgentOperation(input: AgentOperation) {
+  if (input.operation === "ingest_source_material" || input.operation === "capture_question"
+    || input.operation === "confirm_capture_region" || input.operation === "revise_question_version"
+    || input.operation === "record_question_responses" || input.operation === "query_questions"
+    || input.operation === "get_question_detail" || input.operation === "shortlist_question"
+    || input.operation === "get_session_shortlist" || input.operation === "remove_shortlist_item"
+    || input.operation === "get_question_matrix" || input.operation === "create_report_selection"
+    || input.operation === "resolve_report_selection") {
+    return runAgentQuestionBankOperation(input);
+  }
   if (input.operation === "step_usb_status" || input.operation === "step_usb_pull_and_ingest"
     || input.operation === "step_usb_push_preset" || input.operation === "list_step_inbox_sessions"
     || input.operation === "get_step_session_bundle") {

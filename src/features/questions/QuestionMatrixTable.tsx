@@ -1,0 +1,167 @@
+"use client";
+
+import { Badge, Card, EmptyState, MetricCard } from "@/components/ui";
+import {
+  CLASSIFICATION_META,
+  formatRatePercent,
+  type MatrixCell,
+  type MatrixColumn,
+  type QuestionResponseMatrixResult,
+} from "./types";
+
+interface QuestionMatrixTableProps {
+  matrix: QuestionResponseMatrixResult;
+  onSelectCell: (questionId: string, studentId: string | null) => void;
+}
+
+function getColumnLabel(col: MatrixColumn): string {
+  const firstApp = col.appearancesSummary[0];
+  if (firstApp) return `第 ${firstApp.questionNo} 题`;
+  return `题目 ${col.questionId.slice(-6)}`;
+}
+
+function getCellDisplay(cell: MatrixCell | undefined) {
+  if (!cell || cell.submissionStatus === "not_assigned") {
+    return { label: "未布置", tone: "neutral" as const };
+  }
+  const meta = CLASSIFICATION_META[cell.classification];
+  return { label: meta.shortLabel, tone: meta.tone };
+}
+
+export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTableProps) {
+  const { summary, columns, rows } = matrix;
+  const pc = summary.evidenceCredibilitySummary.promptedCorrectBreakdown;
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricCard
+          label="按已交统计（独立答对 / 已交）"
+          value={`${summary.independentCorrectRateBySubmitted.display} (${formatRatePercent(summary.independentCorrectRateBySubmitted)})`}
+          detail={`已交 ${summary.submittedCount} 人次 · 不含未交与未布置`}
+          tone="brand"
+        />
+        <MetricCard
+          label="按已布置统计（独立答对 / 已布置）"
+          value={`${summary.independentCorrectRateByAssigned.display} (${formatRatePercent(summary.independentCorrectRateByAssigned)})`}
+          detail={`已布置 ${summary.assignedCount} 人次 · 含未交 ${summary.submissionStatusCounts.missing}`}
+          tone="neutral"
+        />
+        <MetricCard
+          label="提示后答对（独立统计）"
+          value={`${summary.classificationCounts.prompted_correct} 人次`}
+          detail={`文字依据 ${pc.withExplanationCount} · 仅选项 ${pc.optionOnlyCount} · 仅图片 ${pc.imageOnlyCount}`}
+          tone="warning"
+        />
+        <MetricCard
+          label="错题与未交分布"
+          value={`提示仍错 ${summary.classificationCounts.prompted_wrong} · 独立错 ${summary.classificationCounts.independent_wrong}`}
+          detail={`未交 ${summary.classificationCounts.missing} · 未布置/未知 ${summary.classificationCounts.unknown}`}
+          tone="danger"
+        />
+      </div>
+
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted)]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>状态图例：</span>
+            <Badge tone="success">独立答对 ({summary.classificationCounts.independent_correct})</Badge>
+            <Badge tone="info">提示后答对 ({summary.classificationCounts.prompted_correct})</Badge>
+            <Badge tone="danger">提示后仍错 ({summary.classificationCounts.prompted_wrong})</Badge>
+            <Badge tone="danger">独立答错 ({summary.classificationCounts.independent_wrong})</Badge>
+            <Badge tone="warning">未交 ({summary.classificationCounts.missing})</Badge>
+            <Badge tone="neutral">未布置/未知 ({summary.classificationCounts.unknown})</Badge>
+          </div>
+          <span>点击任一单元格或题号查看原题、版本差异与四层作答证据</span>
+        </div>
+
+        {columns.length === 0 || rows.length === 0 ? (
+          <EmptyState
+            title="当前筛选范围暂无逐题作答记录"
+            description="请调整上方班级、学生、题目或作答状态筛选条件，或先录入试卷题目与学生作答。"
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[44rem] border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[var(--color-border)] bg-[var(--color-surface-subtle)] text-left">
+                  <th className="sticky left-0 z-10 bg-[var(--color-surface-subtle)] px-3 py-2.5 font-semibold text-[var(--color-ink-soft)]">
+                    学生 / 班级
+                  </th>
+                  {columns.map((col) => (
+                    <th key={col.questionId} className="min-w-[10rem] px-3 py-2.5 align-top">
+                      <button
+                        type="button"
+                        onClick={() => onSelectCell(col.questionId, null)}
+                        className="w-full text-left hover:underline focus:outline-none"
+                      >
+                        <div className="flex items-center gap-1.5 font-semibold text-[var(--color-brand-700)]">
+                          <span>{getColumnLabel(col)}</span>
+                          {col.currentVersionNumber !== null && (
+                            <Badge tone="neutral">v{col.currentVersionNumber}</Badge>
+                          )}
+                        </div>
+                        <div className="mt-0.5 line-clamp-1 text-xs font-normal text-[var(--color-muted)]">
+                          {col.appearancesSummary[0]?.materialTitle ?? col.stemText ?? col.questionId}
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] font-normal text-[var(--color-muted)]">
+                          <span>已交 {col.questionStats.independentCorrectRateBySubmitted.display}</span>
+                          <span>·</span>
+                          <span>已布置 {col.questionStats.independentCorrectRateByAssigned.display}</span>
+                        </div>
+                      </button>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr
+                    key={row.studentId}
+                    className="border-b border-[var(--color-border)] hover:bg-[var(--color-surface-hover)]"
+                  >
+                    <td className="sticky left-0 z-10 bg-[var(--color-surface)] px-3 py-2.5 font-medium text-[var(--color-ink)]">
+                      <div>{row.studentName}</div>
+                      <div className="text-xs font-normal text-[var(--color-muted)]">
+                        {row.className ?? "未分班"} · {row.studentCode}
+                      </div>
+                    </td>
+                    {columns.map((col) => {
+                      const cell = row.cells[col.questionId];
+                      const display = getCellDisplay(cell);
+                      return (
+                        <td key={col.questionId} className="px-3 py-2 align-middle">
+                          <button
+                            type="button"
+                            onClick={() => onSelectCell(col.questionId, row.studentId)}
+                            className="flex w-full flex-col items-start gap-1 rounded-md p-1 text-left hover:bg-[var(--color-surface-subtle)]"
+                          >
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge tone={display.tone}>{display.label}</Badge>
+                              {cell?.isOutdatedVersion && cell.questionVersionNumber !== null && (
+                                <Badge tone="warning">v{cell.questionVersionNumber}旧版</Badge>
+                              )}
+                              {cell && cell.attemptCount > 1 && (
+                                <Badge tone="neutral">{cell.attemptCount}次</Badge>
+                              )}
+                            </div>
+                            {cell && cell.submissionStatus === "submitted" && (
+                              <span className="line-clamp-1 text-xs text-[var(--color-muted)]">
+                                {cell.originalLayer.initialAnswerText
+                                  ?? (cell.originalLayer.initialImageAssetId ? "附图作答" : "未录文字")}
+                              </span>
+                            )}
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

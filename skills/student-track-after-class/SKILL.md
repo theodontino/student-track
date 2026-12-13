@@ -65,3 +65,12 @@ If the local WCG agent client is available, discover `draft-package` through `wc
 ## Recovery & State Hygiene
 
 Keep stable run, plan, and item IDs and the original `requestKey` in the host's private task state. After an uncertain response, read the resource by ID before retrying. Do not persist student text in scheduler configuration. A task is complete only when its returned business state is complete; `needs_attention` requires teacher action and `blocked` requires reading the current resource or correcting input.
+
+## Question Bank & Response Matrix Workflow (No FeedbackPlan Required)
+
+Question-bank operations run independently without creating a `FeedbackPlan` and without an ST internal LLM key:
+1. **Ingest & capture**: Upload real original paper/image bytes (`ingest_source_material` with `contentBase64`; never fabricate placeholders when missing), then call `capture_question`. If `state === "needs_attention"`, ask the teacher for coordinates and call `confirm_capture_region`. Never mix student answers into clean stems; use `revise_question_version` for OCR fixes while keeping older responses pinned to their original version.
+2. **Record 4-layer responses**: Call `record_question_responses` with stable `idempotencyKey` per response. Keep `initialAnswerText`/`initialImageBase64`, `prompts`, and `revisedAnswerText` separate so `prompted_correct` is never collapsed into `independent_correct`.
+3. **Query evidence without a plan**: Use `query_questions` (e.g. `hasPromptedCorrect: true`, `excludeUsedForStudentIds`, `searchText`), `get_question_detail`, or `get_question_matrix` (strictly keeping `independentCorrectRateBySubmitted` and `independentCorrectRateByAssigned` separate).
+4. **Shortlist for future lessons**: Use `shortlist_question` for a future `targetSessionId` (check `seenSummary` and `actualUsageCount`, which stays unchanged), inspect via `get_session_shortlist`, and remove via `remove_shortlist_item` without deleting questions or responses.
+5. **Discuss report selections (`sel_...`)**: When the teacher shares a `sel_...` code from `/questions`, call `resolve_report_selection` (passing `authorizedStudentIds` / `authorizedClassIds` when scoped) to read both the frozen snapshot and live updates (`dataChangedSinceSnapshot`, `changeSummary`) before recommending next steps.

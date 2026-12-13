@@ -1,0 +1,221 @@
+import { z } from "zod";
+import {
+  AssistLevelSchema,
+  OutcomeSchema,
+  PromptEntrySchema,
+  QuestionAnalysisStatusSchema,
+  QuestionChangeKindSchema,
+  QuestionCreatedBySchema,
+  RegionRectSchema,
+  ResponseClassificationSchema,
+  SourceKindSchema,
+  SubmissionStatusSchema,
+} from "@/lib/contracts/question-bank";
+
+const id = z.string().trim().min(1).max(200);
+const base64Text = z.string().trim().min(1).max(40_000_000);
+const selectionId = z.string().trim().regex(/^sel_[A-Za-z0-9]{6,16}$/);
+
+const captureOverridesSchema = z.object({
+  targetQuestionId: id.optional(),
+  subject: z.string().trim().min(1).max(80).optional(),
+  level: z.string().trim().min(1).max(40).optional(),
+  sectionTitle: z.string().trim().max(200).optional(),
+  maxScore: z.number().finite().nonnegative().optional(),
+  sharedStemText: z.string().max(10000).nullable().optional(),
+  stemText: z.string().max(10000).optional(),
+  options: z.array(z.string().max(2000)).max(20).optional(),
+  answerText: z.string().max(10000).nullable().optional(),
+  analysisText: z.string().max(20000).nullable().optional(),
+  diagramAssetIds: z.array(id).max(20).optional(),
+}).strict();
+
+const responseRecordInputSchema = z.object({
+  idempotencyKey: id,
+  questionId: id,
+  questionVersionId: id.nullable().optional(),
+  sourceAppearanceId: id.nullable().optional(),
+  studentId: id,
+  classId: id.nullable().optional(),
+  sessionId: id.nullable().optional(),
+  occurredAt: z.string().trim().min(1).max(64),
+  submissionStatus: SubmissionStatusSchema,
+  assistLevel: AssistLevelSchema.optional(),
+  outcome: OutcomeSchema.optional(),
+  initialAnswerText: z.string().max(10000).nullable().optional(),
+  initialImageAssetId: id.nullable().optional(),
+  initialImageBase64: base64Text.optional(),
+  initialImageMimeType: z.string().trim().min(1).max(120).optional(),
+  initialLocator: z.unknown().optional(),
+  prompts: z.array(PromptEntrySchema).max(20).optional(),
+  revisedAnswerText: z.string().max(10000).nullable().optional(),
+  revisedImageAssetId: id.nullable().optional(),
+  revisedImageBase64: base64Text.optional(),
+  revisedImageMimeType: z.string().trim().min(1).max(120).optional(),
+  score: z.number().finite().nullable().optional(),
+  maxScore: z.number().finite().nonnegative().nullable().optional(),
+  aiDiagnosis: z.unknown().optional(),
+  teacherComment: z.string().max(10000).nullable().optional(),
+}).strict();
+
+const matrixFiltersSchema = z.object({
+  classIds: z.array(id).max(50).optional(),
+  questionIds: z.array(id).max(200).optional(),
+  studentIds: z.array(id).max(200).optional(),
+  sessionIds: z.array(id).max(50).optional(),
+  classifications: z.array(ResponseClassificationSchema).max(10).optional(),
+  questionVersionMode: z.enum(["latest", "all"]).optional(),
+}).strict();
+
+export const IngestSourceMaterialOpSchema = z.object({
+  operation: z.literal("ingest_source_material"),
+  title: z.string().trim().min(1).max(300),
+  sourceKind: SourceKindSchema.optional(),
+  mimeType: z.string().trim().min(1).max(200),
+  contentBase64: base64Text,
+  pageImagesBase64: z.array(base64Text).max(100).optional(),
+  originNote: z.string().trim().max(1000).optional(),
+  usageScope: z.string().trim().min(1).max(120).optional(),
+});
+
+export const CaptureQuestionOpSchema = z.object({
+  operation: z.literal("capture_question"),
+  materialId: id,
+  questionNo: z.string().trim().min(1).max(80).optional(),
+  region: RegionRectSchema.optional(),
+  regions: z.array(RegionRectSchema).min(1).max(20).optional(),
+  forceManualRegion: z.boolean().optional(),
+  targetQuestionId: id.optional(),
+  subject: z.string().trim().min(1).max(80).optional(),
+  level: z.string().trim().min(1).max(40).optional(),
+  sectionTitle: z.string().trim().max(200).optional(),
+  maxScore: z.number().finite().nonnegative().optional(),
+  sharedStemOverride: z.string().max(10000).nullable().optional(),
+  stemOverride: z.string().max(10000).optional(),
+  optionsOverride: z.array(z.string().max(2000)).max(20).optional(),
+  answerOverride: z.string().max(10000).nullable().optional(),
+  analysisOverride: z.string().max(20000).nullable().optional(),
+  diagramAssetIds: z.array(id).max(20).optional(),
+  createdBy: QuestionCreatedBySchema.optional(),
+});
+
+export const ConfirmCaptureRegionOpSchema = z.object({
+  operation: z.literal("confirm_capture_region"),
+  draftId: id,
+  regions: z.array(RegionRectSchema).min(1).max(20),
+  questionNo: z.string().trim().min(1).max(80).optional(),
+  overrides: captureOverridesSchema.optional(),
+  createdBy: QuestionCreatedBySchema.optional(),
+});
+
+export const ReviseQuestionVersionOpSchema = z.object({
+  operation: z.literal("revise_question_version"),
+  questionId: id,
+  changeKind: QuestionChangeKindSchema,
+  stemText: z.string().min(1).max(10000).optional(),
+  sharedStemText: z.string().max(10000).nullable().optional(),
+  options: z.array(z.string().max(2000)).max(20).optional(),
+  answerText: z.string().max(10000).nullable().optional(),
+  analysisText: z.string().max(20000).nullable().optional(),
+  analysisStatus: QuestionAnalysisStatusSchema.optional(),
+  originalImageAssetId: id.nullable().optional(),
+  diagramAssetIds: z.array(id).max(20).optional(),
+  changeNote: z.string().max(1000).nullable().optional(),
+  createdBy: QuestionCreatedBySchema.optional(),
+});
+
+export const RecordQuestionResponsesOpSchema = z.object({
+  operation: z.literal("record_question_responses"),
+  items: z.array(responseRecordInputSchema).min(1).max(200),
+});
+
+export const QueryQuestionsOpSchema = z.object({
+  operation: z.literal("query_questions"),
+  questionId: id.optional(),
+  classId: id.optional(),
+  classIds: z.array(id).max(50).optional(),
+  studentId: id.optional(),
+  studentIds: z.array(id).max(200).optional(),
+  sessionId: id.optional(),
+  sessionIds: z.array(id).max(50).optional(),
+  classification: ResponseClassificationSchema.optional(),
+  classifications: z.array(ResponseClassificationSchema).max(10).optional(),
+  hasPromptedCorrect: z.boolean().optional(),
+  dateFrom: z.string().trim().min(1).max(64).optional(),
+  dateTo: z.string().trim().min(1).max(64).optional(),
+  subject: z.string().trim().min(1).max(80).optional(),
+  level: z.string().trim().min(1).max(40).optional(),
+  searchText: z.string().trim().min(1).max(300).optional(),
+  excludeUsedForStudentIds: z.array(id).max(200).optional(),
+  excludeSessionIds: z.array(id).max(50).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  offset: z.number().int().min(0).max(10000).optional(),
+});
+
+export const GetQuestionDetailOpSchema = z.object({
+  operation: z.literal("get_question_detail"),
+  questionId: id,
+});
+
+export const ShortlistQuestionOpSchema = z.object({
+  operation: z.literal("shortlist_question"),
+  targetSessionId: id,
+  questionId: id,
+  pinnedVersionId: id.nullable().optional(),
+  selectionReason: z.string().trim().max(2000).nullable().optional(),
+  selectionSourceRef: z.string().trim().max(200).nullable().optional(),
+  studentIds: z.array(id).max(200).optional(),
+});
+
+export const GetSessionShortlistOpSchema = z.object({
+  operation: z.literal("get_session_shortlist"),
+  targetSessionId: id,
+});
+
+export const RemoveShortlistItemOpSchema = z.object({
+  operation: z.literal("remove_shortlist_item"),
+  targetSessionId: id,
+  questionId: id,
+});
+
+export const GetQuestionMatrixOpSchema = z.object({
+  operation: z.literal("get_question_matrix"),
+  classIds: z.array(id).max(50).optional(),
+  questionIds: z.array(id).max(200).optional(),
+  studentIds: z.array(id).max(200).optional(),
+  sessionIds: z.array(id).max(50).optional(),
+  classifications: z.array(ResponseClassificationSchema).max(10).optional(),
+  questionVersionMode: z.enum(["latest", "all"]).optional(),
+});
+
+export const CreateReportSelectionOpSchema = z.object({
+  operation: z.literal("create_report_selection"),
+  reportKind: z.string().trim().min(1).max(80).optional(),
+  filters: matrixFiltersSchema.optional(),
+  selectedStudentIds: z.array(id).max(200).optional(),
+  selectedQuestionIds: z.array(id).max(200).optional(),
+  denominatorMode: z.enum(["submitted", "assigned"]).optional(),
+});
+
+export const ResolveReportSelectionOpSchema = z.object({
+  operation: z.literal("resolve_report_selection"),
+  selectionId,
+  authorizedStudentIds: z.array(id).max(200).optional(),
+  authorizedClassIds: z.array(id).max(50).optional(),
+});
+
+export const questionBankAgentOpSchemas = [
+  IngestSourceMaterialOpSchema,
+  CaptureQuestionOpSchema,
+  ConfirmCaptureRegionOpSchema,
+  ReviseQuestionVersionOpSchema,
+  RecordQuestionResponsesOpSchema,
+  QueryQuestionsOpSchema,
+  GetQuestionDetailOpSchema,
+  ShortlistQuestionOpSchema,
+  GetSessionShortlistOpSchema,
+  RemoveShortlistItemOpSchema,
+  GetQuestionMatrixOpSchema,
+  CreateReportSelectionOpSchema,
+  ResolveReportSelectionOpSchema,
+] as const;

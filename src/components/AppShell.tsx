@@ -37,6 +37,7 @@ const baseGroups: Array<{ label: string; items: NavigationItem[] }> = [
     { href: "/semesters", label: "学期 / 课次", icon: "courses" },
   ] },
   { label: "报告与数据", items: [
+    { href: "/questions", label: "题库", icon: "entry" },
     { href: "/daily-report", label: "教学总结", icon: "report", context: "full" },
     { href: "/history", label: "反馈历史", icon: "history" },
     { href: "/export", label: "数据导出", icon: "export" },

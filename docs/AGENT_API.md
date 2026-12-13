@@ -107,6 +107,19 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `pause_generation` | `planId` | 请求暂停。 |
 | `continue_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 从暂停或进程中断状态继续。 |
 | `retry_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 重试失败条目；可附 `itemIds` 限定范围。 |
+| `ingest_source_material` | `title`, `mimeType`, `contentBase64` | 录入真实试卷或图片原件（Base64，禁止占位符顶替），自动去重并解析题号定位，不暴露宿主路径。 |
+| `capture_question` | `materialId` | 从已录入材料按题号或区域抽取干净题面与出处定位；自动识别不可靠时返回 `needs_manual_region` 草案。 |
+| `confirm_capture_region` | `draftId`, `regions` | 一次圈选跨页或局部区域，完成手动收题并生成干净题目版本与出处。 |
+| `revise_question_version` | `questionId`, `changeKind` | 新增题目修订版本；历史作答仍保留其各自对应的原题版本引用。 |
+| `record_question_responses` | `items` | 按幂等键批量记录四层分离作答（首答、提示过程、修订后作答；评分；模型诊断；教师意见），无需创建 `FeedbackPlan`。 |
+| `query_questions` | 无（按需传筛选条件） | 无计划、无内部 LLM 直接检索题库、提示后答对对比摘要与出处/原答证据位置。 |
+| `get_question_detail` | `questionId` | 读取题目当前版与历史版本、全部出处、按来源隔离的标注、四层作答及受控资产 ID。 |
+| `shortlist_question` | `targetSessionId`, `questionId` | 将题目加入未来课次备选清单并返回谁见过此题；不增加实际授课使用次数。 |
+| `get_session_shortlist` | `targetSessionId` | 读取目标课次的备选清单与学生已见/未查到记录状态。 |
+| `remove_shortlist_item` | `targetSessionId`, `questionId` | 从备选清单撤销题目；不删除原题、原答或历史记录。 |
+| `get_question_matrix` | 无（按需传筛选条件） | 生成班级逐题作答矩阵，并严格分离“按已交”与“按已布置”两种分母及证据可信度分布。 |
+| `create_report_selection` | 无（按需传 `filters` 等） | 为当前报表选区生成可复制的 `sel_...` 短引用与数据指纹快照。 |
+| `resolve_report_selection` | `selectionId` | 在授权范围内解析 `sel_...` 引用，返回原快照、当前矩阵与自快照以来的变更摘要。 |
 
 `type` 使用现有 `class_update`、`event_micro`、`stage_trend`、`course_end`；`generationApproach` 只能是 `restricted` 或 `free`。`confirm_intake` 不接受 agent 自行解决冲突：材料身份、评分、考勤或 PDF 有异常时返回 `needs_attention`，由教师在现有页面复核。如果事实确认已成功而反馈对象范围仍未确认，响应会保留已完成状态并提示重读运行后继续，不能把已写入的事实当作失败重做。创建计划时使用该运行已确认的学生范围；不得把另一班学生加入计划。
 
@@ -160,3 +173,5 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 ## 边界
 
 此入口尚无批准、Excel 导出、WCG 发送和定时调度操作。生成的正文可由 Agent 按需读取和修订，仍需教师按现有工作流审核与批准；`get_wcg_draft_package` 只生成已批准正文的现有 no-send JSON 包，不表示填入或发送。跨仓 JSON、授权或发送语义如需改变，先通过 `protocol-st-wcg` 的 Issue/RFC 治理。Agent 入口不开放 STEP 直连或 Core 禁用的 Full 能力。
+
+题库与逐题矩阵操作（`ingest_source_material` 至 `resolve_report_selection`）独立于反馈计划运行，不强制创建 `FeedbackPlan`，也不要求 Student Track 配置内部 LLM 密钥。`ingest_source_material` 必须传入真实原件的 Base64 内容，禁止用占位符代替试卷；识别纠错或内容修订通过 `revise_question_version` 形成新版本，历史作答继续指向当时版本。`record_question_responses` 保留首次作答、提示与修订，不把提示后答对合并为独立答对。报表与对话通过 `create_report_selection` 生成受控 `sel_...` 引用，`resolve_report_selection` 可选传 `authorizedStudentIds` / `authorizedClassIds` 限定访问范围。所有返回均不暴露 `relativeLocator` 或本机绝对路径，图片统一通过 `/api/question-assets/<id>/content` 受控读取。

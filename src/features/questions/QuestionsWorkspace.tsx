@@ -1,0 +1,290 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Badge,
+  Button,
+  Card,
+  ErrorState,
+  FilterBar,
+  LoadingState,
+  PageHeader,
+  Select,
+  StatusBanner,
+} from "@/components/ui";
+import { requestJson } from "@/lib/api-client";
+import type { SessionSummary, StudentSummary } from "@/features/teaching-context/types";
+import { useClasses, useSemesters } from "@/features/teaching-context/use-options";
+import { QuestionEvidenceDrawer } from "./QuestionEvidenceDrawer";
+import { QuestionMatrixTable } from "./QuestionMatrixTable";
+import {
+  CLASSIFICATION_META,
+  type DenominatorMode,
+  type QuestionResponseMatrixResult,
+  type QuestionVersionMode,
+  type ResponseClassification,
+} from "./types";
+
+interface QuestionOption {
+  questionId: string;
+  currentVersion: { stemText: string } | null;
+  appearances: Array<{ materialTitle: string; questionNo: string }>;
+}
+
+interface SelectionCreatedResponse {
+  selectionId: string;
+  denominatorMode: DenominatorMode;
+  dataFingerprint: string;
+  selectedStudentIds: string[];
+  selectedQuestionIds: string[];
+}
+
+export default function QuestionsWorkspace() {
+  const semesters = useSemesters();
+  const [semesterId, setSemesterId] = useState("");
+  const classes = useClasses(semesterId);
+  const [students, setStudents] = useState<StudentSummary[]>([]);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [questionOptions, setQuestionOptions] = useState<QuestionOption[]>([]);
+
+  const [classId, setClassId] = useState("");
+  const [studentId, setStudentId] = useState("");
+  const [questionId, setQuestionId] = useState("");
+  const [classification, setClassification] = useState<"" | ResponseClassification>("");
+  const [versionMode, setVersionMode] = useState<QuestionVersionMode>("all");
+  const [denominatorMode, setDenominatorMode] = useState<DenominatorMode>("submitted");
+
+  const [matrix, setMatrix] = useState<QuestionResponseMatrixResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const [drawerQuestionId, setDrawerQuestionId] = useState<string | null>(null);
+  const [drawerStudentId, setDrawerStudentId] = useState<string | null>(null);
+
+  const [selectionBusy, setSelectionBusy] = useState(false);
+  const [selectionResult, setSelectionResult] = useState<SelectionCreatedResponse | null>(null);
+  const [selectionError, setSelectionError] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!semesterId && semesters.length > 0) {
+      setSemesterId(semesters[0].id);
+    }
+  }, [semesterId, semesters]);
+
+  useEffect(() => {
+    void requestJson<{ items: QuestionOption[] }>("/api/questions?limit=200")
+      .then((res) => setQuestionOptions(res.items ?? []))
+      .catch(() => setQuestionOptions([]));
+  }, []);
+
+  useEffect(() => {
+    if (!semesterId) {
+      setStudents([]);
+      setSessions([]);
+      return;
+    }
+    void requestJson<StudentSummary[]>(`/api/students?semesterId=${encodeURIComponent(semesterId)}`)
+      .then(setStudents)
+      .catch(() => setStudents([]));
+    void requestJson<SessionSummary[]>(`/api/sessions?semesterId=${encodeURIComponent(semesterId)}`)
+      .then(setSessions)
+      .catch(() => setSessions([]));
+  }, [semesterId]);
+
+  const queryString = useMemo(() => {
+    const sp = new URLSearchParams();
+    if (classId) sp.set("classIds", classId);
+    if (studentId) sp.set("studentIds", studentId);
+    if (questionId) sp.set("questionIds", questionId);
+    if (classification) sp.set("classifications", classification);
+    if (versionMode !== "all") sp.set("questionVersionMode", versionMode);
+    return sp.toString();
+  }, [classId, studentId, questionId, classification, versionMode]);
+
+  const loadMatrix = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const url = queryString ? `/api/questions/matrix?${queryString}` : "/api/questions/matrix";
+      const data = await requestJson<QuestionResponseMatrixResult>(url);
+      setMatrix(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载逐题作答表失败");
+    } finally {
+      setLoading(false);
+    }
+  }, [queryString]);
+
+  useEffect(() => {
+    void loadMatrix();
+  }, [loadMatrix]);
+
+  async function handleCreateSelection() {
+    if (!matrix) return;
+    setSelectionBusy(true);
+    setSelectionError("");
+    setCopied(false);
+    try {
+      const created = await requestJson<SelectionCreatedResponse>("/api/questions/selections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reportKind: "question_response_matrix",
+          denominatorMode,
+          filters: {
+            classIds: classId ? [classId] : [],
+            studentIds: studentId ? [studentId] : [],
+            questionIds: questionId ? [questionId] : [],
+            classifications: classification ? [classification] : [],
+            questionVersionMode: versionMode,
+          },
+          selectedStudentIds: matrix.rows.map((r) => r.studentId),
+          selectedQuestionIds: matrix.columns.map((c) => c.questionId),
+        }),
+      });
+      setSelectionResult(created);
+    } catch (err) {
+      setSelectionError(err instanceof Error ? err.message : "生成选区引用失败");
+    } finally {
+      setSelectionBusy(false);
+    }
+  }
+
+  async function handleCopySelection() {
+    if (!selectionResult) return;
+    try {
+      await navigator.clipboard.writeText(selectionResult.selectionId);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+      setSelectionError("剪贴板写入失败，请手动复制上方引用编号");
+    }
+  }
+
+  function resetFilters() {
+    setClassId("");
+    setStudentId("");
+    setQuestionId("");
+    setClassification("");
+    setVersionMode("all");
+    setSelectionResult(null);
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-7xl space-y-4">
+      <PageHeader
+        title="题库与班级逐题作答表"
+        description="无模型即可读取真实逐题数据：分离按已交与按已布置两种统计口径，点击格子下钻原题、版本标记与四层作答证据。"
+        actions={(
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={denominatorMode}
+              onChange={(e) => setDenominatorMode(e.target.value as DenominatorMode)}
+              aria-label="引用统计口径"
+            >
+              <option value="submitted">引用口径：按已交</option>
+              <option value="assigned">引用口径：按已布置</option>
+            </Select>
+            <Button onClick={handleCreateSelection} disabled={selectionBusy || !matrix}>
+              {selectionBusy ? "生成中…" : "生成引用 (sel_)"}
+            </Button>
+          </div>
+        )}
+      />
+
+      {selectionResult && (
+        <StatusBanner tone="info">
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span>已生成受控选区引用：</span>
+              <code className="rounded bg-[var(--color-surface)] px-2 py-0.5 font-mono font-semibold text-[var(--color-brand-700)]">
+                {selectionResult.selectionId}
+              </code>
+              <Badge tone="neutral">
+                {selectionResult.selectedStudentIds.length} 人 × {selectionResult.selectedQuestionIds.length} 题
+              </Badge>
+              <span className="text-xs text-[var(--color-muted)]">
+                可直接复制并贴给外部 Agent（如 Claude / Codex / OpenClaw）结合当前筛选条件与口径继续讨论。
+              </span>
+            </div>
+            <Button variant="secondary" uiSize="sm" onClick={handleCopySelection}>
+              {copied ? "已复制" : "复制引用"}
+            </Button>
+          </div>
+        </StatusBanner>
+      )}
+      {selectionError && <StatusBanner tone="danger">{selectionError}</StatusBanner>}
+
+      <Card className="p-4">
+        <FilterBar className="flex flex-wrap items-center gap-2">
+          <Select value={semesterId} onChange={(e) => { setSemesterId(e.target.value); setClassId(""); setStudentId(""); }} aria-label="学期范围">
+            <option value="">全部学期</option>
+            {semesters.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </Select>
+
+          <Select value={classId} onChange={(e) => setClassId(e.target.value)} aria-label="按班级筛选">
+            <option value="">全部班级</option>
+            {classes.map((c) => <option key={c.id} value={c.id}>{c.name ?? c.code}</option>)}
+          </Select>
+
+          <Select value={studentId} onChange={(e) => setStudentId(e.target.value)} aria-label="按学生筛选">
+            <option value="">全部学生</option>
+            {students.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+          </Select>
+
+          <Select value={questionId} onChange={(e) => setQuestionId(e.target.value)} aria-label="按题目筛选">
+            <option value="">全部题目</option>
+            {questionOptions.map((q) => {
+              const app = q.appearances[0];
+              const label = app ? `第 ${app.questionNo} 题 · ${app.materialTitle}` : (q.currentVersion?.stemText?.slice(0, 24) ?? q.questionId);
+              return <option key={q.questionId} value={q.questionId}>{label}</option>;
+            })}
+          </Select>
+
+          <Select
+            value={classification}
+            onChange={(e) => setClassification(e.target.value as "" | ResponseClassification)}
+            aria-label="按作答状态筛选"
+          >
+            <option value="">全部作答状态</option>
+            {(Object.keys(CLASSIFICATION_META) as ResponseClassification[]).map((key) => (
+              <option key={key} value={key}>{CLASSIFICATION_META[key].label}</option>
+            ))}
+          </Select>
+
+          <Select value={versionMode} onChange={(e) => setVersionMode(e.target.value as QuestionVersionMode)} aria-label="版本口径">
+            <option value="all">版本：全部作答版本</option>
+            <option value="latest">版本：仅最新题面作答</option>
+          </Select>
+
+          <Button variant="ghost" uiSize="sm" onClick={resetFilters}>重置筛选</Button>
+          <Button variant="secondary" uiSize="sm" onClick={() => void loadMatrix()}>刷新</Button>
+        </FilterBar>
+      </Card>
+
+      {loading && <LoadingState label="正在加载逐题作答矩阵…" />}
+      {!loading && error && <ErrorState message={error} action={<Button onClick={() => void loadMatrix()}>重试</Button>} />}
+      {!loading && !error && matrix && (
+        <QuestionMatrixTable
+          matrix={matrix}
+          onSelectCell={(qId, sId) => {
+            setDrawerQuestionId(qId);
+            setDrawerStudentId(sId);
+          }}
+        />
+      )}
+
+      <QuestionEvidenceDrawer
+        questionId={drawerQuestionId}
+        focusedStudentId={drawerStudentId}
+        sessions={sessions}
+        activeSelectionRef={selectionResult?.selectionId ?? null}
+        onClose={() => {
+          setDrawerQuestionId(null);
+          setDrawerStudentId(null);
+        }}
+      />
+    </div>
+  );
+}

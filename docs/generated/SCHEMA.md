@@ -323,6 +323,17 @@ erDiagram
     TEXT id PK
     TEXT name UK
   }
+  LessonQuestionShortlistItem {
+    TEXT id PK
+    TEXT targetSessionId FK
+    TEXT questionId FK
+    TEXT pinnedVersionId FK
+    TEXT status
+    TEXT selectionReason
+    TEXT selectionSourceRef
+    DATETIME createdAt
+    DATETIME updatedAt
+  }
   MemoryCompactionRun {
     TEXT id PK
     TEXT classId
@@ -340,6 +351,101 @@ erDiagram
     DATETIME createdAt
     DATETIME completedAt
     DATETIME updatedAt
+  }
+  Question {
+    TEXT id PK
+    TEXT subject
+    TEXT level
+    TEXT currentVersionId
+    TEXT parentQuestionId FK
+    TEXT analysisStatus
+    DATETIME createdAt
+    DATETIME updatedAt
+  }
+  QuestionAnnotation {
+    TEXT id PK
+    TEXT questionId FK
+    TEXT dimension
+    TEXT tag
+    TEXT description
+    TEXT evidence
+    TEXT targetPart
+    TEXT source
+    TEXT supersedesId FK
+    BOOLEAN isActive
+    DATETIME createdAt
+  }
+  QuestionAsset {
+    TEXT id PK
+    TEXT assetKind
+    TEXT mimeType
+    INTEGER sizeBytes
+    INTEGER width
+    INTEGER height
+    TEXT sha256 UK
+    TEXT relativeLocator
+    DATETIME createdAt
+  }
+  QuestionCaptureDraft {
+    TEXT id PK
+    TEXT materialId FK
+    TEXT questionNo
+    TEXT status
+    TEXT candidateJson
+    TEXT reason
+    DATETIME createdAt
+    DATETIME updatedAt
+  }
+  QuestionSourceAppearance {
+    TEXT id PK
+    TEXT materialId FK
+    TEXT questionId FK
+    TEXT locatorFingerprint
+    TEXT questionNo
+    TEXT sectionTitle
+    INTEGER pageStart
+    INTEGER pageEnd
+    BOOLEAN hasCrossPage
+    BOOLEAN hasSharedStem
+    TEXT regionsJson
+    REAL maxScore
+    DATETIME createdAt
+  }
+  QuestionUsageRecord {
+    TEXT id PK
+    TEXT questionId FK
+    TEXT questionVersionId FK
+    TEXT sessionId FK
+    TEXT usageKind
+    TEXT occurredAt
+    DATETIME createdAt
+  }
+  QuestionVersion {
+    TEXT id PK
+    TEXT questionId FK
+    INTEGER versionNumber
+    TEXT changeKind
+    TEXT sharedStemText
+    TEXT stemText
+    TEXT optionsJson
+    TEXT answerText
+    TEXT analysisText
+    TEXT analysisStatus
+    TEXT originalImageAssetId FK
+    TEXT diagramAssetIdsJson
+    TEXT createdBy
+    TEXT changeNote
+    DATETIME createdAt
+  }
+  ReportSelectionSnapshot {
+    TEXT id PK
+    TEXT reportKind
+    TEXT filtersJson
+    TEXT selectedIdsJson
+    TEXT denominatorMode
+    TEXT dataFingerprint
+    TEXT snapshotSummaryJson
+    DATETIME createdAt
   }
   Semester {
     TEXT id PK
@@ -417,6 +523,19 @@ erDiagram
     INTEGER sizeBytes
     TEXT sha256
     TEXT relativeLocator
+    DATETIME createdAt
+  }
+  SourceMaterial {
+    TEXT id PK
+    TEXT sha256 UK
+    TEXT title
+    TEXT sourceKind
+    TEXT fileAssetId FK
+    TEXT mimeType
+    INTEGER pageCount
+    TEXT usageScope
+    TEXT originNote
+    TEXT pagesJson
     DATETIME createdAt
   }
   StepBridgeTransfer {
@@ -500,6 +619,33 @@ erDiagram
     DATETIME updatedAt
     DATETIME reviewedAt
     DATETIME deletedAt
+  }
+  StudentQuestionResponse {
+    TEXT id PK
+    TEXT idempotencyKey UK
+    TEXT questionId FK
+    TEXT questionVersionId FK
+    TEXT sourceAppearanceId FK
+    TEXT studentId FK
+    TEXT classId FK
+    TEXT sessionId FK
+    TEXT occurredAt
+    TEXT submissionStatus
+    TEXT assistLevel
+    TEXT outcome
+    TEXT classification
+    TEXT initialAnswerText
+    TEXT initialImageAssetId FK
+    TEXT initialLocatorJson
+    TEXT promptsJson
+    TEXT revisedAnswerText
+    TEXT revisedImageAssetId FK
+    REAL score
+    REAL maxScore
+    TEXT aiDiagnosisJson
+    TEXT teacherComment
+    DATETIME createdAt
+    DATETIME updatedAt
   }
   SystemLog {
     TEXT id PK
@@ -678,6 +824,7 @@ erDiagram
   Class o|--o{ ClassGroup : "leadClassId"
   Class o|--o{ ClassSession : "classId"
   Class o|--o{ FeedbackPlan : "classId"
+  Class o|--o{ StudentQuestionResponse : "classId"
   Class ||--o{ StudentClassEnrollment : "classId"
   Class ||--o{ TeacherTask : "classId"
   Class ||--o| ClassGroupMembership : "classId"
@@ -686,7 +833,9 @@ erDiagram
   ClassSession o|--o{ FeedbackPlan : "rangeEndSessionId"
   ClassSession o|--o{ FeedbackPlan : "rangeStartSessionId"
   ClassSession o|--o{ FeedbackPlan : "sessionId"
+  ClassSession o|--o{ QuestionUsageRecord : "sessionId"
   ClassSession o|--o{ SessionMetric : "sessionId"
+  ClassSession o|--o{ StudentQuestionResponse : "sessionId"
   ClassSession o|--o{ TeacherObservationSource : "relatedSessionId"
   ClassSession o|--o{ TeacherTask : "dueSessionId"
   ClassSession ||--o{ Attendance : "sessionId"
@@ -694,6 +843,7 @@ erDiagram
   ClassSession ||--o{ Communication : "sessionId"
   ClassSession ||--o{ Event : "sessionId"
   ClassSession ||--o{ FeedbackIntakeRun : "sessionCode"
+  ClassSession ||--o{ LessonQuestionShortlistItem : "targetSessionId"
   ClassSession ||--o{ SessionRecording : "sessionId"
   ClassSession ||--o{ StepBridgeTransfer : "sessionId"
   ClassSession ||--o{ StepElementEncounter : "sessionId"
@@ -724,6 +874,22 @@ erDiagram
   GroupLesson ||--o{ GroupLessonSession : "groupLessonId"
   GroupLessonRevision o|--o{ FeedbackPlanBatch : "sharedLessonRevisionId"
   Label ||--o{ StudentLabel : "labelId"
+  Question o|--o{ Question : "parentQuestionId"
+  Question ||--o{ LessonQuestionShortlistItem : "questionId"
+  Question ||--o{ QuestionAnnotation : "questionId"
+  Question ||--o{ QuestionSourceAppearance : "questionId"
+  Question ||--o{ QuestionUsageRecord : "questionId"
+  Question ||--o{ QuestionVersion : "questionId"
+  Question ||--o{ StudentQuestionResponse : "questionId"
+  QuestionAnnotation o|--o{ QuestionAnnotation : "supersedesId"
+  QuestionAsset o|--o{ QuestionVersion : "originalImageAssetId"
+  QuestionAsset o|--o{ StudentQuestionResponse : "initialImageAssetId"
+  QuestionAsset o|--o{ StudentQuestionResponse : "revisedImageAssetId"
+  QuestionAsset ||--o{ SourceMaterial : "fileAssetId"
+  QuestionSourceAppearance o|--o{ StudentQuestionResponse : "sourceAppearanceId"
+  QuestionVersion o|--o{ LessonQuestionShortlistItem : "pinnedVersionId"
+  QuestionVersion o|--o{ QuestionUsageRecord : "questionVersionId"
+  QuestionVersion ||--o{ StudentQuestionResponse : "questionVersionId"
   Semester ||--o{ Class : "semesterId"
   Semester ||--o{ ClassGroup : "semesterId"
   Semester ||--o{ ClassSession : "semesterId"
@@ -733,6 +899,8 @@ erDiagram
   SessionRecording o|--o{ Event : "recordingId"
   SessionRecording o|--o{ StepElementEncounter : "recordingId"
   SessionRecording ||--o{ SessionRecordingSegment : "recordingId"
+  SourceMaterial ||--o{ QuestionCaptureDraft : "materialId"
+  SourceMaterial ||--o{ QuestionSourceAppearance : "materialId"
   Student o|--o{ FeedbackPlanItem : "studentId"
   Student o|--o{ StepElementEncounter : "studentId"
   Student o|--o{ TeacherTask : "studentId"
@@ -745,6 +913,7 @@ erDiagram
   Student ||--o{ StudentClassEnrollment : "studentId"
   Student ||--o{ StudentLabel : "studentId"
   Student ||--o{ StudentPhoto : "studentId"
+  Student ||--o{ StudentQuestionResponse : "studentId"
   Student ||--o{ TeacherObservation : "studentId"
   Student ||--o| CommunicationPreference : "studentId"
   TeacherObservation ||--o{ TeacherObservationSource : "observationId"
@@ -1183,6 +1352,22 @@ erDiagram
 | `name` | `TEXT` | 是 | unique |
 
 
+### LessonQuestionShortlistItem
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `targetSessionId` | `TEXT` | 是 | FK |
+| `questionId` | `TEXT` | 是 | FK |
+| `pinnedVersionId` | `TEXT` | 否 | FK |
+| `status` | `TEXT` | 是 | default: 'shortlisted' |
+| `selectionReason` | `TEXT` | 否 |  |
+| `selectionSourceRef` | `TEXT` | 否 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+
+复合唯一约束：`targetSessionId + questionId`。
+
 ### MemoryCompactionRun
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -1205,6 +1390,135 @@ erDiagram
 | `updatedAt` | `DATETIME` | 是 |  |
 
 复合唯一约束：`classId + phase + sourceFingerprint`。
+
+### Question
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `subject` | `TEXT` | 是 | default: 'chemistry' |
+| `level` | `TEXT` | 是 | default: 'L0' |
+| `currentVersionId` | `TEXT` | 否 |  |
+| `parentQuestionId` | `TEXT` | 否 | FK |
+| `analysisStatus` | `TEXT` | 是 | default: 'complete' |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+
+
+### QuestionAnnotation
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `questionId` | `TEXT` | 是 | FK |
+| `dimension` | `TEXT` | 是 |  |
+| `tag` | `TEXT` | 是 |  |
+| `description` | `TEXT` | 否 |  |
+| `evidence` | `TEXT` | 否 |  |
+| `targetPart` | `TEXT` | 否 |  |
+| `source` | `TEXT` | 是 |  |
+| `supersedesId` | `TEXT` | 否 | FK |
+| `isActive` | `BOOLEAN` | 是 | default: true |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+
+### QuestionAsset
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `assetKind` | `TEXT` | 是 |  |
+| `mimeType` | `TEXT` | 是 |  |
+| `sizeBytes` | `INTEGER` | 是 |  |
+| `width` | `INTEGER` | 否 |  |
+| `height` | `INTEGER` | 否 |  |
+| `sha256` | `TEXT` | 是 | unique |
+| `relativeLocator` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+
+### QuestionCaptureDraft
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `materialId` | `TEXT` | 是 | FK |
+| `questionNo` | `TEXT` | 是 |  |
+| `status` | `TEXT` | 是 |  |
+| `candidateJson` | `TEXT` | 是 |  |
+| `reason` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+
+
+### QuestionSourceAppearance
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `materialId` | `TEXT` | 是 | FK |
+| `questionId` | `TEXT` | 是 | FK |
+| `locatorFingerprint` | `TEXT` | 是 |  |
+| `questionNo` | `TEXT` | 是 |  |
+| `sectionTitle` | `TEXT` | 否 |  |
+| `pageStart` | `INTEGER` | 是 |  |
+| `pageEnd` | `INTEGER` | 是 |  |
+| `hasCrossPage` | `BOOLEAN` | 是 | default: false |
+| `hasSharedStem` | `BOOLEAN` | 是 | default: false |
+| `regionsJson` | `TEXT` | 是 | default: '[]' |
+| `maxScore` | `REAL` | 否 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`materialId + locatorFingerprint`。
+
+### QuestionUsageRecord
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `questionId` | `TEXT` | 是 | FK |
+| `questionVersionId` | `TEXT` | 否 | FK |
+| `sessionId` | `TEXT` | 否 | FK |
+| `usageKind` | `TEXT` | 是 |  |
+| `occurredAt` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+
+### QuestionVersion
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `questionId` | `TEXT` | 是 | FK |
+| `versionNumber` | `INTEGER` | 是 |  |
+| `changeKind` | `TEXT` | 是 |  |
+| `sharedStemText` | `TEXT` | 否 |  |
+| `stemText` | `TEXT` | 是 |  |
+| `optionsJson` | `TEXT` | 是 | default: '[]' |
+| `answerText` | `TEXT` | 否 |  |
+| `analysisText` | `TEXT` | 否 |  |
+| `analysisStatus` | `TEXT` | 是 | default: 'complete' |
+| `originalImageAssetId` | `TEXT` | 否 | FK |
+| `diagramAssetIdsJson` | `TEXT` | 是 | default: '[]' |
+| `createdBy` | `TEXT` | 是 |  |
+| `changeNote` | `TEXT` | 否 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`questionId + versionNumber`。
+
+### ReportSelectionSnapshot
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `reportKind` | `TEXT` | 是 |  |
+| `filtersJson` | `TEXT` | 是 |  |
+| `selectedIdsJson` | `TEXT` | 是 |  |
+| `denominatorMode` | `TEXT` | 是 |  |
+| `dataFingerprint` | `TEXT` | 是 |  |
+| `snapshotSummaryJson` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
 
 ### Semester
 
@@ -1306,6 +1620,23 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 复合唯一约束：`recordingId + segmentIndex`。
+
+### SourceMaterial
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `sha256` | `TEXT` | 是 | unique |
+| `title` | `TEXT` | 是 |  |
+| `sourceKind` | `TEXT` | 是 |  |
+| `fileAssetId` | `TEXT` | 是 | FK |
+| `mimeType` | `TEXT` | 是 |  |
+| `pageCount` | `INTEGER` | 是 |  |
+| `usageScope` | `TEXT` | 是 | default: 'private_teaching' |
+| `originNote` | `TEXT` | 否 |  |
+| `pagesJson` | `TEXT` | 是 | default: '[]' |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
 
 ### StepBridgeTransfer
 
@@ -1417,6 +1748,37 @@ erDiagram
 | `deletedAt` | `DATETIME` | 否 |  |
 
 复合唯一约束：`studentId + sha256`。
+
+### StudentQuestionResponse
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `idempotencyKey` | `TEXT` | 是 | unique |
+| `questionId` | `TEXT` | 是 | FK |
+| `questionVersionId` | `TEXT` | 是 | FK |
+| `sourceAppearanceId` | `TEXT` | 否 | FK |
+| `studentId` | `TEXT` | 是 | FK |
+| `classId` | `TEXT` | 否 | FK |
+| `sessionId` | `TEXT` | 否 | FK |
+| `occurredAt` | `TEXT` | 是 |  |
+| `submissionStatus` | `TEXT` | 是 |  |
+| `assistLevel` | `TEXT` | 是 |  |
+| `outcome` | `TEXT` | 是 |  |
+| `classification` | `TEXT` | 是 |  |
+| `initialAnswerText` | `TEXT` | 否 |  |
+| `initialImageAssetId` | `TEXT` | 否 | FK |
+| `initialLocatorJson` | `TEXT` | 否 |  |
+| `promptsJson` | `TEXT` | 是 | default: '[]' |
+| `revisedAnswerText` | `TEXT` | 否 |  |
+| `revisedImageAssetId` | `TEXT` | 否 | FK |
+| `score` | `REAL` | 否 |  |
+| `maxScore` | `REAL` | 否 |  |
+| `aiDiagnosisJson` | `TEXT` | 否 |  |
+| `teacherComment` | `TEXT` | 否 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+
 
 ### SystemLog
 
