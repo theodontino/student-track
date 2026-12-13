@@ -42,7 +42,8 @@
     "verify:quick": "node --import tsx scripts/verify-agent.ts quick",
     "verify:quality": "node --import tsx scripts/verify-agent.ts quality",
     "verify:browser": "node --import tsx scripts/verify-agent.ts browser",
-    "verify:release": "node --import tsx scripts/verify-agent.ts release"
+    "verify:release": "node --import tsx scripts/verify-agent.ts release",
+    "demo:round1-question": "tsx scripts/reproduce-round1-question-slice.ts"
   },
   "dependencies": {
     "@libsql/client": "^0.17.3",
