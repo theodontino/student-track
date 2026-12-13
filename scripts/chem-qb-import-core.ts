@@ -4,11 +4,19 @@
  * 职责边界（PLANNER 批准范围）：
  * - 只读源 chem-qb 库 + 只读文件系统；可选只读目标 ST sqlite 查重复/冲突。
  * - 绝不写库、不写资产、不初始化/创建任何数据库。
- * - 来源定位：必须有确定相对路径（rel_path / 图片相对引用）并实算 SHA；
- *   拒绝越界、符号链接逃逸、basename-only；不声称与历史图片哈希核对过。
- * - doc SHA + q_seq 只是冻结拆题快照内的来源定位（指纹），不是跨重拆题的永久身份；
- *   旧题 ID 仅用于追溯（legacy 指纹）而非身份。
- * - 就绪状态复用 QB-01 预检：blocked → blocked；needs_fix → quarantine（不进入可写候选）。
+ *
+ * R1 审计修订（QB-02A-R1，四项 P1）：
+ *  1. 路径校验：拒绝绝对路径（含 Windows 盘符/UNC，不再剥前导 / 后当相对路径）；
+ *     多根命中必须收敛到同一真实文件，不同字节 ⇒ AMBIGUOUS_PATH 拒绝；
+ *     目录 symlink 逃逸经 realpath 复核拒绝；仍不接受 basename-only。
+ *  2. 查重身份：按 SourceMaterial 实际关联（doc sha → materialId）+ locatorFingerprint
+ *     复合键查询，跨来源同指纹不再误判；校验当前版本归属/JSON 形状/资产引用，
+ *     不可读、内容无效或双命中歧义 ⇒ conflict，绝不静默 skip。
+ *  3. 候选数据完整性：id 非空、q_seq 为正安全整数（chem_schema：INTEGER NOT NULL +
+ *     UNIQUE(doc_sha256,q_seq)，切题从 1 编号）、同文档 q_seq 唯一；stem 非空；
+ *     options_json 严格解析（损坏/形状非法 ⇒ 隔离，不再静默当 []）；
+ *     目标侧规范化与源一致，损坏 JSON 不得被当空参与重复判定。
+ *  4. 零写入独立性由 import-from-chem-qb.ts 承担（本文件天然零写入）。
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -48,7 +56,7 @@ export interface QuestionPlanItem {
   qSeq: number | null;
   action: QuestionAction;
   reasons: string[];
-  contentDigest: string | null; // 规范化内容（含图片字节摘要）的 SHA-256
+  contentDigest: string | null; // 规范化内容（含图片字节摘要）的 SHA-256；损坏数据为 null
   images: ImageDigest[];
   duplicateCheck: DuplicateCheck;
 }
@@ -106,34 +114,55 @@ export function validateChemSchema(db: any): string[] {
   return errors;
 }
 
+export interface StrictLocate {
+  file: string | null; // 唯一定位到的真实文件（realpath 收敛后）
+  via: string | null;
+  /** 拒绝/未命中原因：PATH_ABSOLUTE / PATH_EMPTY / AMBIGUOUS_PATH / NOT_FOUND */
+  reason: string | null;
+}
+
 /**
- * 严格文件定位：只接受确定相对路径；拒绝越界、符号链接、指向根外的真实路径。
- * 与预检的宽松候选不同——导入不接受 basename-only。
+ * 严格文件定位（R1/P1-1）：只接受确定相对路径。
+ * - 绝对路径（POSIX / Windows 盘符 / UNC）一律拒绝，绝不剥前导 / 降级为相对路径；
+ * - 多根命中必须收敛到同一 realpath，否则 AMBIGUOUS_PATH（双根不同字节 ⇒ 不同文件）；
+ * - 符号链接（文件/目录逃逸）经 lstat + realpath 双重复核拒绝；
+ * - 不接受 basename-only（调用方必须给 rel_path）。
  */
-export function strictLocateFile(relPath: string, roots: string[]): { file: string; via: string } | null {
-  const cleaned = String(relPath ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!cleaned || path.isAbsolute(cleaned)) return null;
+export function strictLocateFile(relPathRaw: unknown, roots: string[]): StrictLocate {
+  const normalized = String(relPathRaw ?? "").replace(/\\/g, "/");
+  if (!normalized.trim()) return { file: null, via: null, reason: "PATH_EMPTY" };
+  if (normalized.startsWith("/") || normalized.startsWith("//") || /^[A-Za-z]:\//.test(normalized)) {
+    return { file: null, via: null, reason: "PATH_ABSOLUTE" };
+  }
+  const hits = new Map<string, string>(); // realpath -> candidate
   for (const root of roots) {
     const base = path.resolve(root);
-    if (!fs.existsSync(base)) continue;
-    const resolvedBase = fs.realpathSync(base);
-    const candidate = path.resolve(resolvedBase, cleaned);
+    let resolvedBase: string;
+    try {
+      resolvedBase = fs.realpathSync(base);
+    } catch {
+      continue;
+    }
+    const candidate = path.resolve(resolvedBase, normalized);
     const rel = path.relative(resolvedBase, candidate);
-    if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue; // 越界：此根不命中
     let st: fs.Stats;
     try {
       st = fs.lstatSync(candidate);
     } catch {
       continue;
     }
-    if (st.isSymbolicLink()) continue; // 拒绝符号链接（含逃逸）
+    if (st.isSymbolicLink()) continue; // 拒绝符号链接文件（含逃逸）
     if (!st.isFile()) continue;
-    const real = fs.realpathSync(candidate);
+    const real = fs.realpathSync(candidate); // 目录 symlink 逃逸在此收敛到真实路径
     const realRel = path.relative(resolvedBase, real);
     if (realRel.startsWith("..") || path.isAbsolute(realRel)) continue;
-    return { file: candidate, via: "rel_path" };
+    hits.set(real, candidate);
   }
-  return null;
+  if (hits.size === 0) return { file: null, via: null, reason: "NOT_FOUND" };
+  if (hits.size > 1) return { file: null, via: null, reason: "AMBIGUOUS_PATH" };
+  const [file] = [...hits.values()];
+  return { file, via: "rel_path", reason: null };
 }
 
 function sha256Bytes(buf: Buffer): string {
@@ -158,20 +187,53 @@ export function contentDigestOf(fields: {
   return sha256Bytes(Buffer.from(canonical, "utf8"));
 }
 
-function normalizeOptions(raw: unknown): unknown[] {
-  let v: unknown = [];
-  if (typeof raw === "string" && raw.trim()) {
-    try { v = JSON.parse(raw); } catch { v = []; }
-  } else if (Array.isArray(raw)) v = raw;
-  if (!Array.isArray(v)) return [];
-  return v.map((o) => {
-    if (typeof o === "string") return o;
-    if (o && typeof o === "object") {
-      const obj = o as Record<string, unknown>;
-      return `${obj.key ?? ""}. ${obj.text ?? ""}`.trim();
+/**
+ * 严格选项解析（R1/P1-3）：损坏 JSON、非数组、非法元素形状一律 corrupt，
+ * 绝不静默当 []（否则损坏数据会与空选项题误判重复）。源与目标共用本函数，
+ * 保证两侧规范化一致。
+ */
+function parseOptionsStrict(raw: unknown): { options: string[]; corrupt: boolean } {
+  let v: unknown;
+  if (typeof raw === "string") {
+    if (!raw.trim()) return { options: [], corrupt: true };
+    try {
+      v = JSON.parse(raw);
+    } catch {
+      return { options: [], corrupt: true };
     }
-    return String(o ?? "");
-  }).filter(Boolean);
+  } else {
+    v = raw;
+  }
+  if (!Array.isArray(v)) return { options: [], corrupt: true };
+  const options: string[] = [];
+  for (const o of v) {
+    if (typeof o === "string") {
+      options.push(o);
+      continue;
+    }
+    if (o && typeof o === "object" && !Array.isArray(o)) {
+      const obj = o as Record<string, unknown>;
+      const key = obj.key === undefined ? "" : obj.key;
+      const text = obj.text === undefined ? "" : obj.text;
+      if (typeof key !== "string" || typeof text !== "string") return { options: [], corrupt: true };
+      const s = `${key}. ${text}`.trim();
+      if (!s) return { options: [], corrupt: true }; // 空选项不猜测、不丢字段
+      options.push(s);
+      continue;
+    }
+    return { options: [], corrupt: true }; // 数字/布尔/null/嵌套数组等非法形状
+  }
+  return { options, corrupt: false };
+}
+
+/** q_seq 严格解析：正安全整数（chem_schema INTEGER NOT NULL + UNIQUE(doc,q_seq)，从 1 编号）。 */
+function parseQSeqStrict(raw: unknown): number | null {
+  let n: number;
+  if (typeof raw === "number") n = raw;
+  else if (typeof raw === "string" && /^[0-9]{1,15}$/.test(raw.trim())) n = Number(raw.trim());
+  else return null;
+  if (!Number.isSafeInteger(n) || n <= 0) return null; // Number(null)/Number("")=0 一律拦下
+  return n;
 }
 
 function parseImageList(raw: unknown): { list: string[]; corrupt: boolean } {
@@ -187,11 +249,25 @@ function parseImageList(raw: unknown): { list: string[]; corrupt: boolean } {
   }
 }
 
-interface TargetIndex {
-  byFingerprint: Map<string, { contentDigest: string | null; legacy: boolean }>;
+interface TargetVersionRow {
+  questionId: string;
+  stemText: string;
+  optionsJson: string;
+  answerText: string | null;
+  analysisText: string | null;
+  diagramAssetIdsJson: string;
 }
 
-/** 只读扫描目标库既有导入指纹与规范化内容摘要；表缺失/库不存在 ⇒ null（记为未核验）。 */
+interface TargetIndex {
+  materialBySha: Map<string, string>; // doc sha256 -> materialId
+  ambiguousSha: Set<string>; // 同 sha 多行 SourceMaterial ⇒ 无法定位归属
+  appearancesByFp: Map<string, Array<{ materialId: string; questionId: string }>>;
+  currentVersionByQuestion: Map<string, string | null>;
+  versions: Map<string, TargetVersionRow>;
+  assetSha: Map<string, string>;
+}
+
+/** 只读扫描目标库；表缺失/库打不开/结构漂移 ⇒ null（整库记未核验，不猜）。 */
 function readTargetIndex(targetDbPath: string): TargetIndex | null {
   if (!fs.existsSync(targetDbPath)) return null;
   let db: any;
@@ -202,53 +278,97 @@ function readTargetIndex(targetDbPath: string): TargetIndex | null {
   }
   try {
     const tables = tableNames(db);
-    for (const t of ["QuestionSourceAppearance", "QuestionVersion", "Question", "QuestionAsset"]) {
-      if (!tables.has(t)) return null; // 目标库结构漂移 ⇒ 不猜，整库未核验
+    for (const t of ["SourceMaterial", "QuestionSourceAppearance", "Question", "QuestionVersion", "QuestionAsset"]) {
+      if (!tables.has(t)) return null;
     }
-    const rows = db.prepare(
-      `SELECT a.locatorFingerprint AS fp, q.currentVersionId AS vid
-       FROM QuestionSourceAppearance a JOIN Question q ON q.id = a.questionId`,
-    ).all() as any[];
-    const versions = new Map<string, any>();
-    if (rows.length) {
-      const vidList = [...new Set(rows.map((r) => String(r.vid ?? "")).filter(Boolean))];
-      if (vidList.length) {
-        const placeholders = vidList.map(() => "?").join(",");
-        for (const v of db.prepare(
-          `SELECT * FROM QuestionVersion WHERE id IN (${placeholders})`,
-        ).all(...vidList) as any[]) {
-          versions.set(String(v.id), v);
-        }
-      }
+    const idx: TargetIndex = {
+      materialBySha: new Map(),
+      ambiguousSha: new Set(),
+      appearancesByFp: new Map(),
+      currentVersionByQuestion: new Map(),
+      versions: new Map(),
+      assetSha: new Map(),
+    };
+    for (const m of db.prepare("SELECT id, sha256 FROM SourceMaterial").all() as any[]) {
+      const sha = String(m.sha256 ?? "");
+      if (!sha) continue;
+      if (idx.materialBySha.has(sha)) idx.ambiguousSha.add(sha); // 同 sha 双 material ⇒ 归属歧义
+      else idx.materialBySha.set(sha, String(m.id));
     }
-    const assets = new Map<string, string>();
+    for (const a of db.prepare(
+      "SELECT materialId, locatorFingerprint, questionId FROM QuestionSourceAppearance",
+    ).all() as any[]) {
+      const fp = String(a.locatorFingerprint ?? "");
+      const list = idx.appearancesByFp.get(fp) ?? [];
+      list.push({ materialId: String(a.materialId ?? ""), questionId: String(a.questionId ?? "") });
+      idx.appearancesByFp.set(fp, list);
+    }
+    for (const q of db.prepare("SELECT id, currentVersionId FROM Question").all() as any[]) {
+      idx.currentVersionByQuestion.set(String(q.id), q.currentVersionId == null ? null : String(q.currentVersionId));
+    }
+    for (const v of db.prepare(
+      `SELECT id, questionId, stemText, optionsJson, answerText, analysisText, diagramAssetIdsJson
+       FROM QuestionVersion`,
+    ).all() as any[]) {
+      idx.versions.set(String(v.id), {
+        questionId: String(v.questionId ?? ""),
+        stemText: String(v.stemText ?? ""),
+        optionsJson: String(v.optionsJson ?? ""),
+        answerText: v.answerText == null ? null : String(v.answerText),
+        analysisText: v.analysisText == null ? null : String(v.analysisText),
+        diagramAssetIdsJson: String(v.diagramAssetIdsJson ?? ""),
+      });
+    }
     for (const a of db.prepare("SELECT id, sha256 FROM QuestionAsset").all() as any[]) {
-      assets.set(String(a.id), String(a.sha256));
+      idx.assetSha.set(String(a.id), String(a.sha256 ?? ""));
     }
-    const byFingerprint = new Map<string, { contentDigest: string | null; legacy: boolean }>();
-    for (const r of rows) {
-      const fp = String(r.fp ?? "");
-      const v = versions.get(String(r.vid ?? ""));
-      let digest: string | null = null;
-      if (v) {
-        let optionList: unknown[] = [];
-        try { optionList = JSON.parse(String(v.optionsJson ?? "[]")); } catch { optionList = []; }
-        let diagramIds: string[] = [];
-        try { diagramIds = JSON.parse(String(v.diagramAssetIdsJson ?? "[]")); } catch { diagramIds = []; }
-        digest = contentDigestOf({
-          stem: String(v.stemText ?? ""),
-          options: Array.isArray(optionList) ? optionList : [],
-          answer: String(v.answerText ?? ""),
-          analysis: String(v.analysisText ?? ""),
-          imageDigests: diagramIds.map((id) => assets.get(String(id)) ?? null),
-        });
-      }
-      byFingerprint.set(fp, { contentDigest: digest, legacy: fp.startsWith("chem-qb-split:") });
-    }
-    return { byFingerprint };
+    return idx;
   } finally {
     db.close();
   }
+}
+
+/**
+ * 命中项的版本核验 + 摘要（R1/P1-2）：当前版本必须存在且归属该题，
+ * options/diagram JSON 必须可解析，diagram 资产引用必须存在；
+ * 任一失败 ⇒ problem 非空（⇒ conflict），绝不返回可比较的摘要。
+ */
+function resolveHitDigest(
+  idx: TargetIndex,
+  questionId: string,
+): { digest: string | null; problem: string | null } {
+  const vid = idx.currentVersionByQuestion.get(questionId);
+  if (!vid) return { digest: null, problem: "EXISTING_VERSION_UNREADABLE" };
+  const v = idx.versions.get(vid);
+  if (!v || v.questionId !== questionId) return { digest: null, problem: "EXISTING_VERSION_OWNER_MISMATCH" };
+  const opt = parseOptionsStrict(v.optionsJson);
+  if (opt.corrupt) return { digest: null, problem: "EXISTING_VERSION_OPTIONS_CORRUPT" };
+  let diagramIds: string[];
+  try {
+    const d = JSON.parse(v.diagramAssetIdsJson);
+    if (!Array.isArray(d) || !d.every((x) => typeof x === "string" && x.trim() !== "")) {
+      return { digest: null, problem: "EXISTING_VERSION_ASSET_REF_CORRUPT" };
+    }
+    diagramIds = d as string[];
+  } catch {
+    return { digest: null, problem: "EXISTING_VERSION_ASSET_REF_CORRUPT" };
+  }
+  const imageDigests: string[] = [];
+  for (const id of diagramIds) {
+    const sha = idx.assetSha.get(id);
+    if (sha === undefined) return { digest: null, problem: "EXISTING_ASSET_REFERENCE_MISSING" };
+    imageDigests.push(sha);
+  }
+  return {
+    digest: contentDigestOf({
+      stem: v.stemText,
+      options: opt.options,
+      answer: v.answerText ?? "",
+      analysis: v.analysisText ?? "",
+      imageDigests,
+    }),
+    problem: null,
+  };
 }
 
 /**
@@ -295,6 +415,14 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
     const k = String(q.doc_sha256 ?? "");
     questionCountByDoc.set(k, (questionCountByDoc.get(k) ?? 0) + 1);
   }
+  // 同文档 q_seq 唯一性（chem_schema UNIQUE(doc_sha256,q_seq)）：重复 ⇒ 身份损坏，全部阻塞
+  const seqCount = new Map<string, number>();
+  for (const q of questionRows) {
+    const s = parseQSeqStrict(q.q_seq);
+    if (s === null) continue;
+    const k = `${String(q.doc_sha256 ?? "")}|${s}`;
+    seqCount.set(k, (seqCount.get(k) ?? 0) + 1);
+  }
   for (const doc of docRows) {
     const sha = String(doc.sha256 ?? "") || null;
     const relPath = typeof doc.rel_path === "string" && doc.rel_path.trim() ? doc.rel_path.trim() : null;
@@ -303,9 +431,11 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
     let file: string | null = null;
     if (!relPath) reasons.push("SOURCE_NO_REL_PATH");
     else {
-      const hit = strictLocateFile(relPath, roots);
-      if (!hit) reasons.push("SOURCE_NOT_STRICTLY_LOCATED");
-      else file = hit.file;
+      const loc = strictLocateFile(relPath, roots);
+      if (loc.reason === "PATH_ABSOLUTE") reasons.push("SOURCE_PATH_ABSOLUTE");
+      else if (loc.reason === "AMBIGUOUS_PATH") reasons.push("SOURCE_PATH_AMBIGUOUS");
+      else if (loc.reason) reasons.push("SOURCE_NOT_STRICTLY_LOCATED");
+      else file = loc.file;
     }
     if (file && sha) {
       const actual = sha256Bytes(fs.readFileSync(file));
@@ -329,26 +459,35 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
   const targetIndex = plan.targetDbPath ? readTargetIndex(plan.targetDbPath) : null;
   if (plan.targetDbPath && targetIndex) plan.targetCheck = "verified";
 
-  // ---- 题目：指纹 + 就绪状态 + 图片严格定位 ----
+  // ---- 题目：指纹 + 就绪状态 + 数据完整性 + 图片严格定位 ----
   for (const row of questionRows) {
-    const oldId = String(row.id ?? "");
+    const oldId = String(row.id ?? "").trim();
     const docSha = String(row.doc_sha256 ?? "");
-    const qSeqRaw = row.q_seq;
-    const qSeq = typeof qSeqRaw === "number" ? qSeqRaw : Number.isFinite(Number(qSeqRaw)) ? Number(qSeqRaw) : null;
+    const qSeq = parseQSeqStrict(row.q_seq);
     const reasons: string[] = [];
     const sourceItem = sourcePlan.get(docSha);
 
-    // 图片来源：严格相对定位 + 实读字节摘要；不接受 basename-only
+    if (!oldId) reasons.push("FIELD_MISSING:id");
+    if (qSeq === null) reasons.push("FIELD_INVALID:q_seq");
+    else if ((seqCount.get(`${docSha}|${qSeq}`) ?? 0) > 1) reasons.push("DUPLICATE_Q_SEQ_IN_DOC");
+
+    // 图片来源：严格相对定位 + 实读字节摘要；不接受 basename-only/绝对路径
     const imgRaw = parseImageList(row.images_json);
     const images: ImageDigest[] = [];
     for (const ref of imgRaw.list) {
-      const hit = strictLocateFile(ref, roots);
-      if (!hit) {
+      const loc = strictLocateFile(ref, roots);
+      if (loc.reason === "PATH_ABSOLUTE") {
+        images.push({ ref, sha256: null, error: "IMAGE_PATH_ABSOLUTE" });
+        reasons.push("IMAGE_PATH_ABSOLUTE");
+      } else if (loc.reason === "AMBIGUOUS_PATH") {
+        images.push({ ref, sha256: null, error: "IMAGE_PATH_AMBIGUOUS" });
+        reasons.push("IMAGE_PATH_AMBIGUOUS");
+      } else if (loc.reason) {
         images.push({ ref, sha256: null, error: "IMAGE_NOT_STRICTLY_LOCATED" });
         reasons.push("IMAGE_NOT_STRICTLY_LOCATED");
       } else {
         try {
-          images.push({ ref, sha256: sha256Bytes(fs.readFileSync(hit.file)) });
+          images.push({ ref, sha256: sha256Bytes(fs.readFileSync(loc.file!)) });
         } catch {
           images.push({ ref, sha256: null, error: "IMAGE_READ_FAILED" });
           reasons.push("IMAGE_READ_FAILED");
@@ -357,28 +496,36 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
     }
     if (imgRaw.corrupt) reasons.push("IMAGES_JSON_CORRUPT");
 
-    const digest = contentDigestOf({
-      stem: String(row.stem ?? ""),
-      options: normalizeOptions(row.options_json),
-      answer: String(row.answer ?? ""),
-      analysis: String(row.analysis ?? ""),
-      imageDigests: images.map((i) => i.sha256),
-    });
+    // 结构化题干与选项：坏数据隔离，不猜测、不丢字段、不当空
+    const stem = typeof row.stem === "string" ? row.stem : "";
+    if (!stem.trim()) reasons.push("STEM_EMPTY");
+    const optParsed = parseOptionsStrict(row.options_json);
+    if (optParsed.corrupt) reasons.push("OPTIONS_JSON_CORRUPT");
+
+    const digest = optParsed.corrupt
+      ? null
+      : contentDigestOf({
+          stem,
+          options: optParsed.options,
+          answer: String(row.answer ?? ""),
+          analysis: String(row.analysis ?? ""),
+          imageDigests: images.map((i) => i.sha256),
+        });
 
     // 就绪状态（预检）：blocked → blocked；needs_fix → quarantine
     const pre = readinessById.get(oldId);
     if (sourceItem?.action === "blocked") reasons.push(...sourceItem.reasons.map((r) => `SOURCE_${r}`));
-    else if (qSeq === null) reasons.push("FIELD_MISSING:q_seq");
     if (pre) reasons.push(...pre.reasons);
 
     let action: QuestionAction;
     const hasBlocking = reasons.some((r) =>
-      r.startsWith("SOURCE_") || r === "FIELD_MISSING:q_seq" || r.startsWith("SCHEMA_"));
+      r.startsWith("SOURCE_") || r.startsWith("FIELD_") || r.startsWith("SCHEMA_")
+      || r === "DUPLICATE_Q_SEQ_IN_DOC");
     if (hasBlocking || pre?.readiness === "blocked") action = "blocked";
     else if (reasons.length) action = "quarantine";
     else action = "import";
 
-    // 重复/冲突核验（仅对可写候选；未读目标库 ⇒ unverified，不声称已校验）
+    // 重复/冲突核验（仅对可写候选；R1/P1-2：按 materialId+指纹复合键、校验版本归属）
     const fingerprint = `chem-qb:v1:${docSha}:${qSeq ?? "NA"}`;
     const legacyFingerprint = `chem-qb-split:${oldId}`;
     let duplicateCheck: DuplicateCheck = "unverified";
@@ -387,21 +534,37 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
         reasons.push("DUPLICATE_CHECK_UNVERIFIED");
       } else {
         duplicateCheck = "verified";
-        const hitNew = targetIndex.byFingerprint.get(fingerprint);
-        const hitLegacy = targetIndex.byFingerprint.get(legacyFingerprint);
-        const hit = hitNew ?? hitLegacy;
-        if (hit) {
-          if (hit.contentDigest === null) {
-            action = "conflict";
-            reasons.push(hitNew ? "EXISTING_VERSION_UNREADABLE" : "LEGACY_FINGERPRINT_VERSION_UNREADABLE");
-          } else if (hit.contentDigest === digest) {
-            action = "skip_duplicate";
-            reasons.push(hitNew ? "DUPLICATE_FINGERPRINT" : "LEGACY_DUPLICATE");
-          } else {
-            action = "conflict";
-            reasons.push(hitNew ? "CONTENT_CONFLICT" : "LEGACY_CONTENT_CONFLICT");
+        const allNew = targetIndex.appearancesByFp.get(fingerprint) ?? [];
+        const allLegacy = targetIndex.appearancesByFp.get(legacyFingerprint) ?? [];
+        if (targetIndex.ambiguousSha.has(docSha)) {
+          action = "conflict";
+          reasons.push("TARGET_MATERIAL_AMBIGUOUS");
+        } else {
+          const materialId = targetIndex.materialBySha.get(docSha);
+          // 跨来源同指纹（legacy ID 碰撞）：只认本文档 material 下的命中
+          const scopedNew = materialId ? allNew.filter((h) => h.materialId === materialId) : [];
+          const scopedLegacy = materialId ? allLegacy.filter((h) => h.materialId === materialId) : [];
+          if (allNew.length || allLegacy.length) {
+            reasons.push("FP_COLLISION_OTHER_SOURCE_IGNORED"); // 仅信息性，不影响 action
           }
-          if (hitLegacy && hitNew) reasons.push("BOTH_NEW_AND_LEGACY_PRESENT");
+          const hit = scopedNew[0] ?? scopedLegacy[0];
+          if (scopedNew.length && scopedLegacy.length) {
+            action = "conflict";
+            reasons.push("DOUBLE_HIT_NEW_AND_LEGACY");
+          } else if (hit) {
+            const { digest: hitDigest, problem } = resolveHitDigest(targetIndex, hit.questionId);
+            const legacyHit = !scopedNew.length;
+            if (problem) {
+              action = "conflict";
+              reasons.push(problem);
+            } else if (hitDigest === digest) {
+              action = "skip_duplicate";
+              reasons.push(legacyHit ? "LEGACY_DUPLICATE" : "DUPLICATE_FINGERPRINT");
+            } else {
+              action = "conflict";
+              reasons.push(legacyHit ? "LEGACY_CONTENT_CONFLICT" : "CONTENT_CONFLICT");
+            }
+          }
         }
       }
     }
