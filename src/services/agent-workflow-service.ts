@@ -17,6 +17,7 @@ import { runAgentFeedbackPlanHistoryOperation } from "@/services/agent-feedback-
 import { runAgentClassroomMaterialOperation } from "@/services/agent-classroom-material-service";
 import { runAgentStudentRosterOperation } from "@/services/agent-student-roster-service";
 import { runAgentMediaOperation } from "@/services/agent-media-service";
+import { runAgentStepInboxOperation } from "@/services/agent-step-inbox-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
 import {
   createOrGetFeedbackIntakeRun,
@@ -131,6 +132,11 @@ async function audit(operation: string, targetType: string, targetId: string) {
 }
 
 export async function runAgentOperation(input: AgentOperation) {
+  if (input.operation === "step_usb_status" || input.operation === "step_usb_pull_and_ingest"
+    || input.operation === "step_usb_push_preset" || input.operation === "list_step_inbox_sessions"
+    || input.operation === "get_step_session_bundle") {
+    return runAgentStepInboxOperation(input);
+  }
   if (input.operation === "list_session_recordings" || input.operation === "get_session_recording"
     || input.operation === "process_session_recording" || input.operation === "list_student_photos"
     || input.operation === "review_student_photo" || input.operation === "list_wcg_student_photo_candidates"

@@ -101,6 +101,7 @@ model Student {
   communicationPreference CommunicationPreference?
   communicationPreferenceCandidates CommunicationPreferenceCandidate[]
   photos StudentPhoto[]
+  stepElementEncounters StepElementEncounter[]
 
   @@index([studentId])
 }
@@ -182,12 +183,15 @@ model Event {
   rawText     String   // 原始输入文本片段
   stepBridgeSessionId String?
   stepBridgeRevision  Int?
+  recordingId         String?
+  audioOffsetMs       Int?
   transcriptDraftId String?
   transcriptCandidateId String?
   createdAt   DateTime @default(now())
 
   student Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
   session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  recording SessionRecording? @relation(fields: [recordingId], references: [id], onDelete: SetNull)
 
   @@unique([studentId, sessionId, description])
   @@index([sessionId, stepBridgeSessionId])
@@ -428,6 +432,7 @@ model ClassSession {
   feedbackIntakeRuns FeedbackIntakeRun[]
   stepBridgeTransfers StepBridgeTransfer[]
   recordings SessionRecording[]
+  stepElementEncounters StepElementEncounter[]
   configHistory ClassSessionConfigHistory[]
 
   @@unique([semesterId, classId, lessonNumber])
@@ -450,6 +455,8 @@ model ClassSessionConfigHistory {
 model StepBridgeTransfer {
   id             String   @id @default(cuid())
   direction      String   // "to_step" | "from_step"
+  channel        String   @default("ios_nearby") // "ios_nearby" | "android_usb" | "manual_file"
+  bundleSha256   String?
   pairId         String?
   transferId     String
   revision       Int
@@ -497,10 +504,44 @@ model SessionRecording {
   session         ClassSession              @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   transcriptDraft DraftRecord?              @relation(fields: [transcriptDraftId], references: [id], onDelete: SetNull)
   segments        SessionRecordingSegment[]
+  events          Event[]
+  stepElementEncounters StepElementEncounter[]
 
   @@unique([sourceType, transferId, revision])
   @@index([sessionId, createdAt])
   @@index([status, updatedAt])
+}
+
+// 7b. STEP Elements 课内元素卡发放/回收/观察记录（挂课次、学生与可选录音时间轴）
+model StepElementEncounter {
+  id            String   @id @default(cuid())
+  sessionId     String
+  studentId     String?
+  studentNumber String?
+  studentName   String?
+  stepSessionId String?
+  transferId    String?
+  encounterId   String
+  elementNumber Int
+  elementSymbol String
+  elementName   String
+  action        String   // "issued" | "collected" | "marked"
+  cardUid       String?
+  occurredAt    String
+  endedAt       String?
+  knowledgePointName String?
+  recordingId   String?
+  audioOffsetMs Int?
+  endedAudioOffsetMs Int?
+  createdAt     DateTime @default(now())
+
+  session   ClassSession      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student   Student?          @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  recording SessionRecording? @relation(fields: [recordingId], references: [id], onDelete: SetNull)
+
+  @@unique([sessionId, encounterId])
+  @@index([sessionId, occurredAt])
+  @@index([studentId, createdAt])
 }
 
 model SessionRecordingSegment {

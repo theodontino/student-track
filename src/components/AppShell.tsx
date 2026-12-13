@@ -27,6 +27,7 @@ const baseGroups: Array<{ label: string; items: NavigationItem[] }> = [
     { href: "/dashboard/classes", label: "班级仪表", icon: "courses", context: "semester" },
   ] },
   { label: "教学工作", items: [
+    { href: "/step-inbox", label: "STEP 接收台", icon: "audio" },
     { href: "/feedback", label: "课后工作台", icon: "feedback", context: "full" },
     { href: "/quick-score", label: "手动评分", icon: "score", context: "full" },
     { href: "/diarize", label: "录音转写", icon: "audio", capability: "audioTranscription" },

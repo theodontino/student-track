@@ -49,3 +49,4 @@ dev.db
 dev.db.bak.*
 /archives/
 /data/
+/downloads/
