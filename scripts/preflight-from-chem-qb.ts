@@ -84,6 +84,7 @@ export interface PreflightReport {
       imagesJsonCorrupt: number;
       imageRefsMismatch: number;
       hasImageMismatch: number;
+      imageRawOnly: number;
     };
     answerGap: Record<"suspectedLost" | "originallyAbsent" | "unknownDoc", number>;
     analysisGap: Record<"suspectedLost" | "notExpected" | "unknownDoc", number>;
@@ -181,15 +182,23 @@ export function expectationsOf(role: DocRole): { answer: boolean; analysis: bool
   }
 }
 
+/** R2/R05+R04a：root 推断统一入口——未提供 --root 时取归档根上一级
+ *  （chem-qb 惯例 data/ 的父目录是项目根）。CLI 缺省传空串，空串不是 nullish。 */
+export function inferRootDir(opts: { archiveDir: string; rootDir?: string }): string {
+  const rootArg = typeof opts.rootDir === "string" && opts.rootDir.trim() ? opts.rootDir : undefined;
+  return path.resolve(rootArg ?? path.dirname(path.resolve(opts.archiveDir)));
+}
+
 const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)\s]+)\)/g;
 
-/** 解析 JSON 数组；损坏时返回 corrupt=true 而不是静默当空。 */
+/** 解析 JSON 数组；损坏或含非法元素（非非空字符串）时 corrupt=true，不猜测、不当空。 */
 function parseJsonArraySafe(raw: unknown): { list: string[]; corrupt: boolean } {
   if (typeof raw !== "string" || !raw.trim()) return { list: [], corrupt: false };
   try {
     const v = JSON.parse(raw);
     if (!Array.isArray(v)) return { list: [], corrupt: true };
-    return { list: v.map(String), corrupt: false };
+    if (!v.every((x) => typeof x === "string" && x.trim() !== "")) return { list: [], corrupt: true };
+    return { list: v as string[], corrupt: false };
   } catch {
     return { list: [], corrupt: true };
   }
@@ -207,10 +216,8 @@ function mdImageRefs(texts: string[]): string[] {
 
 export function buildPreflightReport(db: any, opts: PreflightOptions): PreflightReport {
   const archiveDir = path.resolve(opts.archiveDir);
-  // R1-5：未提供 --root 时默认取归档根的上一级（chem-qb 惯例 data/ 的父目录是项目根）
-  // 注意 CLI 缺省传空串，空串不是 nullish，必须显式判空。
-  const rootArg = typeof opts.rootDir === "string" && opts.rootDir.trim() ? opts.rootDir : undefined;
-  const rootDir = path.resolve(rootArg ?? path.dirname(archiveDir));
+  // R2/R04a：root 推断与 --out 保护规则统一走 inferRootDir
+  const rootDir = inferRootDir(opts);
   const roots = [...new Set([rootDir, archiveDir])];
 
   const report: PreflightReport = {
@@ -221,7 +228,7 @@ export function buildPreflightReport(db: any, opts: PreflightOptions): Preflight
     questions: { total: 0, linked: 0, orphan: 0,
       flags: { formulaPlaceholder: 0, missingAnswer: 0, missingAnalysis: 0, splitNotDone: 0,
         imageRefsTotal: 0, imageRefsMissing: 0, questionsWithMissingImage: 0,
-        imagesJsonCorrupt: 0, imageRefsMismatch: 0, hasImageMismatch: 0 },
+        imagesJsonCorrupt: 0, imageRefsMismatch: 0, hasImageMismatch: 0, imageRawOnly: 0 },
       answerGap: { suspectedLost: 0, originallyAbsent: 0, unknownDoc: 0 },
       analysisGap: { suspectedLost: 0, notExpected: 0, unknownDoc: 0 },
       readiness: { migratable: 0, needs_fix: 0, blocked: 0 }, reasonCounts: {} },
@@ -318,25 +325,35 @@ export function buildPreflightReport(db: any, opts: PreflightOptions): Preflight
       report.questions.flags.imagesJsonCorrupt += 1;
       reasons.push("IMAGES_JSON_CORRUPT");
     }
+    // R2/R03a：raw_text 与结构化字段（stem/options/answer/analysis）分开与清单比对，
+    // 防止原文引用掩盖结构化题目丢引用的情况。
     const listSet = new Set(img.list);
-    const bodyRefs = new Set(mdImageRefs([stem, rawText, String(row.analysis ?? "")]));
+    const structuredRefs = new Set(mdImageRefs([
+      stem, String(row.options_json ?? ""), String(row.answer ?? ""), String(row.analysis ?? ""),
+    ]));
+    const rawRefs = new Set(mdImageRefs([rawText]));
     const refsDiffer =
-      bodyRefs.size !== listSet.size ||
-      [...bodyRefs].some((r) => !listSet.has(r)) ||
-      [...listSet].some((r) => !bodyRefs.has(r));
+      structuredRefs.size !== listSet.size ||
+      [...structuredRefs].some((r) => !listSet.has(r)) ||
+      [...listSet].some((r) => !structuredRefs.has(r));
     if (refsDiffer) {
       report.questions.flags.imageRefsMismatch += 1;
       reasons.push("IMAGE_REFS_MISMATCH");
+    }
+    // raw-only 图：仅存于原文、清单未收录 ⇒ 待核验；不计为文件缺失，不猜测
+    if ([...rawRefs].some((r) => !listSet.has(r))) {
+      report.questions.flags.imageRawOnly += 1;
+      reasons.push("IMAGE_RAW_ONLY_REF");
     }
     const hasImageFlag = Number(row.has_image ?? 0) === 1;
     if (hasImageFlag !== (img.list.length > 0)) {
       report.questions.flags.hasImageMismatch += 1;
       reasons.push("HAS_IMAGE_MISMATCH");
     }
-    // 磁盘存在性（对清单与正文引用的并集逐条验证）
+    // 磁盘存在性（清单 ∪ 结构化正文引用；raw-only 引用不计入，避免误称文件缺失）
     let qMissingImg = 0;
     const seen = new Set<string>();
-    for (const ref of [...img.list, ...bodyRefs]) {
+    for (const ref of [...img.list, ...structuredRefs]) {
       if (seen.has(ref)) continue;
       seen.add(ref);
       report.questions.flags.imageRefsTotal += 1;
@@ -375,23 +392,47 @@ export function openReadOnly(dbPath: string): any {
   return new DatabaseSync(path.resolve(dbPath), { readOnly: true });
 }
 
-/** R1-4：--out 安全检查。返回错误消息数组，空数组 = 可写。 */
+/** R2/R04a：--out 安全检查。返回错误消息数组，空数组 = 可写。
+ *  受保护目录与 buildPreflightReport 统一走 inferRootDir（缺省 --root 时
+ *  推断出的 chem-qb 根也在保护之列）；校验父目录真实位置；拒绝已有文件与符号链接。 */
 export function checkOutPath(
   outPath: string,
   opts: { dbPath: string; archiveDir: string; rootDir?: string },
 ): string[] {
   const errors: string[] = [];
   const target = path.resolve(outPath);
-  if (fs.existsSync(target)) errors.push(`--out 已存在，拒绝覆盖: ${target}`);
-  const dbFile = path.resolve(opts.dbPath);
-  const protectedDirs = [path.resolve(opts.archiveDir), dbFile];
-  if (opts.rootDir?.trim()) protectedDirs.push(path.resolve(opts.rootDir));
-  for (const p of protectedDirs) {
-    const rel = path.relative(p, target);
-    const inside = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-    if (inside) errors.push(`--out 指向受保护的数据/原件路径: ${target}`);
+  const lst = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (lst?.isSymbolicLink()) errors.push(`--out 拒绝符号链接目标: ${target}`);
+  else if (lst) errors.push(`--out 已存在，拒绝覆盖: ${target}`);
+  // 父目录真实位置（逐层解析符号链接），防止经符号链接目录绕过保护
+  const missing: string[] = [];
+  let probe = path.dirname(target);
+  while (!fs.existsSync(probe) && probe !== path.dirname(probe)) {
+    missing.unshift(path.basename(probe));
+    probe = path.dirname(probe);
   }
-  return errors;
+  const realTarget = path.join(fs.realpathSync(probe), ...missing, path.basename(target));
+  const protectedDirs = [path.resolve(opts.archiveDir), path.resolve(opts.dbPath), inferRootDir(opts)];
+  for (const p of protectedDirs) {
+    const real = fs.existsSync(p) ? fs.realpathSync(p) : p;
+    const hit = [target, realTarget].some((cand) => {
+      const rel = path.relative(real, cand);
+      return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    });
+    if (hit) errors.push(`--out 指向受保护的数据/原件路径: ${target}`);
+  }
+  return [...new Set(errors)];
+}
+
+/** R2/R04a：独占写入——wx（O_CREAT|O_EXCL）杜绝检查后覆盖竞态，私有权限 0600。 */
+export function writeReportOut(
+  outPath: string,
+  content: string,
+  opts: { dbPath: string; archiveDir: string; rootDir?: string },
+): void {
+  const errs = checkOutPath(outPath, opts);
+  if (errs.length) throw new Error(errs.join("; "));
+  fs.writeFileSync(outPath, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
 }
 
 function parseCliArgs(argv: string[]): PreflightOptions & { out: string | null } {
@@ -424,7 +465,14 @@ if (isEntrypoint) {
   const db = openReadOnly(args.dbPath);
   try {
     const report = buildPreflightReport(db, args);
-    if (args.out) fs.writeFileSync(args.out, JSON.stringify(report, null, 2), "utf8");
+    if (args.out) {
+      try {
+        writeReportOut(args.out, `${JSON.stringify(report, null, 2)}\n`, args);
+      } catch (e) {
+        console.error(`[preflight] ${(e as Error).message}`);
+        process.exit(2);
+      }
+    }
     // stdout 只打汇总，不打明细（明细在 --out 文件里），避免终端泄露题目数据
     const { items, ...summary } = report;
     console.log(JSON.stringify(summary, null, 2));

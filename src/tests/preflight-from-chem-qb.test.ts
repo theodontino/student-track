@@ -20,6 +20,7 @@ import {
   expectationsOf,
   locateDocument,
   resolveArchiveCandidate,
+  writeReportOut,
 } from "../../scripts/preflight-from-chem-qb";
 
 const nodeRequire = createRequire(import.meta.url);
@@ -99,37 +100,43 @@ function buildFixture(): Fixture {
   insDoc.run(shaG, "月考卷（原卷）.docx", "inbox/月考卷（原卷）.docx", "未知");
 
   const insQ = db.prepare(
-    `INSERT INTO questions (id, doc_sha256, stem, raw_text, answer, analysis, images_json, has_image, has_formula, split_status)
-     VALUES (?,?,?,?,?,?,?,?,?,?)`);
+    `INSERT INTO questions (id, doc_sha256, stem, raw_text, options_json, answer, analysis, images_json, has_image, has_formula, split_status)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
   // q1 干净题（解析版，答案解析齐全）→ 可迁移
-  insQ.run("q1", shaA, "关于钠的性质的说法正确的是", "raw1", "A", "钠与水反应", "[]", 0, 0, "done");
+  insQ.run("q1", shaA, "关于钠的性质的说法正确的是", "raw1", "[]", "A", "钠与水反应", "[]", 0, 0, "done");
   // q2 公式占位 → 待修复
-  insQ.run("q2", shaA, "[FORMULA]与盐酸反应", "raw2", "B", "解析", "[]", 0, 1, "done");
+  insQ.run("q2", shaA, "[FORMULA]与盐酸反应", "raw2", "[]", "B", "解析", "[]", 0, 1, "done");
   // q3 文档 SHA 不符 → 阻塞
-  insQ.run("q3", shaB, "氯的性质", "raw3", "C", "解析", "[]", 0, 0, "done");
+  insQ.run("q3", shaB, "氯的性质", "raw3", "[]", "C", "解析", "[]", 0, 0, "done");
   // q4 孤儿题（documents 里没有这条 sha）→ 阻塞
-  insQ.run("q4", sha256("no-such-doc"), "铁的性质", "raw4", "D", "解析", "[]", 0, 0, "done");
+  insQ.run("q4", sha256("no-such-doc"), "铁的性质", "raw4", "[]", "D", "解析", "[]", 0, 0, "done");
   // q5 解析版缺答案缺解析 → 待修复 + 双双疑丢失
-  insQ.run("q5", shaA, "硫的性质", "raw5", "", "", "[]", 0, 0, "done");
+  insQ.run("q5", shaA, "硫的性质", "raw5", "[]", "", "", "[]", 0, 0, "done");
   // q6 原卷缺答案缺解析 → 不算缺陷，可迁移
-  insQ.run("q6", shaD, "硅的性质", "raw6", "", "", "[]", 0, 0, "done");
-  // q7 拆题 fallback + 图片清单两条一条丢；正文引用与清单一致 → 待修复
-  insQ.run("q7", shaA, "铝的热电工 ![](assets/deadbeef/img_001.png) ![](assets/ffffeeee/img_404.png)", "raw7", "A", "解析",
+  insQ.run("q6", shaD, "硅的性质", "raw6", "[]", "", "", "[]", 0, 0, "done");
+  // q7 拆题 fallback + 图片清单两条一条丢；结构化正文引用与清单一致 → 待修复
+  insQ.run("q7", shaA, "铝的热电工 ![](assets/deadbeef/img_001.png) ![](assets/ffffeeee/img_404.png)", "raw7", "[]", "A", "解析",
     JSON.stringify(["assets/deadbeef/img_001.png", "assets/ffffeeee/img_404.png"]), 1, 0, "fallback");
   // q8 空题干 → 阻塞
-  insQ.run("q8", shaA, "", "", "A", "解析", "[]", 0, 0, "done");
+  insQ.run("q8", shaA, "", "", "[]", "A", "解析", "[]", 0, 0, "done");
   // q9 解析版有答案但缺解析 → 待修复（ANALYSIS_LOST_SUSPECTED）
-  insQ.run("q9", shaA, "磷的性质", "raw9", "A", "", "[]", 0, 0, "done");
+  insQ.run("q9", shaA, "磷的性质", "raw9", "[]", "A", "", "[]", 0, 0, "done");
   // q10 仅答案版：有答案、无解析 → 不算缺陷，可迁移
-  insQ.run("q10", shaE, "氮的性质", "raw10", "B", "", "[]", 0, 0, "done");
+  insQ.run("q10", shaE, "氮的性质", "raw10", "[]", "B", "", "[]", 0, 0, "done");
   // q11 images_json 损坏（非法 JSON）→ 待修复，不静默吞掉
-  insQ.run("q11", shaA, "钾的性质", "raw11", "A", "解析", '{"broken', 0, 0, "done");
+  insQ.run("q11", shaA, "钾的性质", "raw11", "[]", "A", "解析", '{"broken', 0, 0, "done");
   // q12 has_image=1 但清单为空 → 待修复（HAS_IMAGE_MISMATCH）
-  insQ.run("q12", shaA, "钙的性质", "raw12", "A", "解析", "[]", 1, 0, "done");
-  // q13 正文有图片引用但清单为空 → 待修复（IMAGE_REFS_MISMATCH）
-  insQ.run("q13", shaA, "观察装置 ![](assets/deadbeef/img_001.png)", "raw13", "A", "解析", "[]", 0, 0, "done");
+  insQ.run("q12", shaA, "钙的性质", "raw12", "[]", "A", "解析", "[]", 1, 0, "done");
+  // q13 结构化正文有图片引用但清单为空 → 待修复（IMAGE_REFS_MISMATCH）
+  insQ.run("q13", shaA, "观察装置 ![](assets/deadbeef/img_001.png)", "raw13", "[]", "A", "解析", "[]", 0, 0, "done");
   // q14 角色未知文档缺答案解析 → 待修复（UNKNOWN_DOC 归因）
-  insQ.run("q14", shaF, "钠的保存方法", "raw14", "", "", "[]", 0, 0, "done");
+  insQ.run("q14", shaF, "钠的保存方法", "raw14", "[]", "", "", "[]", 0, 0, "done");
+  // q15 raw-only 图：仅原文有引用、清单未收录 → 待核验（IMAGE_RAW_ONLY_REF），不计文件缺失
+  insQ.run("q15", shaA, "实验装置如图", "raw15 ![](assets/deadbeef/img_001.png)", "[]", "A", "解析", "[]", 0, 0, "done");
+  // q16 选项内图片引用、清单为空 → 待修复（结构化比对含 options）
+  insQ.run("q16", shaA, "看图选择", "raw16", JSON.stringify(["A. ![](assets/deadbeef/img_001.png)", "B"]), "A", "解析", "[]", 0, 0, "done");
+  // q17 清单含非法元素（空字符串）→ 待修复（IMAGES_JSON_CORRUPT）
+  insQ.run("q17", shaA, "铜的性质", "raw17", "[]", "A", "解析", '["assets/deadbeef/img_001.png", ""]', 0, 0, "done");
   db.close();
   return { dbPath, rootDir, archiveDir };
 }
@@ -169,17 +176,18 @@ describe("preflight-from-chem-qb（合成数据，R1）", () => {
     const r = runReport(buildFixture());
     const { migratable, needs_fix, blocked } = r.questions.readiness;
     expect(migratable + needs_fix + blocked).toBe(r.questions.total);
-    expect(r.questions.total).toBe(14);
-    // 可迁移：q1、q6、q10；待修复：q2、q5、q7、q9、q11、q12、q13、q14；阻塞：q3、q4、q8
+    expect(r.questions.total).toBe(17);
+    // 可迁移：q1、q6、q10；待修复：q2、q5、q7、q9、q11–q17；阻塞：q3、q4、q8
     expect(migratable).toBe(3);
-    expect(needs_fix).toBe(8);
+    expect(needs_fix).toBe(11);
     expect(blocked).toBe(3);
     const byId = Object.fromEntries(r.items.map((i) => [i.id, i.readiness]));
     expect(byId).toEqual({
       q1: "migratable", q2: "needs_fix", q3: "blocked", q4: "blocked",
       q5: "needs_fix", q6: "migratable", q7: "needs_fix", q8: "blocked",
       q9: "needs_fix", q10: "migratable", q11: "needs_fix", q12: "needs_fix",
-      q13: "needs_fix", q14: "needs_fix",
+      q13: "needs_fix", q14: "needs_fix", q15: "needs_fix", q16: "needs_fix",
+      q17: "needs_fix",
     });
   });
 
@@ -213,32 +221,42 @@ describe("preflight-from-chem-qb（合成数据，R1）", () => {
     expect(q10.reasons).not.toContain("ANALYSIS_LOST_SUSPECTED");
   });
 
-  it("images_json 损坏、清单与正文引用不一致、has_image 不一致均标待修复", () => {
+  it("images_json 损坏、清单与结构化引用不一致、has_image 不一致均标待修复", () => {
     const r = runReport(buildFixture());
-    expect(r.questions.flags.imagesJsonCorrupt).toBe(1); // q11
-    expect(r.questions.flags.imageRefsMismatch).toBe(1); // q13
+    expect(r.questions.flags.imagesJsonCorrupt).toBe(2); // q11 非法 JSON、q17 非法元素
+    expect(r.questions.flags.imageRefsMismatch).toBe(2); // q13、q16
     expect(r.questions.flags.hasImageMismatch).toBe(1); // q12
-    const q11 = r.items.find((i) => i.id === "q11")!;
-    expect(q11.reasons).toContain("IMAGES_JSON_CORRUPT");
-    const q12 = r.items.find((i) => i.id === "q12")!;
-    expect(q12.reasons).toContain("HAS_IMAGE_MISMATCH");
-    const q13 = r.items.find((i) => i.id === "q13")!;
-    expect(q13.reasons).toContain("IMAGE_REFS_MISMATCH");
-    // q7 正文引用与清单完全一致 → 不触发一致性旗标（但磁盘缺图仍在）
+    expect(r.items.find((i) => i.id === "q11")!.reasons).toContain("IMAGES_JSON_CORRUPT");
+    expect(r.items.find((i) => i.id === "q17")!.reasons).toContain("IMAGES_JSON_CORRUPT");
+    expect(r.items.find((i) => i.id === "q12")!.reasons).toContain("HAS_IMAGE_MISMATCH");
+    expect(r.items.find((i) => i.id === "q13")!.reasons).toContain("IMAGE_REFS_MISMATCH");
+    // q7 结构化引用与清单完全一致 → 不触发一致性旗标（但磁盘缺图仍在）
     const q7 = r.items.find((i) => i.id === "q7")!;
     expect(q7.reasons).not.toContain("IMAGE_REFS_MISMATCH");
     expect(q7.reasons).toContain("IMAGE_MISSING");
+  });
+
+  it("R03a：raw-only 图标待核验不称缺失；选项图入结构化比对；非法清单元素判损坏", () => {
+    const r = runReport(buildFixture());
+    expect(r.questions.flags.imageRawOnly).toBe(1); // q15
+    const q15 = r.items.find((i) => i.id === "q15")!;
+    expect(q15.reasons).toContain("IMAGE_RAW_ONLY_REF");
+    expect(q15.reasons).not.toContain("IMAGE_REFS_MISMATCH");
+    expect(q15.reasons).not.toContain("IMAGE_MISSING"); // raw-only 不计文件缺失
+    const q16 = r.items.find((i) => i.id === "q16")!;
+    expect(q16.reasons).toContain("IMAGE_REFS_MISMATCH"); // 选项内引用被结构化比对捕获
+    expect(q16.reasons).not.toContain("IMAGE_RAW_ONLY_REF");
   });
 
   it("质量旗标允许重叠：公式、缺图、拆题失败", () => {
     const r = runReport(buildFixture());
     expect(r.questions.flags.formulaPlaceholder).toBe(1);
     expect(r.questions.flags.splitNotDone).toBe(1);
-    expect(r.questions.flags.imageRefsTotal).toBe(3); // q7 两条 + q13 一条
+    expect(r.questions.flags.imageRefsTotal).toBe(4); // q7 两条 + q13 一条 + q16 一条（q15 raw-only 不计）
     expect(r.questions.flags.imageRefsMissing).toBe(1);
     expect(r.questions.flags.questionsWithMissingImage).toBe(1);
     expect(r.questions.orphan).toBe(1);
-    expect(r.questions.linked).toBe(13);
+    expect(r.questions.linked).toBe(16);
   });
 
   it("docRoleOf：枚举优先，「未知」才走名字启发式", () => {
@@ -286,15 +304,14 @@ describe("preflight-from-chem-qb（合成数据，R1）", () => {
     expect(resolveArchiveCandidate(fx.archiveDir, "")).toBeNull();
   });
 
-  it("checkOutPath：拒绝覆盖已有文件、拒绝写入受保护路径", () => {
+  it("R04a：checkOutPath 拒绝已有文件、符号链接与受保护路径（含缺省 root 推断）", () => {
     const fx = buildFixture();
     const tmp = path.dirname(fx.dbPath);
     const ok = path.join(tmp, "fresh-report.json");
     expect(checkOutPath(ok, fx)).toEqual([]);
     fs.writeFileSync(ok, "{}");
-    const errs = checkOutPath(ok, fx);
-    expect(errs.some((e) => e.includes("拒绝覆盖"))).toBe(true);
-    // 受保护：归档目录内 / 库文件本身 / chem-qb 根内
+    expect(checkOutPath(ok, fx).some((e) => e.includes("拒绝覆盖"))).toBe(true);
+    // 受保护：归档目录内 / chem-qb 根内 / 库文件本身
     for (const target of [
       path.join(fx.archiveDir, "report.json"),
       path.join(fx.rootDir, "report.json"),
@@ -302,5 +319,35 @@ describe("preflight-from-chem-qb（合成数据，R1）", () => {
     ]) {
       expect(checkOutPath(target, fx).some((e) => e.includes("受保护"))).toBe(true);
     }
+    // 未传 rootDir 时，推断出的根（归档根上一级）同样受保护
+    const noRoot = { dbPath: fx.dbPath, archiveDir: fx.archiveDir };
+    expect(
+      checkOutPath(path.join(path.dirname(fx.archiveDir), "leak.json"), noRoot)
+        .some((e) => e.includes("受保护")),
+    ).toBe(true);
+    // 符号链接：指向已有文件、悬空链接都拒绝
+    const link = path.join(tmp, "link.json");
+    fs.symlinkSync(path.join(fx.archiveDir, "assets", "deadbeef", "img_001.png"), link);
+    expect(checkOutPath(link, fx).some((e) => e.includes("符号链接"))).toBe(true);
+    const dangling = path.join(tmp, "dangling.json");
+    fs.symlinkSync(path.join(tmp, "nope.json"), dangling);
+    expect(checkOutPath(dangling, fx).some((e) => e.includes("符号链接"))).toBe(true);
+    // 经符号链接目录指向受保护位置也拒绝（父目录 realpath 校验）
+    const linkDir = path.join(tmp, "linkdir");
+    fs.symlinkSync(fx.archiveDir, linkDir);
+    expect(
+      checkOutPath(path.join(linkDir, "report.json"), fx).some((e) => e.includes("受保护")),
+    ).toBe(true);
+  });
+
+  it("R04a：writeReportOut 独占创建、0600 权限，覆盖/受保护路径抛错", () => {
+    const fx = buildFixture();
+    const tmp = path.dirname(fx.dbPath);
+    const out = path.join(tmp, "written.json");
+    writeReportOut(out, "{}", fx);
+    expect(fs.readFileSync(out, "utf8")).toBe("{}");
+    expect(fs.statSync(out).mode & 0o777).toBe(0o600);
+    expect(() => writeReportOut(out, "{}", fx)).toThrow(/拒绝覆盖/);
+    expect(() => writeReportOut(path.join(fx.archiveDir, "x.json"), "{}", fx)).toThrow(/受保护/);
   });
 });
