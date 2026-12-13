@@ -21,6 +21,8 @@ const { DatabaseSync } = nodeRequire("node:sqlite") as {
 import type { AnnotationSource, QuestionAnalysisStatus, QuestionChangeKind } from "@/lib/contracts/question-bank";
 import { prisma } from "@/lib/prisma";
 import { storeQuestionAsset } from "@/services/question-asset-storage";
+import { buildImportPlan, type ImportPlan, type ImportPlanOptions } from "./chem-qb-import-core";
+import { checkOutPath, writeReportOut } from "./preflight-from-chem-qb";
 
 export interface MissingArchiveFile {
   kind: "source" | "asset";
@@ -31,6 +33,11 @@ export interface MissingArchiveFile {
 export interface ImportFromChemQbInput {
   dbPath: string;
   archiveDir: string;
+  rootDir?: string;
+  /** 可选：ST 目标 sqlite（只读）用于重复/冲突核验；不创建、不迁移。 */
+  targetDbPath?: string;
+  /** QB-02A：写入路径冻结。true 时直接拒绝（QB-02B 审计通过前禁用）。 */
+  apply?: boolean;
 }
 
 export interface ImportFromChemQbResult {
@@ -453,9 +460,18 @@ export async function importChemSchema(
   }
 }
 
-export async function importFromChemQb(input: ImportFromChemQbInput): Promise<ImportFromChemQbResult> {
+/**
+ * QB-02A 入口：只产出导入计划（默认 dry-run，零写入）。
+ * apply=true 一律拒绝——实际写入路径冻结，直到 QB-02B 通过审计。
+ * 下方 importDbPySchema / importChemSchema 为 QB-02B 前的既有写入实现，
+ * 本入口不再调用它们；保留以最小化本轮 diff。
+ */
+export async function importFromChemQb(input: ImportFromChemQbInput): Promise<ImportPlan> {
   if (!input.dbPath || !input.archiveDir) {
     throw new Error("importFromChemQb requires explicit dbPath and archiveDir");
+  }
+  if (input.apply) {
+    throw new Error("QB-02A: --apply 已禁用（写入路径冻结），须待 QB-02B 审计通过；仅支持 dry-run 计划");
   }
   const dbPath = path.resolve(input.dbPath);
   const archiveDir = path.resolve(input.archiveDir);
@@ -463,52 +479,64 @@ export async function importFromChemQb(input: ImportFromChemQbInput): Promise<Im
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const tables = new Set(
-      (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((r) => r.name),
-    );
-    const isDbPy = tables.has("sources") && tables.has("questions") && tables.has("revisions");
-    const result: ImportFromChemQbResult = {
-      schemaKind: isDbPy ? "db_py" : "chem_schema",
-      importedSources: 0,
-      deduplicatedSources: 0,
-      importedAssets: 0,
-      importedQuestions: 0,
-      skippedQuestions: 0,
-      importedVersions: 0,
-      importedAnnotations: 0,
-      missingFiles: [],
-    };
-    if (isDbPy) {
-      await importDbPySchema(db, archiveDir, result);
-    } else if (tables.has("questions")) {
-      await importChemSchema(db, archiveDir, result);
-    } else {
-      throw new Error("Unsupported chem-qb database schema: missing questions table");
-    }
-    return result;
+    const planOptions: ImportPlanOptions = { dbPath, archiveDir };
+    if (input.rootDir?.trim()) planOptions.rootDir = input.rootDir;
+    if (input.targetDbPath?.trim()) planOptions.targetDbPath = input.targetDbPath;
+    return buildImportPlan(db, planOptions);
   } finally {
     db.close();
   }
 }
 
-function parseCliArgs(argv: string[]): ImportFromChemQbInput {
+function parseCliArgs(argv: string[]): ImportFromChemQbInput & { out: string | null } {
   let dbPath = "";
   let archiveDir = "";
+  let rootDir = "";
+  let targetDbPath = "";
+  let out: string | null = null;
+  let apply = false;
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--db" && argv[i + 1]) dbPath = argv[++i];
     else if (argv[i] === "--archive" && argv[i + 1]) archiveDir = argv[++i];
+    else if (argv[i] === "--root" && argv[i + 1]) rootDir = argv[++i];
+    else if (argv[i] === "--target-db" && argv[i + 1]) targetDbPath = argv[++i];
+    else if (argv[i] === "--out" && argv[i + 1]) out = argv[++i];
+    else if (argv[i] === "--apply") apply = true;
   }
   if (!dbPath || !archiveDir) {
-    throw new Error("Usage: tsx scripts/import-from-chem-qb.ts --db <sqlite-path> --archive <archive-dir>");
+    throw new Error("Usage: tsx scripts/import-from-chem-qb.ts --db <sqlite> --archive <dir> [--root <dir>] [--target-db <st.sqlite>] [--out plan.json]");
   }
-  return { dbPath, archiveDir };
+  return { dbPath, archiveDir, rootDir, targetDbPath, apply, out };
 }
 
 const isEntrypoint = Boolean(process.argv[1]) && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 if (isEntrypoint) {
-  importFromChemQb(parseCliArgs(process.argv.slice(2)))
-    .then((summary) => {
+  const args = parseCliArgs(process.argv.slice(2));
+  if (args.out) {
+    const errs = checkOutPath(args.out, args);
+    if (errs.length) {
+      for (const e of errs) console.error(`[import-plan] ${e}`);
+      process.exit(2);
+    }
+  }
+  importFromChemQb(args)
+    .then((plan) => {
+      // stdout 只打汇总（counts + schema/核验状态），明细经 --out 落盘（受同样路径保护）
+      const { sources, questions, ...summary } = plan;
       console.log(JSON.stringify(summary, null, 2));
+      console.error(
+        `[import-plan] dry-run：${plan.counts.total} 题（import ${plan.counts.import} / skip_duplicate ${plan.counts.skip_duplicate} / ` +
+        `conflict ${plan.counts.conflict} / quarantine ${plan.counts.quarantine} / blocked ${plan.counts.blocked}），` +
+        `来源 ${sources.length} 条，目标库核验 ${plan.targetCheck}${args.out ? `，明细已写入 ${args.out}` : "（未加 --out，明细不输出）"}`,
+      );
+      if (args.out) {
+        try {
+          writeReportOut(args.out, `${JSON.stringify(plan, null, 2)}\n`, args);
+        } catch (e) {
+          console.error(`[import-plan] ${(e as Error).message}`);
+          process.exitCode = 2;
+        }
+      }
     })
     .catch((error) => {
       console.error(error instanceof Error ? error.message : String(error));
