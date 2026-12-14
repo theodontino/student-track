@@ -71,6 +71,18 @@ export async function runAgentFeedbackReviewOperation(input: ReviewOperation) {
   }
   const before = await itemView(input.itemId);
   if (before.archived) throw new ApiError("已归档反馈计划为只读，请先取消归档", 409, "conflict", false);
+  if (["approved", "exported"].includes(before.status)) {
+    throw new ApiError("已批准或已导出的反馈不可原位修改，请新建反馈计划", 409, "conflict", false);
+  }
+  if (["queued", "generating", "pause_requested"].includes(before.status)) {
+    throw new ApiError("反馈正在生成，请刷新计划后重试", 409, "conflict", false);
+  }
+  if (before.itemRevision !== input.patch.expectedItemRevision) {
+    throw new ApiError("反馈计划条目已被其他操作更新", 409, "conflict", false);
+  }
+  if (before.reviewMode === "teacher_edited" && !input.allowOverwriteTeacherEdit) {
+    throw new ApiError("教师已手动修改该条目，默认不覆盖", 409, "conflict", false);
+  }
   await patchFeedbackPlanItem(input.itemId, { ...input.patch, reviewMode: "model" }, prisma, { actor: "agent" });
   await prisma.systemLog.create({ data: { action: "agent.edit_plan_item", targetType: "FeedbackPlanItem", targetId: input.itemId,
     detail: JSON.stringify({ origin: "agent" }) } }).catch(() => undefined);

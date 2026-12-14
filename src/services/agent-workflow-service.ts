@@ -23,6 +23,7 @@ import { runAgentMediaOperation } from "@/services/agent-media-service";
 import { runAgentStepInboxOperation } from "@/services/agent-step-inbox-service";
 import { runAgentQuestionBankOperation } from "@/services/agent-question-bank-service";
 import { assertFeedbackPlanAvailable } from "@/services/academic-scope-recycle-service";
+import type { FeedbackIntakeDecision, FeedbackIntakeIssue } from "@/services/feedback-intake-service";
 import {
   createOrGetFeedbackIntakeRun,
   filesFromInbox,
@@ -54,9 +55,64 @@ function issueCount(value: string) {
   }
 }
 
+const PENDING_CLAIM_CODES = new Set([
+  "student_mismatch",
+  "student_identity_conflict",
+  "assessment_needs_match",
+  "assessment_student_mismatch",
+  "assessment_identity_conflict",
+  "step_student_mismatch",
+]);
+
+function duplicateNameCandidateIds(issue: FeedbackIntakeIssue): string[] | null {
+  const candidates = issue.candidates ?? [];
+  if (issue.code === "student_mismatch") {
+    if (!issue.rosterHint?.includes("同名") && candidates.length <= 1) return null;
+    return candidates.map((candidate) => candidate.id);
+  }
+  if (issue.code === "assessment_needs_match") {
+    const byName = new Map<string, string[]>();
+    for (const candidate of candidates) {
+      const key = candidate.name.trim();
+      byName.set(key, [...(byName.get(key) ?? []), candidate.id]);
+    }
+    const duplicateIds = [...byName.values()].filter((ids) => ids.length > 1).flat();
+    if (!duplicateIds.length && !issue.rosterHint?.includes("同名")) return null;
+    return duplicateIds.length ? duplicateIds : candidates.map((candidate) => candidate.id);
+  }
+  return null;
+}
+
+function isolateDuplicateNameClaim(
+  issue: FeedbackIntakeIssue,
+  requestedStudentIds: Set<string>,
+): FeedbackIntakeDecision | null {
+  const blockedCandidateIds = duplicateNameCandidateIds(issue);
+  if (!blockedCandidateIds || blockedCandidateIds.some((id) => requestedStudentIds.has(id))) return null;
+  if (issue.code === "student_mismatch") {
+    return { issueId: issue.id, action: "skip_student", ...(issue.sourceName ? { sourceName: issue.sourceName } : {}) };
+  }
+  if (issue.code === "assessment_needs_match") {
+    return {
+      issueId: issue.id,
+      action: "ignore_source",
+      ...(issue.sourceName ? { sourceName: issue.sourceName } : {}),
+      ...(issue.sourceId ? { sourceId: issue.sourceId } : {}),
+    };
+  }
+  return null;
+}
+
 function intakeSummary(run: FeedbackIntakeRunView) {
   const scope = run.appliedSummary.scopeConfirmation as { classId?: string; studentIds?: string[] } | undefined;
+  const isolatedClaims = Array.isArray(run.appliedSummary.pendingClaims)
+    ? (run.appliedSummary.pendingClaims as FeedbackIntakeIssue[])
+    : [];
   const blockingIssues = run.issues.filter(isBlockingFeedbackIntakeIssue);
+  const pendingClaimCount = [...run.issues, ...isolatedClaims]
+    .filter((issue, index, list) => list.findIndex((candidate) => candidate.id === issue.id) === index)
+    .filter((issue) => issue.stage === "student" || PENDING_CLAIM_CODES.has(issue.code))
+    .length;
   return {
     id: run.id,
     sessionCode: run.sessionCode,
@@ -64,6 +120,8 @@ function intakeSummary(run: FeedbackIntakeRunView) {
     sourceCount: run.sourceManifest.length,
     issues: run.issues.map((issue) => ({ id: issue.id, code: issue.code, message: issue.message, severity: issue.severity, stage: issue.stage, studentId: issue.scoreConflict?.studentId ?? issue.assessmentDuplicate?.studentId ?? issue.attendanceConflict?.studentId ?? issue.reportedStudent?.studentId })),
     blockingIssueCount: blockingIssues.length,
+    pendingClaimCount,
+    ...(isolatedClaims.length ? { pendingClaims: isolatedClaims.map((issue) => ({ id: issue.id, code: issue.code, message: issue.message, stage: issue.stage, sourceName: issue.sourceName, rosterHint: issue.rosterHint, reportedStudent: issue.reportedStudent })) } : {}),
     scope: scope ? { classId: scope.classId, studentIds: scope.studentIds } : null,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
@@ -152,6 +210,8 @@ export async function runAgentOperation(input: AgentOperation) {
     case "get_checkpoint":
     case "preview_reward":
     case "list_rewards":
+    case "prepare_wecom_prefill":
+    case "list_confirmed_preferences":
       return runAfterClass(input);
   }
   if (input.operation === "ingest_source_material" || input.operation === "capture_question"
@@ -321,9 +381,24 @@ export async function runAgentOperation(input: AgentOperation) {
 
   if (input.operation === "confirm_intake") {
     const run = await requireIntake(input.runId);
-    if (run.issues.length) return response(input.operation, "needs_attention", { run: intakeSummary(run) }, ["get_intake"]);
-    const scope = run.appliedSummary.scopeConfirmation as { classId?: string; studentIds?: string[] } | undefined;
     const requested = [...new Set(input.studentIds)].sort();
+    const requestedSet = new Set(requested);
+    const blockingIssues = run.issues.filter(isBlockingFeedbackIntakeIssue);
+    const isolatedPairs = blockingIssues.map((issue) => ({
+      issue,
+      decision: isolateDuplicateNameClaim(issue, requestedSet),
+    }));
+    const unisolatableBlocking = isolatedPairs.some((pair) => !pair.decision);
+    if (unisolatableBlocking) {
+      return response(input.operation, "needs_attention", { run: intakeSummary(run) }, ["get_intake"]);
+    }
+    const isolationDecisions = isolatedPairs
+      .map((pair) => pair.decision)
+      .filter((decision): decision is FeedbackIntakeDecision => Boolean(decision));
+    const isolatedClaims = isolatedPairs
+      .filter((pair) => Boolean(pair.decision))
+      .map((pair) => pair.issue);
+    const scope = run.appliedSummary.scopeConfirmation as { classId?: string; studentIds?: string[] } | undefined;
     if (scope) {
       if (JSON.stringify([...(scope.studentIds ?? [])].sort()) !== JSON.stringify(requested)) throw new ApiError("已确认反馈范围与本次请求不同", 409, "conflict", false);
       return response(input.operation, "completed", { run: intakeSummary(run), duplicate: true }, ["create_plan"]);
@@ -337,8 +412,24 @@ export async function runAgentOperation(input: AgentOperation) {
     } });
     if (activeCount !== requested.length) throw new ApiError("反馈对象必须属于当前班级的 ACTIVE 花名册", 409, "conflict", false);
     if (run.status !== "applied") {
-      const confirmedFacts = await resolveFeedbackIntakeRun(run.id, { action: "confirm" });
-      if (confirmedFacts.issues.length || confirmedFacts.status !== "applied") return response(input.operation, "needs_attention", { run: intakeSummary(confirmedFacts) }, ["get_intake"]);
+      const confirmedFacts = await resolveFeedbackIntakeRun(
+        run.id,
+        isolationDecisions.length ? { action: "confirm", decisions: isolationDecisions } : { action: "confirm" },
+      );
+      if (confirmedFacts.issues.some(isBlockingFeedbackIntakeIssue) || confirmedFacts.status !== "applied") {
+        return response(input.operation, "needs_attention", { run: intakeSummary(confirmedFacts) }, ["get_intake"]);
+      }
+      if (isolatedClaims.length) {
+        await prisma.feedbackIntakeRun.update({
+          where: { id: run.id },
+          data: {
+            appliedSummary: JSON.stringify({
+              ...confirmedFacts.appliedSummary,
+              pendingClaims: isolatedClaims,
+            }),
+          },
+        });
+      }
       await audit("confirm_facts", "FeedbackIntakeRun", run.id);
     }
     let confirmed: FeedbackIntakeRunView;

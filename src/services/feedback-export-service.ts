@@ -1,4 +1,5 @@
-import { isHistoricalStudentPlan, parseStudentContext } from "@/services/feedback-plan/model";
+import { isHistoricalStudentPlan, parseJson, parseStudentContext } from "@/services/feedback-plan/model";
+import { stripFeedbackInternalBoundary } from "@/lib/feedback-text-safety";
 import * as XLSX from "xlsx";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { FeedbackSections } from "@/lib/feedback-sections";
@@ -603,6 +604,158 @@ export async function buildWeComDraftPackage(
     createdAt: new Date().toISOString(),
     manifestSha256,
     plan: { id: plan.id, revision: plan.planRevision, type: plan.type },
+    items,
+  };
+}
+
+export interface WeComPrefillItemView {
+  itemId: string;
+  status: string;
+  reviewMode: string;
+  studentRef: {
+    id: string;
+    businessId: string;
+    displayName: string;
+  } | null;
+  sessionRef: {
+    id: string | null;
+    code: string | null;
+    classId: string | null;
+    classCode: string | null;
+  };
+  hasStudentIdentity: boolean;
+  hasSessionIdentity: boolean;
+  hasNonEmptyText: boolean;
+  isApproved: boolean;
+  readyForDraftPackage: boolean;
+  blockedReason: string | null;
+  finalText: string | null;
+  draftText: string | null;
+  manualDeliveryText: string | null;
+  approvedAt: string | null;
+}
+
+export interface WeComPrefillResult {
+  plan: {
+    id: string;
+    revision: number;
+    type: string;
+    status: string;
+  };
+  autoPrefillPassed: boolean;
+  autoPrefillBlockedReason: string | null;
+  manualDeliveryFallback: boolean;
+  readyForWeComDraftPackage: boolean;
+  readyItemIds: string[];
+  items: WeComPrefillItemView[];
+}
+
+/**
+ * Inspects plan items for WCG prefill readiness without ever fabricating approval.
+ * Approved/exported items report ready for buildWeComDraftPackage; unapproved drafts
+ * return an honest blocked reason and copyable manual delivery text fallback.
+ */
+export async function prepareWeComPrefill(
+  prisma: PrismaClient,
+  planId: string,
+  options: { itemIds?: string[] } = {},
+): Promise<WeComPrefillResult> {
+  const plan = await prisma.feedbackPlan.findUnique({
+    where: { id: planId },
+    select: {
+      id: true,
+      planRevision: true,
+      type: true,
+      status: true,
+      classId: true,
+      sessionId: true,
+      items: {
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: {
+          id: true,
+          studentId: true,
+          classId: true,
+          sessionId: true,
+          status: true,
+          reviewMode: true,
+          finalText: true,
+          compositionSnapshot: true,
+          contextSnapshot: true,
+          approvedAt: true,
+          student: { select: { id: true, name: true, studentId: true } },
+        },
+      },
+    },
+  });
+  if (!plan) throw new ApiError("反馈计划不存在", 404, "not_found", false);
+  if (options.itemIds?.some((id) => !plan.items.some((item) => item.id === id))) {
+    throw new ApiError("所选条目不属于该计划", 400, "invalid_request", false);
+  }
+  const scopedItems = options.itemIds
+    ? plan.items.filter((item) => options.itemIds!.includes(item.id))
+    : plan.items;
+  if (!scopedItems.length) {
+    throw new ApiError("没有可检查的反馈条目", 409, "conflict", false);
+  }
+
+  const items: WeComPrefillItemView[] = scopedItems.map((item) => {
+    const context = parseStudentContext(item.contextSnapshot);
+    const comp = parseJson<{ draftFeedback?: unknown }>(item.compositionSnapshot, {});
+    const cleanFinal = item.finalText?.trim() ? stripFeedbackInternalBoundary(item.finalText).trim() : "";
+    const rawDraft = typeof comp.draftFeedback === "string" ? comp.draftFeedback : "";
+    const cleanDraft = rawDraft.trim() ? stripFeedbackInternalBoundary(rawDraft).trim() : "";
+    const manualDeliveryText = cleanFinal || cleanDraft || null;
+
+    const studentRef = item.studentId && item.student
+      ? { id: item.student.id, businessId: item.student.studentId, displayName: item.student.name }
+      : null;
+    const sessionRef = {
+      id: context?.session?.id ?? item.sessionId ?? plan.sessionId ?? null,
+      code: context?.session?.code ?? null,
+      classId: context?.class?.id ?? item.classId ?? plan.classId ?? null,
+      classCode: context?.class?.code ?? null,
+    };
+    const hasStudentIdentity = Boolean(studentRef?.id && studentRef.businessId && studentRef.displayName);
+    const hasSessionIdentity = Boolean(sessionRef.id || sessionRef.code);
+    const hasNonEmptyText = Boolean(manualDeliveryText);
+    const isApproved = Boolean(["approved", "exported"].includes(item.status) && item.approvedAt && cleanFinal);
+    const readyForDraftPackage = hasStudentIdentity && hasNonEmptyText && isApproved;
+    const blockedReason = readyForDraftPackage
+      ? null
+      : !hasStudentIdentity
+        ? "missing_student_identity"
+        : !hasNonEmptyText
+          ? "empty_feedback_text"
+          : "wcg_protocol_requires_approved_package";
+
+    return {
+      itemId: item.id,
+      status: item.status,
+      reviewMode: item.reviewMode,
+      studentRef,
+      sessionRef,
+      hasStudentIdentity,
+      hasSessionIdentity,
+      hasNonEmptyText,
+      isApproved,
+      readyForDraftPackage,
+      blockedReason,
+      finalText: cleanFinal || null,
+      draftText: cleanDraft || null,
+      manualDeliveryText,
+      approvedAt: item.approvedAt ? item.approvedAt.toISOString() : null,
+    };
+  });
+
+  const autoPrefillPassed = items.every((item) => item.readyForDraftPackage);
+  const readyItemIds = items.filter((item) => item.readyForDraftPackage).map((item) => item.itemId);
+  return {
+    plan: { id: plan.id, revision: plan.planRevision, type: plan.type, status: plan.status },
+    autoPrefillPassed,
+    autoPrefillBlockedReason: autoPrefillPassed ? null : "wcg_protocol_requires_approved_package",
+    manualDeliveryFallback: !autoPrefillPassed,
+    readyForWeComDraftPackage: readyItemIds.length > 0,
+    readyItemIds,
     items,
   };
 }

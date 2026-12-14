@@ -33,6 +33,8 @@ export const afterClassOps = [
   z.object({ operation: z.literal("get_checkpoint"), jobId: id, revision: z.int().positive().optional() }),
   z.object({ operation: z.literal("preview_reward"), classId: id, period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), ruleVersion: id }).strict(),
   z.object({ operation: z.literal("list_rewards"), studentId: id, period: id }),
+  z.object({ operation: z.literal("prepare_wecom_prefill"), planId: id, itemIds: ids.min(1).optional() }),
+  z.object({ operation: z.literal("list_confirmed_preferences"), studentIds: ids.optional(), classIds: ids.optional() }),
 ] as const;
 
 export type AfterClassOp = z.infer<typeof afterClassOps[number]>;
@@ -44,15 +46,17 @@ const descriptions: Record<AfterClassOp["operation"], string> = {
   get_class_rewards: "Read class balances and reversal totals for a period.",
   correct_step_encounter: "After teacher confirmation correct the owner and topic of one contact. Supply both fields, null to clear.",
   get_card_history: "Inspect assignments, replacements, unreturned cards and unresolved contacts for one session.",
-  get_collection_status: "Read intake, observation and recording states by session without creating a plan.",
+  get_collection_status: "Read intake issues, pending claims, observation, recording and STEP transfer states by session without creating a plan.",
   record_commitment: "Save a student commitment by stable source key without requiring a session or plan.",
   list_commitments: "Read promises and separate generation, delivery and answer receipts.",
   record_commitment_stage: "Record one observed milestone with a stable evidence reference. Never infer delivery.",
   save_checkpoint: "Append a versioned handoff. Start at revision 0. Mark unknown external outcomes verify_receipt.",
   list_checkpoints: "Discover recent handoffs by goal without access to the previous conversation.",
-  get_checkpoint: "Resume by job ID. Reconcile verify_receipt before retrying any external action.",
+  get_checkpoint: "Resume by job ID with confirmed preferences and teaching memory. Reconcile verify_receipt before retrying any external action.",
   preview_reward: "Preview class-month classroom events under a configured rule. Only the teacher terminal can freeze or reverse.",
   list_rewards: "Read posted entries and balance for one student and period.",
+  prepare_wecom_prefill: "Inspect plan items for WCG prefill readiness without faking approval; returns honest manual fallback text for unapproved drafts.",
+  list_confirmed_preferences: "Read confirmed CommunicationPreference and confirmed TeachingMemory for students or active classes.",
 };
 export const afterClassCatalog = afterClassOps.map(schema => {
   const name = schema.shape.operation.value;

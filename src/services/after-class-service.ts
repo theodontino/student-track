@@ -2,8 +2,92 @@ import { ApiError } from "@/lib/api-errors";
 import type { AfterClassOp } from "@/lib/contracts/after-class-ops";
 import { prisma } from "@/lib/prisma";
 import { feedbackHistory, reviewFeedbackRecording } from "./feedback-recording-review-service";
-import { assertClassAvailable, assertSessionAvailable } from "./academic-scope-recycle-service";
+import { assertClassAvailable, assertFeedbackPlanAvailable, assertSessionAvailable } from "./academic-scope-recycle-service";
+import { prepareWeComPrefill } from "./feedback-export-service";
 import { previewSettlement } from "./reward-settlement-service";
+
+function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+type IntakeIssueLike = {
+  id?: string;
+  code?: string;
+  message?: string;
+  severity?: string;
+  stage?: string;
+  sourceName?: string;
+  rosterHint?: string;
+  reportedStudent?: { name?: string; studentId?: string };
+  candidates?: Array<unknown>;
+};
+
+const PENDING_CLAIM_CODES = new Set([
+  "student_mismatch",
+  "student_identity_conflict",
+  "assessment_needs_match",
+  "assessment_student_mismatch",
+  "assessment_identity_conflict",
+  "step_student_mismatch",
+]);
+
+function isPendingClaimIssue(issue: IntakeIssueLike) {
+  return issue.stage === "student" || (typeof issue.code === "string" && PENDING_CLAIM_CODES.has(issue.code));
+}
+
+function projectIntakeIssue(issue: IntakeIssueLike) {
+  return {
+    id: issue.id ?? "",
+    code: issue.code ?? "unknown",
+    message: issue.message ?? "",
+    severity: issue.severity ?? "requires_teacher",
+    ...(issue.stage ? { stage: issue.stage } : {}),
+    ...(issue.sourceName ? { sourceName: issue.sourceName } : {}),
+    ...(issue.rosterHint ? { rosterHint: issue.rosterHint } : {}),
+    ...(issue.reportedStudent ? { reportedStudent: issue.reportedStudent } : {}),
+    candidateCount: Array.isArray(issue.candidates) ? issue.candidates.length : 0,
+  };
+}
+
+async function confirmedTeachingMemories(studentIds: string[], classIds: string[]) {
+  const filters: Array<
+    | { scopeType: "student"; scopeId: { in: string[] } }
+    | { scopeType: "class"; scopeId: { in: string[] } }
+  > = [];
+  if (studentIds.length) filters.push({ scopeType: "student", scopeId: { in: studentIds } });
+  if (classIds.length) filters.push({ scopeType: "class", scopeId: { in: classIds } });
+  if (!filters.length) return [];
+  const rows = await prisma.teachingMemory.findMany({
+    where: { status: "confirmed", OR: filters },
+    orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+    select: {
+      id: true,
+      scopeType: true,
+      scopeId: true,
+      semesterKey: true,
+      semesterId: true,
+      memoryTier: true,
+      status: true,
+      content: true,
+      effectiveThrough: true,
+      confirmedAt: true,
+      updatedAt: true,
+    },
+  });
+  const semesterIds = [...new Set(rows.map((row) => row.semesterId).filter((id): id is string => Boolean(id)))];
+  if (!semesterIds.length) return rows;
+  const activeSemesters = await prisma.semester.findMany({
+    where: { id: { in: semesterIds }, deletedAt: null },
+    select: { id: true },
+  });
+  const activeSet = new Set(activeSemesters.map((semester) => semester.id));
+  return rows.filter((row) => !row.semesterId || activeSet.has(row.semesterId));
+}
 
 function conflict(): never {
   throw new ApiError("版本或来源内容已变化，请读取当前记录后核对", 409, "conflict", false);
@@ -18,7 +102,7 @@ async function collection(sessionIds: string[]) {
     where: { id: { in: sessionIds } },
     select: {
       id: true, classId: true, code: true,
-      feedbackIntakeRuns: { select: { id: true, status: true }, orderBy: { createdAt: "desc" } },
+      feedbackIntakeRuns: { select: { id: true, status: true, issues: true, appliedSummary: true, updatedAt: true }, orderBy: { createdAt: "desc" } },
       recordings: { select: { id: true, status: true, processingErrorCode: true, revision: true } },
       stepBridgeTransfers: { where: { direction: "from_step" }, select: { id: true, status: true } },
       _count: { select: { events: true, sessionMetrics: true, attendances: true,
@@ -30,8 +114,42 @@ async function collection(sessionIds: string[]) {
     if (!session) return { sessionId, status: "not_found" };
     await assertSessionAvailable(sessionId);
     const { _count, feedbackIntakeRuns, ...rest } = session;
-    return { ...rest, assessments: { runs: feedbackIntakeRuns, metrics: _count.sessionMetrics },
-      observations: { events: _count.events, contacts: _count.stepElementEncounters, attendance: _count.attendances } };
+    const runs = feedbackIntakeRuns.map((run) => {
+      const rawIssues = parseJson<IntakeIssueLike[]>(run.issues, []);
+      const summary = parseJson<{ pendingClaims?: IntakeIssueLike[] }>(run.appliedSummary, {});
+      const isolatedClaims = Array.isArray(summary.pendingClaims) ? summary.pendingClaims : [];
+      const seenIds = new Set<string>();
+      const mergedIssues = [...rawIssues, ...isolatedClaims]
+        .filter((issue) => {
+          const key = issue.id || `${issue.code ?? ""}:${issue.sourceName ?? ""}:${issue.message ?? ""}`;
+          if (seenIds.has(key)) return false;
+          seenIds.add(key);
+          return true;
+        })
+        .map(projectIntakeIssue);
+      const pendingClaimCount = mergedIssues.filter(isPendingClaimIssue).length;
+      return {
+        id: run.id,
+        status: run.status,
+        issueCount: mergedIssues.length,
+        pendingClaimCount,
+        issues: mergedIssues,
+        updatedAt: run.updatedAt,
+      };
+    });
+    const latestRun = runs[0] ?? null;
+    return {
+      ...rest,
+      intake: {
+        latestRunId: latestRun?.id ?? null,
+        status: latestRun?.status ?? null,
+        issueCount: latestRun?.issueCount ?? 0,
+        pendingClaimCount: latestRun?.pendingClaimCount ?? 0,
+        issues: latestRun?.issues ?? [],
+      },
+      assessments: { runs, metrics: _count.sessionMetrics },
+      observations: { events: _count.events, contacts: _count.stepElementEncounters, attendance: _count.attendances },
+    };
   }));
 }
 
@@ -56,10 +174,24 @@ async function resume(jobId: string, revision?: number) {
   const row = await prisma.agentCheckpoint.findFirst({ where: { jobId, revision }, orderBy: { revision: "desc" } });
   if (!row) missing();
   const snapshot: Extract<AfterClassOp, { operation: "save_checkpoint" }>["snapshot"] = JSON.parse(row.snapshot);
-  const students = await prisma.student.findMany({
-    where: { id: { in: snapshot.studentIds } },
-    select: { id: true, communicationPreference: { select: { preferenceSnapshot: true } } },
-  });
+  const [rawStudents, checkpointSessions] = await Promise.all([
+    prisma.student.findMany({
+      where: { id: { in: snapshot.studentIds } },
+      select: { id: true, communicationPreference: { select: { preferenceSnapshot: true, confirmedAt: true } } },
+    }),
+    snapshot.sessionIds.length
+      ? prisma.classSession.findMany({
+          where: { id: { in: snapshot.sessionIds }, semester: { deletedAt: null }, OR: [{ classId: null }, { class: { deletedAt: null } }] },
+          select: { id: true, classId: true },
+        })
+      : Promise.resolve([]),
+  ]);
+  const sessionClassIds = [...new Set(checkpointSessions.map((s) => s.classId).filter((id): id is string => Boolean(id)))];
+  const teachingMemory = await confirmedTeachingMemories(snapshot.studentIds, sessionClassIds);
+  const students = rawStudents.map((student) => ({
+    ...student,
+    teachingMemory: teachingMemory.filter((memory) => memory.scopeType === "student" && memory.scopeId === student.id),
+  }));
   const plans = await prisma.feedbackPlan.findMany({
     where: { id: { in: snapshot.planIds }, archivedAt: null },
     select: { id: true, planRevision: true, items: {
@@ -106,7 +238,7 @@ async function resume(jobId: string, revision?: number) {
     const verify = status === "verify_receipt" || changed || reversed || Boolean(kind && kind !== "external" && !match);
     return { ref, kind, current: match ?? null, changed, reversed, verify };
   });
-  return { jobId, revision: row.revision, snapshot, students, plans, reconciliation,
+  return { jobId, revision: row.revision, snapshot, students, teachingMemory, plans, reconciliation,
     verifyBeforeRetry: reconciliation.filter(r => r.verify).map(r => r.ref) };
 }
 
@@ -192,7 +324,31 @@ async function execute(input: AfterClassOp) {
     });
     case "record_commitment": {
       const { sourceKey, studentId, action, dueDate } = input;
-      if (!await prisma.student.count({ where: { id: studentId } })) missing();
+      const student = await prisma.student.findUnique({
+        where: { id: studentId },
+        select: {
+          id: true,
+          enrollments: {
+            select: {
+              rosterStatus: true,
+              class: { select: { deletedAt: true } },
+              semester: { select: { deletedAt: true } },
+            },
+          },
+        },
+      });
+      if (!student) missing();
+      if (student.enrollments.length > 0) {
+        const hasActiveEnrollment = student.enrollments.some(
+          (enrollment) => enrollment.rosterStatus === "ACTIVE" && !enrollment.class.deletedAt && !enrollment.semester.deletedAt,
+        );
+        if (!hasActiveEnrollment) {
+          if (student.enrollments.some((enrollment) => enrollment.rosterStatus === "ACTIVE")) {
+            throw new ApiError("学生所在班级或学期位于回收站，当前不可用", 409, "scope_in_recycle_bin", false);
+          }
+          throw new ApiError("该学生在当前花名册中已停用，无法新建承诺", 409, "conflict", false);
+        }
+      }
       const row = await prisma.teachingCommitment.upsert({
         where: { sourceKey }, create: { sourceKey, studentId, action, dueDate }, update: {},
       });
@@ -229,13 +385,49 @@ async function execute(input: AfterClassOp) {
       });
       return { entries, balance: entries.reduce((sum, entry) => sum + entry.points, 0) };
     }
+    case "prepare_wecom_prefill": {
+      await assertFeedbackPlanAvailable(input.planId);
+      return prepareWeComPrefill(prisma, input.planId, { itemIds: input.itemIds });
+    }
+    case "list_confirmed_preferences": {
+      const studentIds = [...new Set(input.studentIds ?? [])];
+      const classIds = [...new Set(input.classIds ?? [])];
+      if (!studentIds.length && !classIds.length) {
+        throw new ApiError("至少需要提供 studentIds 或 classIds", 400, "invalid_request", false);
+      }
+      for (const classId of classIds) await assertClassAvailable(classId);
+      const prefFilters = [
+        ...(studentIds.length ? [{ studentId: { in: studentIds } }] : []),
+        ...(classIds.length
+          ? [{ student: { enrollments: { some: { classId: { in: classIds }, rosterStatus: "ACTIVE" as const, class: { deletedAt: null }, semester: { deletedAt: null } } } } }]
+          : []),
+      ];
+      const [prefs, teachingMemory] = await Promise.all([
+        prisma.communicationPreference.findMany({
+          where: { OR: prefFilters },
+          orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+          select: { studentId: true, preferenceSnapshot: true, confirmedAt: true, updatedAt: true },
+        }),
+        confirmedTeachingMemories(studentIds, classIds),
+      ]);
+      return {
+        communicationPreferences: prefs.map((pref) => ({
+          studentId: pref.studentId,
+          confirmedAt: pref.confirmedAt,
+          updatedAt: pref.updatedAt,
+          preference: parseJson(pref.preferenceSnapshot, {}),
+        })),
+        teachingMemory,
+      };
+    }
   }
 }
 
 export async function runAfterClass(input: AfterClassOp) {
   const resource = await execute(input);
   const attention = ("verifyBeforeRetry" in resource && resource.verifyBeforeRetry.length > 0)
-    || ("needsAttention" in resource && resource.needsAttention);
+    || ("needsAttention" in resource && resource.needsAttention)
+    || ("manualDeliveryFallback" in resource && resource.manualDeliveryFallback);
   return { operation: input.operation, resource, state: attention ? "needs_attention" as const : "completed" as const,
     next: [] as string[], retryable: false };
 }
