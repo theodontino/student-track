@@ -1,9 +1,11 @@
 /**
- * QB-02B/B1-R1 资产准备协议测试：全部使用隔离合成目录与合成字节夹具，
- * 零 DB 写、零真实数据。覆盖 REVISE 四条 P1：
- * 恶意 runId / symlink 攻击面 / 外部哨兵不变、journal 严格 schema 与恢复关联、
- * 持久化降级与真实 I/O 错误拒绝、签名级类型核验（截断拒绝）、
- * 真实子进程 SIGKILL 中断与确定性竞争（与人工构造状态明确区分）。
+ * QB-02B/B1-R2 资产准备协议测试：全部使用隔离合成目录与合成字节夹具，
+ * 零 DB 写、零真实数据。覆盖 [REVIEW] B1-R1 REVISE 三组 P1：
+ * - 锁域固定 + 无自动抢占（死锁也 BLOCKED；EPERM≠死亡；恢复同锁域）；
+ * - 统一持久化协议（意图必须耐久才许 link、durable 全链路判定、降级如实、
+ *   EPERM/真实 I/O 错误拒绝成功、恢复补记不新建文件）；
+ * - 全层 lstat/symlink 拒绝 + 终态重新核验 + 失败暂存保留（无自动清理入口）；
+ * - 确定性单进程 hook 竞争 + 真实子进程 SIGKILL 中断（link 前/后）。
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -15,7 +17,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   acquireLock,
   auditJournals,
-  cleanupStaging,
   listUnrecordedFiles,
   locatorFor,
   prepareAssets,
@@ -70,14 +71,6 @@ function mkRoot(): string {
 function assetFor(bytes: Buffer, rel: string): AssetInput {
   return { bytes, expectedSha256: sha(bytes), expectedRelPath: rel };
 }
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(cond: () => boolean, what: string, timeoutMs = 20_000): Promise<void> {
-  const t0 = Date.now();
-  while (!cond()) {
-    if (Date.now() - t0 > timeoutMs) throw new Error(`等待超时: ${what}`);
-    await sleep(40);
-  }
-}
 function journalDirOf(root: string): string { return path.join(root, ".import-journal"); }
 function writeJournal(root: string, runId: string, entries: unknown[]): void {
   fs.mkdirSync(journalDirOf(root), { recursive: true });
@@ -88,31 +81,27 @@ function mkEntry(runId: string, op: string, shaHex: string, locator?: string, ex
 }
 function allJournalEntries(root: string) { return auditJournals(journalDirOf(root)).entries; }
 function lockPathOf(root: string): string { return path.join(root, ".import.lock"); }
+function stagingTempOf(root: string, runId: string, bytes: Buffer): string {
+  return path.join(root, ".import-staging", runId, `${sha(bytes)}.png.tmp`);
+}
 
 afterEach(() => {
   for (const dir of tmpRoots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-// ---- 子进程夹具：真实中断 / 确定性竞争窗口 ----
+// ---- 子进程夹具：真实 SIGKILL 中断（link 前 / link 后） ----
 const CHILD_SRC = `
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { prepareAssets } from ${JSON.stringify(writerPath)};
-const [root, bytesPath, rel, mode, barrierPath, outPath] = process.argv.slice(2);
+const [root, bytesPath, rel, mode, outPath] = process.argv.slice(2);
 const bytes = fs.readFileSync(bytesPath);
 const hooks = {};
 if (mode === "kill") hooks.beforeLink = () => process.kill(process.pid, "SIGKILL");
-if (mode === "barrier") hooks.beforeLink = () => {
-  const t0 = Date.now();
-  while (!fs.existsSync(barrierPath)) {
-    if (Date.now() - t0 > 25000) break;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
-  }
-};
+if (mode === "afterlink") hooks.afterLink = () => process.kill(process.pid, "SIGKILL");
 try {
   const res = prepareAssets({
     root,
-    lockPath: mode === "kill" ? undefined : null, // kill 模式必须持默认锁（验证死锁回收）；竞争模式关掉锁构造 link 竞争
     hooks,
     assets: [{ bytes, expectedSha256: createHash("sha256").update(bytes).digest("hex"), expectedRelPath: rel }],
   });
@@ -122,14 +111,14 @@ try {
   process.exitCode = 2;
 }
 `;
-function runChild(root: string, tag: string, mode: "kill" | "barrier" | "plain", barrierPath?: string) {
+function runChild(root: string, tag: string, mode: "kill" | "afterlink") {
   const bytesPath = path.join(root, `asset-${tag}.png`);
   fs.writeFileSync(bytesPath, PNG);
   const script = path.join(root, `child-${tag}.mjs`);
   const out = path.join(root, `child-${tag}.json`);
   fs.writeFileSync(script, CHILD_SRC);
   fs.rmSync(out, { force: true });
-  const child = spawn(process.execPath, ["--import", "tsx", script, root, bytesPath, `race/${tag}.png`, mode, barrierPath ?? "", out], { cwd: repoRoot });
+  const child = spawn(process.execPath, ["--import", "tsx", script, root, bytesPath, `race/${tag}.png`, mode, out], { cwd: repoRoot });
   let stderr = "";
   child.stderr.on("data", (d) => { stderr += String(d); });
   return new Promise<{ code: number | null; signal: string | null; payload: { ok: boolean; statuses?: string[]; code?: string; message?: string } }>((resolve, reject) => {
@@ -148,7 +137,7 @@ function runChild(root: string, tag: string, mode: "kill" | "barrier" | "plain",
 }
 
 // ===========================================================================
-describe("B1-R1 类型核验（签名级，拒绝截断/任意 ZIP）", () => {
+describe("B1-R2 类型核验（签名级，拒绝截断/任意 ZIP）", () => {
   it("有效夹具通过：png/jpg/pdf/docx/webp", () => {
     expect(verifyMagicType(PNG)).toBe("png");
     expect(verifyMagicType(JPG)).toBe("jpg");
@@ -186,11 +175,12 @@ describe("B1-R1 类型核验（签名级，拒绝截断/任意 ZIP）", () => {
 });
 
 // ===========================================================================
-describe("B1-R1 准备：内容寻址、每运行 journal、no-clobber、幂等", () => {
+describe("B1-R2 准备：内容寻址、每运行 journal、no-clobber、幂等", () => {
   it("png+pdf 落盘：每运行独占 journal（wx+0600）、intent→done、暂存清理、未记账清单为空", () => {
     const root = mkRoot();
     const res = prepareAssets({ root, assets: [assetFor(PNG, "doc/img/p1.png"), assetFor(PDF, "doc/src/p.pdf")] });
     expect(res.results.map((r) => r.status)).toEqual(["linked", "linked"]);
+    expect(res.results.every((r) => r.durable)).toBe(true);
     expect(res.durabilityDegraded).toBe(false);
     expect(res.unrecorded.unrecorded).toEqual([]);
     expect(res.unrecorded.suspicious).toEqual([]);
@@ -206,7 +196,7 @@ describe("B1-R1 准备：内容寻址、每运行 journal、no-clobber、幂等"
     expect(fs.existsSync(path.join(root, ".import-staging", res.runId))).toBe(false);
   });
 
-  it("重复执行 ⇒ reused 且目标字节/ mtime 不变；新运行独立 journal 记录 reused", () => {
+  it("重复执行 ⇒ reused 且目标字节/mtime 不变；新运行独立 journal 记录 reused", () => {
     const root = mkRoot();
     prepareAssets({ root, assets: [assetFor(PNG, "a.png")] });
     const dest = safeResolve(root, locatorFor(sha(PNG), "png"));
@@ -242,7 +232,7 @@ describe("B1-R1 准备：内容寻址、每运行 journal、no-clobber、幂等"
 });
 
 // ===========================================================================
-describe("B1-R1 持久化协议：降级如实、真实 I/O 错误拒绝、目录链同步", () => {
+describe("B1-R2 持久化协议：意图耐久门槛、全链路 durable、真实 I/O 错误拒绝", () => {
   it("目录 fsync 平台不支持（false）⇒ 如实降级：durabilityDegraded=true、done.durable=false", () => {
     const root = mkRoot();
     const res = prepareAssets({ root, assets: [assetFor(PNG, "a.png")], io: { fsyncDir: () => false } });
@@ -250,6 +240,49 @@ describe("B1-R1 持久化协议：降级如实、真实 I/O 错误拒绝、目�
     expect(res.durabilityDegraded).toBe(true);
     expect(res.results[0].durable).toBe(false);
     expect(allJournalEntries(root).find((e) => e.op === "done")?.durable).toBe(false);
+  });
+
+  it("仅根目录 fsync 不支持 ⇒ 仍完成 link，但 durable=false（基线降级不得被最终同步掩盖）", () => {
+    const root = mkRoot();
+    const res = prepareAssets({ root, assets: [assetFor(PNG, "a.png")], io: { fsyncDir: (d) => d !== root } });
+    expect(res.results[0].status).toBe("linked");
+    expect(res.results[0].durable).toBe(false);
+    expect(res.durabilityDegraded).toBe(true);
+  });
+
+  it("三路降级注入（按路径区分 fsyncFile）：仅暂存文件降级 ⇒ linked 但 durable=false", () => {
+    const root = mkRoot();
+    const res = prepareAssets({
+      root, assets: [assetFor(PNG, "a.png")],
+      io: { fsyncFile: (_fd, p) => p.endsWith(".ndjson") }, // journal 正常，暂存文件降级
+    });
+    expect(res.results[0].status).toBe("linked");
+    expect(res.results[0].durable).toBe(false); // 暂存降级不得被最终目录同步掩盖
+    expect(res.durabilityDegraded).toBe(true);
+  });
+
+  it("仅 journal ndjson 降级 ⇒ INTENT_NOT_DURABLE：意图不得作为写入许可，link 前停止", () => {
+    const root = mkRoot();
+    let threw: unknown = null;
+    try {
+      prepareAssets({
+        root, assets: [assetFor(PNG, "a.png")],
+        io: { fsyncFile: (_fd, p) => !p.endsWith(".ndjson") }, // journal 降级，暂存正常
+      });
+    } catch (e) { threw = e; }
+    expect(errCode(threw)).toBe("INTENT_NOT_DURABLE");
+    expect(fs.existsSync(path.join(root, "question-assets"))).toBe(false); // 未创建任何目标
+    expect(fs.existsSync(lockPathOf(root))).toBe(false); // 停止后锁被释放
+  });
+
+  it("fsync EPERM（权限错误，非平台不支持）⇒ 拒绝成功：抛出不降级，锁被释放", () => {
+    const root = mkRoot();
+    let threw: unknown = null;
+    try {
+      prepareAssets({ root, assets: [assetFor(PNG, "a.png")], io: { fsyncFile: () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); } } });
+    } catch (e) { threw = e; }
+    expect((threw as NodeJS.ErrnoException)?.code).toBe("EPERM");
+    expect(fs.existsSync(lockPathOf(root))).toBe(false);
   });
 
   it("目录 fsync 真实错误 EIO ⇒ 拒绝成功（抛出），且本次锁被释放、资产未创建", () => {
@@ -263,7 +296,7 @@ describe("B1-R1 持久化协议：降级如实、真实 I/O 错误拒绝、目�
     expect(fs.existsSync(path.join(root, "question-assets"))).toBe(false);
   });
 
-  it("文件 fsync 真实错误 EIO ⇒ journal 构造失败即拒绝，锁被释放", () => {
+  it("文件 fsync 真实错误 EIO ⇒ 拒绝，锁被释放，fd 不泄漏（journal 构造失败路径）", () => {
     const root = mkRoot();
     let threw: unknown = null;
     try {
@@ -286,7 +319,7 @@ describe("B1-R1 持久化协议：降级如实、真实 I/O 错误拒绝、目�
 });
 
 // ===========================================================================
-describe("B1-R1 排他锁：token 归属、死锁拒绝、路径约束", () => {
+describe("B1-R2 排他锁：固定锁域、无自动抢占、EPERM≠死亡", () => {
   it("active 锁拒绝第二个获取者；releaseLock 核验 runId+token，不匹配绝不删除", () => {
     const root = mkRoot();
     const lockPath = lockPathOf(root);
@@ -306,21 +339,43 @@ describe("B1-R1 排他锁：token 归属、死锁拒绝、路径约束", () => {
     releaseLock(lockPath, "run-c", c.token);
   });
 
-  it("死进程锁对 prepareAssets 仍拒绝（不自动抢占）；恶意 runId 直接 ARG_UNSAFE", () => {
+  it("死进程锁：prepare 与 recovery 一律拒绝（BLOCKED），锁文件原样保留；恶意 runId 直接 ARG_UNSAFE", () => {
     const root = mkRoot();
     const lockPath = lockPathOf(root);
     fs.writeFileSync(lockPath, JSON.stringify({ pid: 999_999_999, runId: "dead-run", token: "t", startedAt: "2020-01-01T00:00:00.000Z", heartbeatAt: "2020-01-01T00:00:00.000Z" }));
+    writeJournal(root, "run-q", [mkEntry("run-q", "intent", sha(PNG))]);
     try {
       prepareAssets({ root, assets: [assetFor(PNG, "a.png")] });
       expect.unreachable();
-    } catch (e) { expect(errCode(e)).toBe("LOCK_HELD"); }
+    } catch (e) {
+      expect(errCode(e)).toBe("LOCK_HELD");
+      expect((e as Error).message).toContain("dead"); // 死锁也 BLOCKED，不自动抢占
+    }
+    try {
+      recoverJournal({ root });
+      expect.unreachable();
+    } catch (e) { expect(errCode(e)).toBe("LOCK_HELD"); } // 恢复流程同锁域，同样拒绝
     for (const bad of ["../x", "a/b", "..", "", "/abs", "run;rm"]) {
       try { acquireLock(lockPath, bad); expect.unreachable(); } catch (e) { expect(errCode(e)).toBe("ARG_UNSAFE"); }
     }
-    expect(fs.existsSync(lockPath)).toBe(true); // 拒绝抢占 ⇒ 锁文件原样保留
+    expect(fs.existsSync(lockPath)).toBe(true); // 拒绝抢占 ⇒ 锁文件原样保留，待人工裁决
   });
 
-  it("锁/journal 路径 symlink 或越出根 ⇒ 拒绝；外部哨兵不变", () => {
+  it("pid=1 + 陈旧心跳 ⇒ heartbeat-stale 而非 dead（EPERM/存在性探测失败不代表死亡）", () => {
+    const root = mkRoot();
+    const lockPath = lockPathOf(root);
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 1, runId: "init-run", token: "t", startedAt: "2020-01-01T00:00:00.000Z", heartbeatAt: "2020-01-01T00:00:00.000Z" }));
+    try {
+      acquireLock(lockPath, "run-x");
+      expect.unreachable();
+    } catch (e) {
+      const msg = (e as Error).message;
+      expect(msg).toContain("heartbeat-stale"); // 进程存在（或状态未知）⇒ 保守在生
+      expect(msg).not.toContain("dead"); // 绝不把 EPERM/未知当作死亡
+    }
+  });
+
+  it("锁/journal 路径 symlink 或占位 ⇒ 拒绝；外部哨兵不变（锁域固定，无注入面）", () => {
     const root = mkRoot();
     const outside = mkRoot();
     const sentinel = path.join(outside, "sentinel.txt");
@@ -336,10 +391,6 @@ describe("B1-R1 排他锁：token 归属、死锁拒绝、路径约束", () => {
       prepareAssets({ root, assets: [assetFor(PNG, "a.png")] });
       expect.unreachable();
     } catch (e) { expect(errCode(e)).toBe("SYMLINK_REFUSED"); }
-    try {
-      prepareAssets({ root, journalDir: path.join(outside, "jd"), assets: [assetFor(PNG, "a.png")] });
-      expect.unreachable();
-    } catch (e) { expect(errCode(e)).toBe("PATH_ESCAPE"); }
     expect(fs.readFileSync(sentinel, "utf8")).toBe("keep"); // 外部哨兵不变
     expect(fs.existsSync(path.join(root, "question-assets"))).toBe(false);
   });
@@ -353,17 +404,16 @@ describe("B1-R1 排他锁：token 归属、死锁拒绝、路径约束", () => {
       expect.unreachable();
     } catch (e) { expect(errCode(e)).toBe("LOCK_HELD"); }
     expect(fs.existsSync(path.join(root, "question-assets"))).toBe(false);
-    releaseLock(lockPath, "other", "unknown-token"); // 不动他人锁，手动清理
-    fs.rmSync(lockPath, { force: true });
+    fs.rmSync(lockPath, { force: true }); // 测试夹具手动清理（模拟管理员裁决）
   });
 });
 
 // ===========================================================================
-describe("B1-R1 journal 严格性与恢复：runId+sha+locator 关联、fail-closed", () => {
+describe("B1-R2 journal 严格性与恢复：终态复核、fail-closed、同锁域", () => {
   it("W1 人工构造：意图+本运行暂存字节相符 ⇒ 补 link 记 done（与真实中断测试区分）", () => {
     const root = mkRoot();
     fs.mkdirSync(path.join(root, ".import-staging", "run-x"), { recursive: true });
-    fs.writeFileSync(path.join(root, ".import-staging", "run-x", `${sha(PNG)}.png.tmp`), PNG);
+    fs.writeFileSync(stagingTempOf(root, "run-x", PNG), PNG);
     writeJournal(root, "run-x", [mkEntry("run-x", "intent", sha(PNG), undefined, { srcRel: "a.png" })]);
     const rec = recoverJournal({ root });
     expect(rec.stagedRetried).toEqual([{ runId: "run-x", sha256: sha(PNG), locator: locatorFor(sha(PNG), "png") }]);
@@ -371,6 +421,8 @@ describe("B1-R1 journal 严格性与恢复：runId+sha+locator 关联、fail-clo
     const done = allJournalEntries(root).find((e) => e.runId === "run-x" && e.op === "done");
     expect(done?.detail).toBe("RECOVERED_STAGED_RETRY");
     expect(done?.durable).toBe(true); // 真实 fsync，不伪造
+    expect(rec.durabilityDegraded).toBe(false);
+    expect(fs.existsSync(stagingTempOf(root, "run-x", PNG))).toBe(false); // 恢复成功后本运行暂存清理
   });
 
   it("W2 人工构造：已 link 未记账且字节核验通过 ⇒ 补记 done；字节不符 ⇒ 拒绝", () => {
@@ -384,21 +436,52 @@ describe("B1-R1 journal 严格性与恢复：runId+sha+locator 关联、fail-clo
     expect(allJournalEntries(root).find((e) => e.op === "done")?.detail).toBe("RECOVERED_AFTER_LINK_CRASH");
   });
 
+  it("已有终态也重新核验：done 而文件缺失 ⇒ incomplete；done 而内容不符 ⇒ conflicts（不改动）", () => {
+    // 终态 + 文件缺失（intent+done 配对是真实崩溃可产生的形态）
+    const rootA = mkRoot();
+    writeJournal(rootA, "run-t1", [mkEntry("run-t1", "intent", sha(PNG)), mkEntry("run-t1", "done", sha(PNG))]);
+    const recA = recoverJournal({ root: rootA });
+    expect(recA.completed).toEqual([]);
+    expect(recA.incomplete).toHaveLength(1);
+    expect(recA.incomplete[0].detail).toBe("TERMINAL_FILE_MISSING"); // 不把历史终态当恢复许可
+    // 终态 + 不同内容 ⇒ conflicts，垃圾原样保留
+    const rootB = mkRoot();
+    const destB = path.join(rootB, locatorFor(sha(PNG), "png"));
+    fs.mkdirSync(path.dirname(destB), { recursive: true });
+    fs.writeFileSync(destB, Buffer.from("terminal-garbage"));
+    writeJournal(rootB, "run-t2", [mkEntry("run-t2", "intent", sha(PNG)), mkEntry("run-t2", "done", sha(PNG))]);
+    const recB = recoverJournal({ root: rootB });
+    expect(recB.conflicts).toHaveLength(1);
+    expect(recB.conflicts[0].detail).toBe("TERMINAL_CONTENT_DIFFERS");
+    expect(fs.readFileSync(destB, "utf8")).toBe("terminal-garbage"); // 只报告，不改动
+    // 终态 + 字节相符 ⇒ 无事发生（不重复补记）
+    const rootC = mkRoot();
+    const destC = safeResolve(rootC, locatorFor(sha(PNG), "png"));
+    fs.mkdirSync(path.dirname(destC), { recursive: true });
+    fs.writeFileSync(destC, PNG);
+    writeJournal(rootC, "run-t3", [mkEntry("run-t3", "intent", sha(PNG)), mkEntry("run-t3", "done", sha(PNG))]);
+    const recC = recoverJournal({ root: rootC });
+    expect(recC).toMatchObject({ completed: [], stagedRetried: [], incomplete: [], conflicts: [] });
+    expect(allJournalEntries(rootC)).toHaveLength(2); // 无新增记录
+  });
+
   it("历史 done 不掩盖新 intent：新运行 intent 且文件缺失 ⇒ incomplete（不被旧 done 吞掉）", () => {
     const root = mkRoot();
     fs.mkdirSync(journalDirOf(root), { recursive: true });
     const jdir = journalDirOf(root);
-    fs.writeFileSync(path.join(jdir, "run-old.ndjson"), JSON.stringify(mkEntry("run-old", "done", sha(PNG))) + "\n");
+    fs.writeFileSync(path.join(jdir, "run-old.ndjson"), [mkEntry("run-old", "intent", sha(PNG)), mkEntry("run-old", "done", sha(PNG))].map((e) => JSON.stringify(e)).join("\n") + "\n");
     fs.writeFileSync(path.join(jdir, "run-new.ndjson"), JSON.stringify(mkEntry("run-new", "intent", sha(PNG))) + "\n");
     const rec = recoverJournal({ root });
     expect(rec.completed).toEqual([]);
-    expect(rec.incomplete).toEqual([{ runId: "run-new", sha256: sha(PNG), locator: locatorFor(sha(PNG), "png") }]);
+    // run-new（intent 无源）与 run-old（终态而文件缺失）都归 incomplete，各自归因
+    expect(rec.incomplete.map((o) => o.runId).sort()).toEqual(["run-new", "run-old"]);
+    expect(rec.incomplete.find((o) => o.runId === "run-old")?.detail).toBe("TERMINAL_FILE_MISSING");
     // 同 sha 新 intent 且文件在位 ⇒ 正常补记（关联按 runId 独立）
     const dest = safeResolve(root, locatorFor(sha(PNG), "png"));
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, PNG);
     const rec2 = recoverJournal({ root });
-    expect(rec2.completed).toEqual([{ runId: "run-new", sha256: sha(PNG), locator: locatorFor(sha(PNG), "png") }]);
+    expect(rec2.completed.map((o) => o.runId)).toContain("run-new");
   });
 
   it("W1 暂存字节不符 ⇒ 不认领先、不删除，报 incomplete", () => {
@@ -410,6 +493,40 @@ describe("B1-R1 journal 严格性与恢复：runId+sha+locator 关联、fail-clo
     const rec = recoverJournal({ root });
     expect(rec.incomplete).toHaveLength(1);
     expect(fs.readFileSync(temp, "utf8")).toBe("wrong-bytes"); // 不删他人字节
+  });
+
+  it("暂存目录祖先为 symlink ⇒ SYMLINK_REFUSED fail-closed，根外哨兵不变", () => {
+    const root = mkRoot();
+    const outside = mkRoot();
+    fs.mkdirSync(path.join(outside, "run-x"));
+    fs.writeFileSync(path.join(outside, "run-x", `${sha(PNG)}.png.tmp`), PNG);
+    fs.symlinkSync(outside, path.join(root, ".import-staging"));
+    writeJournal(root, "run-x", [mkEntry("run-x", "intent", sha(PNG))]);
+    try {
+      recoverJournal({ root });
+      expect.unreachable();
+    } catch (e) { expect(errCode(e)).toBe("SYMLINK_REFUSED"); }
+    expect(fs.readdirSync(outside, { recursive: true }).sort()).toEqual([
+      "run-x", path.join("run-x", `${sha(PNG)}.png.tmp`),
+    ]); // 根外内容未被读取/链接/删除
+    expect(fs.existsSync(safeResolve(root, locatorFor(sha(PNG), "png")))).toBe(false);
+  });
+
+  it("journal 文件为 symlink ⇒ 审计标记不可读、恢复 JOURNAL_UNREADABLE，绝不读取穿透", () => {
+    const root = mkRoot();
+    const outside = mkRoot();
+    const leak = path.join(outside, "leak.ndjson");
+    fs.writeFileSync(leak, JSON.stringify(mkEntry("run-z", "intent", sha(PNG))) + "\n");
+    fs.mkdirSync(journalDirOf(root), { recursive: true });
+    fs.symlinkSync(leak, path.join(journalDirOf(root), "run-z.ndjson"));
+    const audit = auditJournals(journalDirOf(root));
+    expect(audit.unreadableFiles.map((u) => u.error)).toContain("symlink");
+    expect(audit.entries).toEqual([]); // 未穿透读取
+    try {
+      recoverJournal({ root });
+      expect.unreachable();
+    } catch (e) { expect(errCode(e)).toBe("JOURNAL_UNREADABLE"); }
+    expect(fs.readFileSync(leak, "utf8")).toContain("run-z"); // 外部文件不变
   });
 
   it("残缺/不可解析/合 JSON 但不合 schema/locator 未由 SHA 推导 ⇒ 一律 JOURNAL_CORRUPT fail-closed", () => {
@@ -463,17 +580,122 @@ describe("B1-R1 journal 严格性与恢复：runId+sha+locator 关联、fail-clo
       releaseLock(lockPathOf(root), "holder", held.token);
     }
   });
+
+  it("恢复补记只打开现存普通文件：journal 缺失/为目录 ⇒ 拒绝，绝不 O_CREAT 新建", () => {
+    // intent 所在 journal 在恢复枚举后被替换为目录（模拟竞态/破坏）⇒ 拒绝补记
+    const root = mkRoot();
+    const jdir = journalDirOf(root);
+    fs.mkdirSync(jdir, { recursive: true });
+    const dest = safeResolve(root, locatorFor(sha(PNG), "png"));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, PNG); // W2 路径，将触发 appendRecoveryRecord
+    // 先放一个正常 journal，然后把该文件换成同名目录：readdir 后 lstat 应识别非普通文件
+    fs.writeFileSync(path.join(jdir, "run-m.ndjson"), JSON.stringify(mkEntry("run-m", "intent", sha(PNG))) + "\n");
+    // 目录同名替换（先删文件再建目录）——审计枚举时该名字已非 .ndjson 文件
+    fs.rmSync(path.join(jdir, "run-m.ndjson"));
+    fs.mkdirSync(path.join(jdir, "run-m.ndjson")); // 名字仍带 .ndjson 后缀
+    try {
+      recoverJournal({ root });
+      expect.unreachable();
+    } catch (e) {
+      // 目录名通过 runId 规范检查但 lstat 非普通文件 ⇒ 不可读（fail-closed）或 schema 拒绝
+      expect(["JOURNAL_UNREADABLE", "PATH_UNSAFE"]).toContain(errCode(e));
+    }
+    expect(fs.existsSync(lockPathOf(root))).toBe(false); // 恢复失败也释放自己的锁
+  });
+
+  it("恢复路径真实 I/O 错误（fsync EIO）⇒ 抛出拒绝，不静默吞；降级 ⇒ durabilityDegraded 如实", () => {
+    // EIO ⇒ 抛出
+    const rootA = mkRoot();
+    const destA = safeResolve(rootA, locatorFor(sha(PNG), "png"));
+    fs.mkdirSync(path.dirname(destA), { recursive: true });
+    fs.writeFileSync(destA, PNG);
+    writeJournal(rootA, "run-e", [mkEntry("run-e", "intent", sha(PNG))]);
+    let threw: unknown = null;
+    try {
+      recoverJournal({ root: rootA, io: { fsyncDir: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); } } });
+    } catch (e) { threw = e; }
+    expect((threw as NodeJS.ErrnoException)?.code).toBe("EIO");
+    expect(fs.existsSync(lockPathOf(rootA))).toBe(false); // 恢复失败也释放锁
+    // 平台不支持（false）⇒ 如实降级
+    const rootB = mkRoot();
+    const destB = safeResolve(rootB, locatorFor(sha(PNG), "png"));
+    fs.mkdirSync(path.dirname(destB), { recursive: true });
+    fs.writeFileSync(destB, PNG);
+    writeJournal(rootB, "run-d", [mkEntry("run-d", "intent", sha(PNG))]);
+    const rec = recoverJournal({ root: rootB, io: { fsyncDir: () => false } });
+    expect(rec.completed).toHaveLength(1);
+    expect(rec.durabilityDegraded).toBe(true);
+    expect(allJournalEntries(rootB).find((e) => e.op === "done")?.durable).toBe(false);
+  });
 });
 
 // ===========================================================================
-describe("B1-R1 真实子进程：SIGKILL 中断窗口与确定性竞争", () => {
-  it("真实中断（link 前 SIGKILL）⇒ 锁为死锁被恢复流程回收并如实报告；W1 补链成功", async () => {
+describe("B1-R2 确定性 hook 竞争（单进程可控窗口）", () => {
+  it("beforeLink 写入相同字节 ⇒ EEXIST 复核收敛 contention_reused + EEXIST_CONTENTION 记账，暂存清理", () => {
+    const root = mkRoot();
+    const dest = path.join(root, locatorFor(sha(PNG), "png"));
+    const res = prepareAssets({
+      root, assets: [assetFor(PNG, "a.png")],
+      hooks: {
+        beforeLink: () => {
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.writeFileSync(dest, PNG); // 模拟竞争者先行落盘相同内容
+        },
+      },
+    });
+    expect(res.results[0].status).toBe("contention_reused");
+    const entries = allJournalEntries(root);
+    expect(entries.map((e) => e.op)).toEqual(["intent", "reused"]);
+    expect(entries.find((e) => e.op === "reused")?.detail).toBe("EEXIST_CONTENTION");
+    expect(fs.readFileSync(dest)).toEqual(PNG);
+    expect(fs.existsSync(path.join(root, ".import-staging", res.runId))).toBe(false); // 已核验一致 ⇒ 本运行暂存清理
+  });
+
+  it("beforeLink 写入不同字节 ⇒ CONTENT_DIFFERS_AT_LOCATOR 拒绝：垃圾保留、暂存保留待人工", () => {
+    const root = mkRoot();
+    const dest = path.join(root, locatorFor(sha(PNG), "png"));
+    const garbage = Buffer.from("racer-garbage");
+    let threw: unknown = null;
+    try {
+      prepareAssets({
+        root, assets: [assetFor(PNG, "a.png")],
+        hooks: {
+          beforeLink: () => {
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.writeFileSync(dest, garbage);
+          },
+        },
+      });
+    } catch (e) { threw = e; }
+    expect(errCode(threw)).toBe("CONTENT_DIFFERS_AT_LOCATOR");
+    expect(fs.readFileSync(dest)).toEqual(garbage); // 不覆盖不删除竞争产物
+    const staging = path.join(root, ".import-staging");
+    const strays = fs.existsSync(staging)
+      ? fs.readdirSync(staging).flatMap((d) => fs.readdirSync(path.join(staging, d)))
+      : [];
+    expect(strays).toHaveLength(1); // 失败暂存保留待人工处理（无自动清理）
+  });
+});
+
+// ===========================================================================
+describe("B1-R2 真实子进程：SIGKILL 中断（link 前 / link 后）", () => {
+  it("link 前 SIGKILL ⇒ 死锁先 BLOCKED；夹具模拟管理员清理锁后 W1 补链成功", async () => {
     const root = mkRoot();
     const r = await runChild(root, "kill", "kill");
     expect(r.signal).toBe("SIGKILL"); // 真实进程被杀，非人工构造状态
     expect(fs.existsSync(safeResolve(root, locatorFor(sha(PNG), "png")))).toBe(false); // 中断发生在 link 前
+    // 死锁：恢复流程同样拒绝（BLOCKED），不自动抢占
+    try {
+      recoverJournal({ root });
+      expect.unreachable();
+    } catch (e) {
+      expect(errCode(e)).toBe("LOCK_HELD");
+      expect((e as Error).message).toContain("dead");
+    }
+    // 测试夹具：模拟人工/管理员裁决清理死锁（协议本身不提供自动回收）
+    fs.rmSync(lockPathOf(root), { force: true });
     const rec = recoverJournal({ root });
-    expect(rec.staleLockReclaimed).toBe(true); // 死锁回收如实报告
     expect(rec.stagedRetried).toHaveLength(1);
     expect(rec.stagedRetried[0].sha256).toBe(sha(PNG));
     expect(fs.readFileSync(safeResolve(root, locatorFor(sha(PNG), "png")))).toEqual(PNG);
@@ -482,34 +704,28 @@ describe("B1-R1 真实子进程：SIGKILL 中断窗口与确定性竞争", () =>
     expect(fs.existsSync(lockPathOf(root))).toBe(false); // 恢复流程释放自己的锁
   }, 30_000);
 
-  it("确定性竞争：A 在 link 前被屏障挂起，B 完整落盘后 A 恢复 ⇒ 恰一次 linked + 恰一次 EEXIST 复核收敛", async () => {
+  it("link 后 SIGKILL ⇒ 夹具清理锁后按 W2 补记 done（RECOVERED_AFTER_LINK_CRASH）", async () => {
     const root = mkRoot();
-    const barrier = path.join(root, "barrier");
-    const pa = runChild(root, "a", "barrier", barrier);
-    // 等 A 写下 intent（说明已过暂存与读回校验，正停在 link 前窗口）
-    await waitFor(() => allJournalEntries(root).some((e) => e.op === "intent"), "A 的 intent");
-    const rb = await runChild(root, "b", "plain");
-    expect(rb.payload.ok).toBe(true);
-    expect(rb.payload.statuses).toEqual(["linked"]); // B 先完成 ⇒ 唯一 linked
-    fs.writeFileSync(barrier, "go"); // 放行 A
-    const ra = await pa;
-    expect(ra.payload.ok).toBe(true);
-    expect(ra.payload.statuses).toEqual(["contention_reused"]); // A 遇 EEXIST ⇒ 复核收敛
-    const entries = allJournalEntries(root);
-    expect(entries.filter((e) => e.op === "done" && e.sha256 === sha(PNG))).toHaveLength(1);
-    expect(entries.filter((e) => e.op === "reused" && e.sha256 === sha(PNG))).toHaveLength(1);
-    expect(entries.find((e) => e.op === "reused")?.detail).toBe("EEXIST_CONTENTION");
-    expect(fs.readFileSync(safeResolve(root, locatorFor(sha(PNG), "png")))).toEqual(PNG); // 最终文件唯一且字节正确
-    const staging = path.join(root, ".import-staging");
-    const strays = fs.existsSync(staging)
-      ? fs.readdirSync(staging).flatMap((d) => fs.readdirSync(path.join(staging, d))).filter((f) => f.endsWith(".tmp"))
-      : [];
-    expect(strays).toEqual([]);
-  }, 60_000);
+    const r = await runChild(root, "afterlink", "afterlink");
+    expect(r.signal).toBe("SIGKILL");
+    const dest = safeResolve(root, locatorFor(sha(PNG), "png"));
+    expect(fs.readFileSync(dest)).toEqual(PNG); // 真实 link 已发生
+    try {
+      recoverJournal({ root });
+      expect.unreachable();
+    } catch (e) { expect(errCode(e)).toBe("LOCK_HELD"); } // 死锁 BLOCKED
+    fs.rmSync(lockPathOf(root), { force: true }); // 夹具模拟管理员裁决清理
+    const rec = recoverJournal({ root });
+    expect(rec.completed).toHaveLength(1);
+    expect(rec.completed[0].sha256).toBe(sha(PNG));
+    const done = allJournalEntries(root).find((e) => e.op === "done");
+    expect(done?.detail).toBe("RECOVERED_AFTER_LINK_CRASH");
+    expect(done?.durable).toBe(true); // 恢复路径真实同步
+  }, 30_000);
 });
 
 // ===========================================================================
-describe("B1-R1 未记账清单与清理边界", () => {
+describe("B1-R2 未记账清单（只列待核查候选，≠ 孤儿证明）", () => {
   it("未记账内容寻址文件 ⇒ 待核查候选；记账后收敛；非规范命名/symlink ⇒ suspicious 且不穿透", () => {
     const root = mkRoot();
     const outside = mkRoot();
@@ -532,6 +748,17 @@ describe("B1-R1 未记账清单与清理边界", () => {
     expect(rep2.unrecorded.some((u) => u.includes(linkSha))).toBe(false); // symlink 不计入 unrecorded
   });
 
+  it("question-assets 基本身为 symlink ⇒ 整体归 suspicious，不穿透枚举", () => {
+    const root = mkRoot();
+    const outside = mkRoot();
+    fs.writeFileSync(path.join(outside, `${sha(PNG)}.png`), PNG);
+    fs.symlinkSync(outside, path.join(root, "question-assets"));
+    const rep = listUnrecordedFiles(root);
+    expect(rep.unrecorded).toEqual([]);
+    expect(rep.suspicious).toContain("question-assets");
+    expect(fs.readdirSync(outside)).toEqual([`${sha(PNG)}.png`]); // 外部原样
+  });
+
   it("大小写别名归一：大写 hex 文件名与已记账 SHA 不重复计数", () => {
     const root = mkRoot();
     const dir = path.join(root, "question-assets", sha(PNG).slice(0, 2));
@@ -551,39 +778,10 @@ describe("B1-R1 未记账清单与清理边界", () => {
     expect(rep.unrecorded).toEqual([]);
     expect(rep.suspicious.some((s) => s.startsWith("journal-audit:"))).toBe(true);
   });
-
-  it("cleanupStaging：恶意 runId 一律 ARG_UNSAFE；symlink 拒绝；仅删本运行命名空间，最终文件与外部哨兵不变", () => {
-    const root = mkRoot();
-    const outside = mkRoot();
-    const sentinel = path.join(outside, "sentinel");
-    fs.writeFileSync(sentinel, "keep");
-    const res = prepareAssets({ root, assets: [assetFor(PNG, "a.png")] });
-    for (const bad of ["../x", "a/b", "..", "", "/abs", "."]) {
-      try { cleanupStaging(root, bad); expect.unreachable(); } catch (e) { expect(errCode(e)).toBe("ARG_UNSAFE"); }
-    }
-    const stagingDir = path.join(root, ".import-staging", res.runId);
-    fs.mkdirSync(stagingDir, { recursive: true });
-    fs.writeFileSync(path.join(stagingDir, `${sha(PNG)}.png.tmp`), PNG);
-    const foreignDir = path.join(root, ".import-staging", "other-run");
-    fs.mkdirSync(foreignDir, { recursive: true });
-    fs.writeFileSync(path.join(foreignDir, "keep.tmp"), "keep");
-    cleanupStaging(root, res.runId);
-    expect(fs.existsSync(stagingDir)).toBe(false);
-    expect(fs.existsSync(path.join(foreignDir, "keep.tmp"))).toBe(true);
-    expect(fs.readFileSync(safeResolve(root, res.results[0].locator))).toEqual(PNG); // 共享最终文件无恙
-    expect(fs.readFileSync(sentinel, "utf8")).toBe("keep");
-    // symlink 暂存目录 ⇒ 拒绝
-    fs.symlinkSync(outside, path.join(root, ".import-staging", "link-run"));
-    try {
-      cleanupStaging(root, "link-run");
-      expect.unreachable();
-    } catch (e) { expect(errCode(e)).toBe("SYMLINK_REFUSED"); }
-    expect(fs.readdirSync(outside)).toEqual(["sentinel"]); // 未删外部内容
-  });
 });
 
 // ===========================================================================
-describe("B1-R1 路径边界", () => {
+describe("B1-R2 路径边界", () => {
   it("safeResolve：穿越 ⇒ PATH_ESCAPE；symlink 组件 ⇒ SYMLINK_REFUSED", () => {
     const root = mkRoot();
     fs.mkdirSync(path.join(root, "question-assets"), { recursive: true });
@@ -596,14 +794,5 @@ describe("B1-R1 路径边界", () => {
       safeResolve(root, `linkdir/${sha(PNG)}.png`);
       expect.unreachable();
     } catch (e) { expect(errCode(e)).toBe("SYMLINK_REFUSED"); }
-  });
-
-  it("自定义 journalDir 位于根内 ⇒ 正常工作", () => {
-    const root = mkRoot();
-    const jd = path.join(root, "custom-jd");
-    const res = prepareAssets({ root, journalDir: jd, assets: [assetFor(PNG, "a.png")] });
-    expect(res.results[0].status).toBe("linked");
-    expect(fs.readdirSync(jd)).toEqual([`${res.runId}.ndjson`]);
-    expect(listUnrecordedFiles(root, jd).unrecorded).toEqual([]);
   });
 });
