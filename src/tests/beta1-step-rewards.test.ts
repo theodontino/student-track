@@ -533,6 +533,145 @@ describe("Beta 1 §7 STEP Elements & Independent Reward Settlement", () => {
     expect(ndBundle.stepElementEncounters.find((e) => e.encounterId === "enc-neg-off")?.segmentOffsetMs).toBeNull();
   });
 
+  it("Row 2b (RC-2): persists targetRecordingId for snapshot-only bundles and updates recordingId when a newer session recording exists", async () => {
+    const { suffix, semester, klass, students: [s1] } = await createSyntheticRoster("row2b-rc2");
+    const session = await prisma.classSession.create({
+      data: { code: `20990312${suffix.slice(-2)}`, semesterId: semester.id, semesterNumber: 1, lessonNumber: 1, type: "REGULAR", date: "2099-03-12", classId: klass.id },
+    });
+    const stepSessionId = `step-r2b-${suffix}`;
+
+    const rec1 = await prisma.sessionRecording.create({
+      data: {
+        sessionId: session.id,
+        sourceType: "step",
+        sourceSessionId: stepSessionId,
+        transferId: `tr-rec1-${suffix}`,
+        revision: 1,
+        totalSegments: 1,
+        receivedSegments: 1,
+        status: "transcribed",
+        segments: {
+          create: {
+            segmentIndex: 1,
+            startedOffsetMs: 0,
+            durationMs: 60000,
+            mimeType: "audio/mp4",
+            sha256: "1".repeat(64),
+            relativeLocator: "synthetic/seg-1.m4a",
+            sizeBytes: 128,
+          },
+        },
+      },
+    });
+
+    const bSnap1 = mkTempDir("beta1-r2b-s1-");
+    writeUsbBundle({
+      bundleDir: bSnap1,
+      date: "2099-03-12",
+      stepSessionId,
+      title: "仅快照补录课",
+      classCode: klass.code,
+      completedAt: "2099-03-12T10:00:00Z",
+      snapshot: {
+        schemaVersion: 8,
+        sourceRevision: 1,
+        session: {
+          id: stepSessionId,
+          students: [{ id: "loc-1", name: s1.name, studentNumber: s1.studentId }],
+          elements: {
+            enabled: true,
+            assignments: [],
+            encounters: [
+              {
+                id: "enc-snap-only",
+                studentID: "loc-1",
+                knowledgePointNameSnapshot: "离子反应",
+                recordedAt: "2099-03-12T09:10:00Z",
+                audioAnchor: { segmentIndex: 1, offsetSec: 12.5, monotonicTimeSec: 12.5 },
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    const ingest1 = await ingestStepUsbBundleDir({ bundleDir: bSnap1, targetSessionId: session.id }, prisma);
+    expect(ingest1.sessions[0].recordingId).toBeNull();
+    expect(ingest1.sessions[0].audioSegmentsIngested).toBe(0);
+    expect(ingest1.sessions[0].conflicts).toEqual([]);
+    const encAfter1 = await prisma.stepElementEncounter.findUniqueOrThrow({
+      where: { sessionId_encounterId: { sessionId: session.id, encounterId: "enc-snap-only" } },
+    });
+    expect(encAfter1.recordingId).toBe(rec1.id);
+    expect(encAfter1.segmentIndex).toBe(1);
+    expect(encAfter1.segmentOffsetMs).toBe(12500);
+
+    // Newer recording arrives in session; re-ingesting snapshot-only delta with higher sourceRevision updates recordingId to targetRecordingId
+    const rec2 = await prisma.sessionRecording.create({
+      data: {
+        sessionId: session.id,
+        sourceType: "step",
+        sourceSessionId: stepSessionId,
+        transferId: `tr-rec2-${suffix}`,
+        revision: 2,
+        totalSegments: 1,
+        receivedSegments: 1,
+        status: "transcribed",
+        segments: {
+          create: {
+            segmentIndex: 1,
+            startedOffsetMs: 0,
+            durationMs: 90000,
+            mimeType: "audio/mp4",
+            sha256: "2".repeat(64),
+            relativeLocator: "synthetic/seg-2.m4a",
+            sizeBytes: 256,
+          },
+        },
+      },
+    });
+
+    const bSnap2 = mkTempDir("beta1-r2b-s2-");
+    writeUsbBundle({
+      bundleDir: bSnap2,
+      date: "2099-03-12",
+      stepSessionId,
+      title: "仅快照补录课",
+      classCode: klass.code,
+      completedAt: "2099-03-12T10:05:00Z",
+      snapshot: {
+        schemaVersion: 8,
+        sourceRevision: 2,
+        session: {
+          id: stepSessionId,
+          students: [{ id: "loc-1", name: s1.name, studentNumber: s1.studentId }],
+          elements: {
+            enabled: true,
+            assignments: [],
+            encounters: [
+              {
+                id: "enc-snap-only",
+                studentID: "loc-1",
+                knowledgePointNameSnapshot: "离子反应",
+                recordedAt: "2099-03-12T09:10:00Z",
+                audioAnchor: { segmentIndex: 1, offsetSec: 70, monotonicTimeSec: 70 },
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    const ingest2 = await ingestStepUsbBundleDir({ bundleDir: bSnap2, targetSessionId: session.id }, prisma);
+    expect(ingest2.sessions[0].recordingId).toBeNull();
+    expect(ingest2.sessions[0].conflicts).toEqual([]);
+    const encAfter2 = await prisma.stepElementEncounter.findUniqueOrThrow({
+      where: { sessionId_encounterId: { sessionId: session.id, encounterId: "enc-snap-only" } },
+    });
+    expect(encAfter2.recordingId).toBe(rec2.id);
+    expect(encAfter2.segmentOffsetMs).toBe(70000);
+  });
+
   it("Row 3: enforces idempotent re-import, blocks stale out-of-order sourceRevision, and preserves teacher manual edits with structured conflicts", async () => {
     const { suffix, semester, klass, students: [s1, s2] } = await createSyntheticRoster("row3");
     const session = await prisma.classSession.create({

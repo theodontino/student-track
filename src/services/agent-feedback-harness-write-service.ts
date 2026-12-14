@@ -14,7 +14,6 @@ export type AgentBatchDraftInput = {
   expectedItemRevision: number;
   finalText: string;
   composition?: FeedbackCompositionPlan;
-  allowOverwriteTeacherEdit?: boolean;
 };
 
 function parseAuditSummary(raw: string | null | undefined) {
@@ -83,8 +82,8 @@ async function processSingleDraft(planId: string, requestKey: string, draft: Age
       "条目版本已变化，保留现稿",
     );
   }
-  if (item.reviewMode === "teacher_edited" && !draft.allowOverwriteTeacherEdit) {
-    return conflictResult(item, "teacher_edited_protected", "教师已手动修改该条目，默认不覆盖");
+  if (item.reviewMode === "teacher_edited") {
+    return conflictResult(item, "teacher_edited_protected", "教师已手动修改该条目，外部 Agent 不可覆盖");
   }
   try {
     const updated = await patchFeedbackPlanItem(

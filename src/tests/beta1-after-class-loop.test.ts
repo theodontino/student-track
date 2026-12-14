@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 const pdfMocks = vi.hoisted(() => ({ parseAssessmentPdf: vi.fn() }));
 vi.mock("@/services/assessment-pdf-service", () => ({ parseAssessmentPdf: pdfMocks.parseAssessmentPdf }));
 
+import { AgentOperationSchema } from "@/lib/agent-operations";
 import { createEmptyLessonFeedbackMaterial } from "@/lib/feedback-materials";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
@@ -167,6 +168,27 @@ describe("Beta 1 after-class loop (B1-02..B1-05, B1-08)", () => {
     expect(fetched.items).toHaveLength(3);
     expect(fetched.items.every((item) => !item.evidenceUpdatePending)).toBe(true);
 
+    const emptyPrefill = await run({ operation: "prepare_wecom_prefill", planId, itemIds: [fetched.items[0]!.itemId] });
+    expect(emptyPrefill).toMatchObject({
+      state: "needs_attention",
+      resource: {
+        packageStatus: "blocked_empty_text",
+        prefillStatus: "unknown",
+        deliveryStatus: "unknown",
+        autoPrefillPassed: false,
+        autoPrefillBlockedReason: "empty_feedback_text",
+        manualDeliveryFallback: true,
+        readyForWeComDraftPackage: false,
+        items: [expect.objectContaining({
+          itemId: fetched.items[0]!.itemId,
+          packageStatus: "blocked_empty_text",
+          prefillStatus: "unknown",
+          deliveryStatus: "unknown",
+          manualDeliveryText: null,
+        })],
+      },
+    });
+
     await run({
       operation: "submit_feedback_drafts", planId, requestKey: `${marker}-DRAFT-01`,
       drafts: fetched.items.map((item) => ({ itemId: item.itemId, expectedItemRevision: item.itemRevision, finalText: `家长您好，${item.studentId === sLiId ? "李四" : item.studentId === sWangId ? "王五" : "张三"}本节课完成核心练习。` })),
@@ -174,7 +196,33 @@ describe("Beta 1 after-class loop (B1-02..B1-05, B1-08)", () => {
     const zhangItem = fetched.items.find((i) => i.studentId === sZhangId)!;
     const teacherFixed = await patchFeedbackPlanItem(zhangItem.itemId, { expectedItemRevision: zhangItem.itemRevision + 1, finalText: "家长您好，张三本节课老师已核对练习。" }, prisma, { actor: "teacher" });
 
+    expect(AgentOperationSchema.safeParse({
+      operation: "edit_plan_item",
+      itemId: zhangItem.itemId,
+      patch: { expectedItemRevision: teacherFixed.itemRevision, finalText: "机器覆盖稿" },
+      allowOverwriteTeacherEdit: true,
+    }).success).toBe(false);
     await expect(run({ operation: "edit_plan_item", itemId: zhangItem.itemId, patch: { expectedItemRevision: teacherFixed.itemRevision, finalText: "机器覆盖稿" } })).rejects.toMatchObject({ status: 409, code: "conflict" });
+    const draftBypass = await run({
+      operation: "submit_feedback_drafts",
+      planId,
+      requestKey: `${marker}-BYPASS-REJECT`,
+      drafts: [{ itemId: zhangItem.itemId, expectedItemRevision: teacherFixed.itemRevision, finalText: "机器覆盖稿", allowOverwriteTeacherEdit: true }],
+    });
+    expect(draftBypass.resource).toMatchObject({
+      counts: { saved: 0, failed: 1 },
+      results: [expect.objectContaining({ itemId: zhangItem.itemId, outcome: "failed", code: "invalid_draft" })],
+    });
+    const draftProtected = await run({
+      operation: "submit_feedback_drafts",
+      planId,
+      requestKey: `${marker}-TEACHER-PROTECT`,
+      drafts: [{ itemId: zhangItem.itemId, expectedItemRevision: teacherFixed.itemRevision, finalText: "机器覆盖稿" }],
+    });
+    expect(draftProtected.resource).toMatchObject({
+      counts: { saved: 0, conflict: 1 },
+      results: [expect.objectContaining({ itemId: zhangItem.itemId, outcome: "conflict", code: "teacher_edited_protected" })],
+    });
 
     await prisma.sessionRecording.update({ where: { id: prePlanRecordingId }, data: { status: "transcribed" } });
     const afterAudio = (await run({ operation: "get_feedback_items", planId, includeFinalText: true })).resource as { items: Array<{ itemId: string; sessionKey: string; reviewMode: string; evidenceUpdatePending: boolean; draft: { finalText: string } }> };
@@ -188,16 +236,44 @@ describe("Beta 1 after-class loop (B1-02..B1-05, B1-08)", () => {
     expect(prefillBlocked).toMatchObject({
       state: "needs_attention",
       resource: {
+        packageStatus: "blocked_unapproved",
+        prefillStatus: "unknown",
+        deliveryStatus: "unknown",
         autoPrefillPassed: false,
         autoPrefillBlockedReason: "wcg_protocol_requires_approved_package",
         manualDeliveryFallback: true,
-        items: expect.arrayContaining([expect.objectContaining({ itemId: zhangItem.itemId, isApproved: false, manualDeliveryText: "家长您好，张三本节课老师已核对练习。" })]),
+        items: expect.arrayContaining([expect.objectContaining({
+          itemId: zhangItem.itemId,
+          isApproved: false,
+          packageStatus: "blocked_unapproved",
+          prefillStatus: "unknown",
+          deliveryStatus: "unknown",
+          manualDeliveryText: "家长您好，张三本节课老师已核对练习。",
+        })]),
       },
     });
 
     await approveFeedbackPlanItems({ planId, itemIds: [zhangItem.itemId], expectedHashes: { [zhangItem.itemId]: teacherFixed.finalTextHash! } });
     const prefillReady = await run({ operation: "prepare_wecom_prefill", planId, itemIds: [zhangItem.itemId] });
-    expect(prefillReady).toMatchObject({ state: "completed", resource: { autoPrefillPassed: true, manualDeliveryFallback: false, readyForWeComDraftPackage: true, readyItemIds: [zhangItem.itemId] } });
+    expect(prefillReady).toMatchObject({
+      state: "needs_attention",
+      resource: {
+        packageStatus: "package_ready",
+        prefillStatus: "unknown",
+        deliveryStatus: "unknown",
+        autoPrefillPassed: false,
+        autoPrefillBlockedReason: null,
+        manualDeliveryFallback: false,
+        readyForWeComDraftPackage: true,
+        readyItemIds: [zhangItem.itemId],
+        items: [expect.objectContaining({
+          itemId: zhangItem.itemId,
+          packageStatus: "package_ready",
+          prefillStatus: "unknown",
+          deliveryStatus: "unknown",
+        })],
+      },
+    });
   });
 
   it("B1-04 & B1-05 & B1-08: keeps standalone commitments after plan deletion and surfaces confirmed memory + changed/reversed flags in checkpoint", async () => {

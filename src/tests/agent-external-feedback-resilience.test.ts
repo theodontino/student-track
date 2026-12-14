@@ -116,6 +116,18 @@ describe("external agent feedback attribution, audit, and resilience", () => {
     await patchFeedbackPlanItem(teacherItem.id, { expectedItemRevision: teacherItem.itemRevision, finalText: teacherDraftText }, prisma, { actor: "teacher" });
     await prisma.feedbackPlanItem.update({ where: { id: protectedSameRevItem.id }, data: { status: "needs_review", reviewMode: "teacher_edited", finalText: "教师旧稿不可默认覆盖。", finalTextHash: sha256("教师旧稿不可默认覆盖。") } });
 
+    expect(AgentOperationSchema.safeParse({
+      operation: "edit_plan_item",
+      itemId: protectedSameRevItem.id,
+      patch: { expectedItemRevision: protectedSameRevItem.itemRevision, finalText: "机器强覆稿" },
+      allowOverwriteTeacherEdit: true,
+    }).success).toBe(false);
+    await expect(runAgentOperation({
+      operation: "edit_plan_item",
+      itemId: protectedSameRevItem.id,
+      patch: { expectedItemRevision: protectedSameRevItem.itemRevision, finalText: "机器强覆稿" },
+    })).rejects.toMatchObject({ status: 409, code: "conflict" });
+
     const reqKey1 = `${marker}-BATCH-RETRY-01`;
     const firstSubmit = await runAgentOperation(AgentOperationSchema.parse({
       operation: "submit_feedback_drafts", planId: plan.id, requestKey: reqKey1,

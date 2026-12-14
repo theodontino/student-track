@@ -102,7 +102,7 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `unarchive_plan` | `planId`, `expectedUpdatedAt` | 将归档计划恢复到活动历史；同状态重试不重复写入。 |
 | `get_plan_item` | `itemId` | 按需读取单条反馈的正文、证据、结构、审核结果和 `itemRevision`，供 Agent 组织复核。 |
 | `get_wcg_draft_package` | `planId` | 仅 Full 版从教师已批准个人反馈生成现有 WCG no-send 草稿包；可限定 `itemIds`，不发送。 |
-| `prepare_wecom_prefill` | `planId` | 检查条目身份、非空与批准状态；已批准返回可用清单，未批准诚实返回 `wcg_protocol_requires_approved_package` 与可复制手工文案兜底，绝不伪造批准。 |
+| `prepare_wecom_prefill` | `planId` | 仅核验 ST 草稿包就绪状态（`packageStatus`: `package_ready`/`blocked_unapproved`/`blocked_empty_text`），不把草稿就绪冒充为 WCG 已填入（`prefillStatus: "unknown"`、`deliveryStatus: "unknown"`）；未批准或空稿返回可复制手工文案兜底，绝不伪造批准。 |
 | `list_confirmed_preferences` | `studentIds` 或 `classIds` | 只读查询已确认的 `CommunicationPreference` 与 `TeachingMemory`（不返回未确认候选或已回收范围）。 |
 | `edit_plan_item` | `itemId`, `patch.expectedItemRevision` | 在条目仍为所读修订且未受 `teacher_edited` 保护时修改正文或结构并重新核验；不修改已批准、已导出的原文。结果须重读审核状态。 |
 | `start_generation` | `planId`, `teacherAcknowledgedExternalProcessing: true` | 启动未生成的条目；可附 `expectedPlanRevision` 防止基于旧计划操作。 |
@@ -154,7 +154,7 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 
 逐字稿走独立的 `get_transcript_workspace`、`analyze_transcript`、`save_transcript_edits` 和 `review_transcript_draft`。调用方须先显示原文、引用和学生匹配，再使用读取到的草案指纹确认或拒绝；分析失败不代表课堂事实已写入。教学总结只供教师内部使用，不进入家长反馈正文。
 
-反馈生成后，从 `get_plan.items[].id` 取得条目 ID，再用 `get_plan_item` 按需读取证据、审核问题和正文。`edit_plan_item` 使用该条目的 `itemRevision`，默认拒绝覆盖教师已手改（`teacher_edited`）或已批准/导出的条目；修订号已变化时返回冲突，调用方重新读取后再决定。修改正文会重新运行现有程序核验；它不是批准，也不产生导出或家长发送。准备向 WCG 呈递草稿前可调用 `prepare_wecom_prefill` 诚实核验批准状态；未批准条目仅提供可复制的手工发送文本，不会伪造 `approved`。
+反馈生成后，从 `get_plan.items[].id` 取得条目 ID，再用 `get_plan_item` 按需读取证据、审核问题和正文。`edit_plan_item` 与 `submit_feedback_drafts` 使用条目的 `itemRevision`，严格拒绝覆盖教师已手改（`teacher_edited`）或已批准/导出的条目（不接受 `allowOverwriteTeacherEdit`）；修订号已变化时返回冲突，调用方重新读取后再决定。修改正文会重新运行现有程序核验；它不是批准，也不产生导出或家长发送。准备向 WCG 呈递草稿前可调用 `prepare_wecom_prefill` 诚实核验 `packageStatus`（`package_ready` / `blocked_unapproved` / `blocked_empty_text`），同时明确标注 `prefillStatus: "unknown"` 与 `deliveryStatus: "unknown"`（ST 本身不确认 WCG 已填入或已发送）；未批准条目仅提供可复制的手工发送文本，不会伪造 `approved`。
 
 `list_plans` 的 `cursor` 只用于相同筛选条件，默认只列未归档计划。归档或取消归档前从 `get_plan.updatedAt` 取得修订时间；计划已变化时返回冲突，调用方重新读取。归档不删除正文或历史，生成中的计划仍按现有规则先暂停并等待完成。
 

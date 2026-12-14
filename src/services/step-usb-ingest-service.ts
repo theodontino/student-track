@@ -635,7 +635,7 @@ export async function ingestStepUsbBundleDir(
           const local = sid ? localStudentById.get(sid) : undefined;
           const data = {
             sourceRevision: revision, deletedAt: enc.deletedAt ?? null, endedAt: enc.endedAt ?? null,
-            recordingId: recordingId ?? old?.recordingId ?? null,
+            recordingId: targetRecordingId ?? old?.recordingId ?? null,
             audioOffsetMs,
             endedAudioOffsetMs,
             segmentIndex,

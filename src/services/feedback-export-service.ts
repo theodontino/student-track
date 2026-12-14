@@ -608,6 +608,10 @@ export async function buildWeComDraftPackage(
   };
 }
 
+export type WeComPrefillPackageStatus = "package_ready" | "blocked_unapproved" | "blocked_empty_text";
+export type WeComPrefillStatus = "unknown" | "prefilled";
+export type WeComDeliveryStatus = "unknown" | "sent";
+
 export interface WeComPrefillItemView {
   itemId: string;
   status: string;
@@ -628,6 +632,9 @@ export interface WeComPrefillItemView {
   hasNonEmptyText: boolean;
   isApproved: boolean;
   readyForDraftPackage: boolean;
+  packageStatus: WeComPrefillPackageStatus;
+  prefillStatus: WeComPrefillStatus;
+  deliveryStatus: WeComDeliveryStatus;
   blockedReason: string | null;
   finalText: string | null;
   draftText: string | null;
@@ -642,6 +649,9 @@ export interface WeComPrefillResult {
     type: string;
     status: string;
   };
+  packageStatus: WeComPrefillPackageStatus;
+  prefillStatus: WeComPrefillStatus;
+  deliveryStatus: WeComDeliveryStatus;
   autoPrefillPassed: boolean;
   autoPrefillBlockedReason: string | null;
   manualDeliveryFallback: boolean;
@@ -651,9 +661,11 @@ export interface WeComPrefillResult {
 }
 
 /**
- * Inspects plan items for WCG prefill readiness without ever fabricating approval.
- * Approved/exported items report ready for buildWeComDraftPackage; unapproved drafts
- * return an honest blocked reason and copyable manual delivery text fallback.
+ * Inspects plan items for ST WCG draft-package readiness without ever fabricating
+ * approval or claiming WCG prefill/delivery without a receipt.
+ * Approved/exported items report packageStatus: "package_ready" for buildWeComDraftPackage
+ * with prefillStatus/deliveryStatus: "unknown"; unapproved/empty drafts report blocked
+ * packageStatus and copyable manual delivery text fallback.
  */
 export async function prepareWeComPrefill(
   prisma: PrismaClient,
@@ -720,6 +732,11 @@ export async function prepareWeComPrefill(
     const hasNonEmptyText = Boolean(manualDeliveryText);
     const isApproved = Boolean(["approved", "exported"].includes(item.status) && item.approvedAt && cleanFinal);
     const readyForDraftPackage = hasStudentIdentity && hasNonEmptyText && isApproved;
+    const packageStatus: WeComPrefillPackageStatus = readyForDraftPackage
+      ? "package_ready"
+      : !hasNonEmptyText
+        ? "blocked_empty_text"
+        : "blocked_unapproved";
     const blockedReason = readyForDraftPackage
       ? null
       : !hasStudentIdentity
@@ -739,6 +756,9 @@ export async function prepareWeComPrefill(
       hasNonEmptyText,
       isApproved,
       readyForDraftPackage,
+      packageStatus,
+      prefillStatus: "unknown",
+      deliveryStatus: "unknown",
       blockedReason,
       finalText: cleanFinal || null,
       draftText: cleanDraft || null,
@@ -747,13 +767,26 @@ export async function prepareWeComPrefill(
     };
   });
 
-  const autoPrefillPassed = items.every((item) => item.readyForDraftPackage);
+  const allPackageReady = items.every((item) => item.packageStatus === "package_ready");
+  const packageStatus: WeComPrefillPackageStatus = allPackageReady
+    ? "package_ready"
+    : items.some((item) => item.packageStatus === "blocked_unapproved")
+      ? "blocked_unapproved"
+      : "blocked_empty_text";
   const readyItemIds = items.filter((item) => item.readyForDraftPackage).map((item) => item.itemId);
+  const autoPrefillBlockedReason = allPackageReady
+    ? null
+    : items.some((item) => item.blockedReason === "wcg_protocol_requires_approved_package")
+      ? "wcg_protocol_requires_approved_package"
+      : items.find((item) => item.blockedReason)?.blockedReason ?? "wcg_protocol_requires_approved_package";
   return {
     plan: { id: plan.id, revision: plan.planRevision, type: plan.type, status: plan.status },
-    autoPrefillPassed,
-    autoPrefillBlockedReason: autoPrefillPassed ? null : "wcg_protocol_requires_approved_package",
-    manualDeliveryFallback: !autoPrefillPassed,
+    packageStatus,
+    prefillStatus: "unknown",
+    deliveryStatus: "unknown",
+    autoPrefillPassed: false,
+    autoPrefillBlockedReason,
+    manualDeliveryFallback: !allPackageReady,
     readyForWeComDraftPackage: readyItemIds.length > 0,
     readyItemIds,
     items,

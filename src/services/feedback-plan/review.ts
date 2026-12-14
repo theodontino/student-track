@@ -43,6 +43,9 @@ export async function patchFeedbackPlanItem(
     throw new ApiError("反馈正在生成，请刷新计划后重试", 409, "conflict", false);
   }
   if (patch.expectedItemRevision && patch.expectedItemRevision !== item.itemRevision) throw new ApiError("反馈计划条目已被其他操作更新", 409, "conflict", false);
+  if (actor === "agent" && item.reviewMode === "teacher_edited") {
+    throw new ApiError("教师已手动修改该条目，外部 Agent 不可覆盖", 409, "conflict", false);
+  }
   if (Object.hasOwn(patch, "generationConfig")) {
     if (patch.composition || patch.finalText !== undefined || patch.reviewMode) {
       throw new ApiError("独立计划配置不能和正文修改合并提交", 400, "invalid_request", false);

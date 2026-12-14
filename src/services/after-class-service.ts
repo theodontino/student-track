@@ -427,7 +427,8 @@ export async function runAfterClass(input: AfterClassOp) {
   const resource = await execute(input);
   const attention = ("verifyBeforeRetry" in resource && resource.verifyBeforeRetry.length > 0)
     || ("needsAttention" in resource && resource.needsAttention)
-    || ("manualDeliveryFallback" in resource && resource.manualDeliveryFallback);
+    || ("manualDeliveryFallback" in resource && resource.manualDeliveryFallback)
+    || ("prefillStatus" in resource && resource.prefillStatus !== "prefilled");
   return { operation: input.operation, resource, state: attention ? "needs_attention" as const : "completed" as const,
     next: [] as string[], retryable: false };
 }
