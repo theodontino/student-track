@@ -414,7 +414,11 @@ describe("question-capture & chem-qb import", () => {
     expect(detail?.annotations.find((a) => a.id === teacherAnn.id)?.isActive).toBe(true);
   });
 
-  it("imports synthetic chem-qb SQLite + archive idempotently and reports missingFiles", async () => {
+  // QB-02A-R2 兼容性重写：原「db_py 幂等导入」用例断言的写入 API（importedSources/
+  // importedQuestions/deduplicatedSources…）已随 P1-4 删除（旧实现保留在 git 历史，
+  // QB-02B 重新设计后再接线）。本用例改为验证：db_py schema 被显式拒绝、
+  // 计划构建对源库与目标路径零写入。不再假装旧功能仍支持。
+  it("rejects db_py schema and writes nothing to source db or target path", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "chem-qb-import-test-"));
     tempDirs.push(tmpDir);
     const archiveDir = path.join(tmpDir, "archive");
@@ -458,31 +462,16 @@ describe("question-capture & chem-qb import", () => {
     );
     db.close();
 
-    const res1 = await importFromChemQb({ dbPath, archiveDir });
-    expect(res1.schemaKind).toBe("db_py");
-    expect(res1.importedSources).toBe(1);
-    expect(res1.importedAssets).toBe(1);
-    expect(res1.importedQuestions).toBe(1);
-    expect(res1.importedVersions).toBe(2);
-    expect(res1.importedAnnotations).toBe(1);
-    expect(res1.missingFiles).toEqual([
-      { kind: "asset", refId: "ast_missing", expectedPath: "assets/does_not_exist.png" },
-    ]);
-
-    const importedApp = await prisma.questionSourceAppearance.findFirst({
-      where: { locatorFingerprint: "chem-qb:q_chem_1" },
-    });
-    expect(importedApp).toBeTruthy();
-    const detail = await getQuestionDetail(importedApp!.questionId);
-    expect(detail?.level).toBe("L2");
-    expect(detail?.versions).toHaveLength(2);
-    expect(detail?.currentVersion?.versionNumber).toBe(2);
-    expect(detail?.currentVersion?.originalImageAssetId).toBeTruthy();
-
-    // Idempotent re-import
-    const res2 = await importFromChemQb({ dbPath, archiveDir });
-    expect(res2.deduplicatedSources).toBe(1);
-    expect(res2.importedQuestions).toBe(0);
-    expect(res2.skippedQuestions).toBe(1);
+    // 拒绝 + 零写入验证（合成目标路径不得被创建；源库字节不得变化）
+    const targetDb = path.join(tmpDir, "target-not-created.db");
+    const dbBytesBefore = fs.readFileSync(dbPath);
+    const res = await importFromChemQb({ dbPath, archiveDir, targetDbPath: targetDb });
+    expect(res.schemaKind).toBe("unsupported");
+    expect(res.schemaErrors.some((e) => e.startsWith("SCHEMA_UNSUPPORTED"))).toBe(true);
+    expect(res.applyAllowed).toBe(false);
+    expect(res.questions).toHaveLength(0);
+    expect(res.counts.total).toBe(0);
+    expect(fs.existsSync(targetDb)).toBe(false);
+    expect(fs.readFileSync(dbPath)).toEqual(dbBytesBefore);
   });
 });

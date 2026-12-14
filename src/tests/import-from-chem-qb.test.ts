@@ -1,11 +1,15 @@
 /**
- * src/tests/import-from-chem-qb.test.ts —— QB-02A 安全导入计划核心测试（R1）。
+ * src/tests/import-from-chem-qb.test.ts —— QB-02A 安全导入计划核心测试（R1/R2）。
  *
  * 全部合成数据：临时目录里的迷你 chem_schema 源库 + 假归档目录 +（可选）
  * 迷你目标库（含 SourceMaterial，按 materialId+locatorFingerprint 复合键核验）。
  * 不读任何真实库、不写任何目标数据；R1 新增：绝对路径伪装、双根歧义、
  * 目录 symlink 逃逸、跨来源指纹碰撞、双命中、坏版本/资产引用、q_seq/options/stem
  * 完整性、无 DATABASE_URL 子进程零写入与 CLI 非零退出。
+ * R2 新增：选项契约严格校验（真实契约为 [] 或 [{key,text}]，{} / {key} / 空文本 /
+ * 空字符串元素一律 corrupt）、空白边缘 ID 与预检原始键关联、目标库缺列显式
+ * 未核验、同 material 同指纹多命中歧义、跨来源碰撞不误报、CLI --out 与
+ * --target-db 别名同文件拒绝（含父目录符号链接别名）。
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -498,6 +502,157 @@ describe("chem-qb-import-core（QB-02A-R1 合成数据）", () => {
     await expect(
       importFromChemQb({ dbPath: fx.dbPath, archiveDir: fx.archiveDir, rootDir: fx.rootDir, apply: true }),
     ).rejects.toThrow(/QB-02A/);
+  });
+
+  it("R2/P1：选项契约严格校验——{} / {key} / 空文本 / 空字符串元素 ⇒ 隔离；[] 与合法 key+text 保留", () => {
+    const fx = buildFixture();
+    const rw = new DatabaseSync(fx.dbPath);
+    const ins = rw.prepare(
+      `INSERT INTO questions (id, doc_sha256, q_seq, stem, raw_text, answer, analysis, options_json)
+       VALUES (?,?,?,?,?,?,?,?)`);
+    ins.run("q4", fx.shaA, 4, "空对象选项题", "raw4", "A", "解析", "[{}]");
+    ins.run("q5", fx.shaA, 5, "缺 text 选项题", "raw5", "A", "解析", '[{"key":"A"}]');
+    ins.run("q6", fx.shaA, 6, "空字符串元素题", "raw6", "A", "解析", '[""]');
+    ins.run("q7", fx.shaA, 7, "合法空数组题", "raw7", "A", "解析", "[]");
+    ins.run("q8", fx.shaA, 8, "合法选项题", "raw8", "A", "解析", '[{"key":"A","text":"钠在空气中燃烧"}]');
+    rw.close();
+    const p = planFor(fx);
+    for (const [id, seq] of [["q4", 4], ["q5", 5], ["q6", 6]] as const) {
+      const q = p.questions.find((x) => x.oldQuestionId === id)!;
+      expect(q.action, id).toBe("quarantine");
+      expect(q.reasons, id).toContain("OPTIONS_JSON_CORRUPT");
+      expect(q.contentDigest, id).toBeNull(); // 非法形状不给可比较摘要
+    }
+    const q7 = p.questions.find((x) => x.oldQuestionId === "q7")!;
+    expect(q7.action).toBe("import"); // 合法空数组保留为合法（不是 corrupt）
+    const q8 = p.questions.find((x) => x.oldQuestionId === "q8")!;
+    expect(q8.action).toBe("import");
+    expect(q8.contentDigest).toBe(contentDigestOf({
+      stem: "合法选项题", options: ["A. 钠在空气中燃烧"], answer: "A", analysis: "解析", imageDigests: [],
+    }));
+  });
+
+  it("R2/P1：目标侧非法选项形状同样拒绝——不当空、不判重复", () => {
+    const fx = buildFixture();
+    const rw = new DatabaseSync(fx.dbPath);
+    rw.exec(`UPDATE questions SET options_json = '[{"key":"A","text":"钠在空气中燃烧"}]' WHERE id = 'q1'`);
+    rw.close();
+    const fp = `chem-qb:v1:${fx.shaA}:1`;
+    // 目标 optionsJson 非法形状（{key} 缺 text）⇒ conflict，而非按「空选项」比较
+    const badShape = buildTargetDb({
+      materials: [{ id: "mat1", sha: fx.shaA }],
+      rows: [{ fp, stem: "关于钠的性质", answer: "A", analysis: "钠与水反应", optionsJson: '[{"key":"A"}]' }],
+    });
+    let q1 = planFor(fx, { targetDbPath: badShape }).questions.find((q) => q.oldQuestionId === "q1")!;
+    expect(q1.action).toBe("conflict");
+    expect(q1.reasons).toContain("EXISTING_VERSION_OPTIONS_CORRUPT");
+    // 目标「空选项」vs 源「合法选项」⇒ 摘要不同 ⇒ CONTENT_CONFLICT（不当空判重复）
+    const emptyOpts = buildTargetDb({
+      materials: [{ id: "mat1", sha: fx.shaA }],
+      rows: [{ fp, stem: "关于钠的性质", answer: "A", analysis: "钠与水反应", optionsJson: "[]" }],
+    });
+    q1 = planFor(fx, { targetDbPath: emptyOpts }).questions.find((q) => q.oldQuestionId === "q1")!;
+    expect(q1.action).toBe("conflict");
+    expect(q1.reasons).toContain("CONTENT_CONFLICT");
+  });
+
+  it("R2/P1：空白边缘 ID 不丢预检旗标（按原始 id 关联预检项）", () => {
+    const fx = buildFixture();
+    const rw = new DatabaseSync(fx.dbPath);
+    rw.prepare(
+      `INSERT INTO questions (id, doc_sha256, q_seq, stem, raw_text, answer, analysis, has_formula)
+       VALUES (' q_edge ', ?, 4, '钠与水反应', 'raw', 'A', '解析', 1)`).run(fx.shaA);
+    rw.close();
+    const p = planFor(fx);
+    // oldQuestionId 输出为 trim 后值；预检关联必须命中原始 ' q_edge '
+    const edge = p.questions.find((q) => q.oldQuestionId === "q_edge")!;
+    expect(edge.action).toBe("quarantine"); // 旧实现 trim 后查不到预检项 ⇒ 会漏判为 import
+    expect(edge.reasons).toContain("FORMULA_PLACEHOLDER");
+  });
+
+  it("R2/P2：目标库缺列/结构漂移 ⇒ 显式未核验报告，不抛异常、不静默", () => {
+    const fx = buildFixture();
+    const t = path.join(makeTmp(), "drift.db");
+    const db = new DatabaseSync(t);
+    db.exec(`
+      CREATE TABLE SourceMaterial (id TEXT PRIMARY KEY, sha256 TEXT UNIQUE);
+      CREATE TABLE QuestionAsset (id TEXT PRIMARY KEY, sha256 TEXT);
+      CREATE TABLE Question (id TEXT PRIMARY KEY, currentVersionId TEXT);
+      CREATE TABLE QuestionVersion (id TEXT PRIMARY KEY, questionId TEXT, stemText TEXT, optionsJson TEXT,
+        answerText TEXT, analysisText TEXT, diagramAssetIdsJson TEXT);
+      CREATE TABLE QuestionSourceAppearance (id TEXT PRIMARY KEY, materialId TEXT, questionId TEXT);
+    `); // 故意缺 locatorFingerprint 列
+    db.close();
+    const p = planFor(fx, { targetDbPath: t });
+    expect(p.targetCheck).toBe("unverified");
+    expect(p.targetDbError).toMatch(/^TARGET_INDEX_UNREADABLE/);
+    const q1 = p.questions.find((q) => q.oldQuestionId === "q1")!;
+    expect(q1.reasons).toContain("DUPLICATE_CHECK_UNVERIFIED");
+    expect(q1.reasons).toContain("TARGET_INDEX_UNREADABLE");
+  });
+
+  it("R2/P2：同 material 同指纹多条 appearance ⇒ 歧义 conflict（不静默取首条）", () => {
+    const fx = buildFixture();
+    const fp = `chem-qb:v1:${fx.shaA}:1`;
+    const t = buildTargetDb({
+      materials: [{ id: "mat1", sha: fx.shaA }],
+      rows: [
+        { fp, stem: "关于钠的性质", answer: "A", analysis: "钠与水反应" },
+        { fp, stem: "另一道同指纹题", answer: "B" },
+      ],
+    });
+    const p = planFor(fx, { targetDbPath: t });
+    const q1 = p.questions.find((q) => q.oldQuestionId === "q1")!;
+    expect(q1.action).toBe("conflict");
+    expect(q1.reasons).toContain("TARGET_FP_MULTI_APPEARANCE");
+  });
+
+  it("R2/P2：同源命中不再误报跨来源碰撞", () => {
+    const fx = buildFixture();
+    const fp = `chem-qb:v1:${fx.shaA}:1`;
+    const same = buildTargetDb({
+      materials: [{ id: "mat1", sha: fx.shaA }],
+      rows: [{ fp, stem: "关于钠的性质", answer: "A", analysis: "钠与水反应" }],
+    });
+    const p = planFor(fx, { targetDbPath: same });
+    const q1 = p.questions.find((q) => q.oldQuestionId === "q1")!;
+    expect(q1.action).toBe("skip_duplicate");
+    expect(q1.reasons).toContain("DUPLICATE_FINGERPRINT");
+    expect(q1.reasons).not.toContain("FP_COLLISION_OTHER_SOURCE_IGNORED");
+  });
+
+  it("R2/P1：CLI --out 与 --target-db 别名同文件（含父目录符号链接）⇒ 非零退出且目标未创建", () => {
+    const fx = buildFixture();
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+    const script = path.join(repoRoot, "scripts", "import-from-chem-qb.ts");
+    const env = { ...process.env };
+    delete env.DATABASE_URL;
+    delete env.NODE_OPTIONS;
+    const run = (args: string[]) => spawnSync(
+      process.execPath, ["--import", "tsx", script, ...args],
+      { cwd: repoRoot, env, encoding: "utf8", timeout: 120_000 },
+    );
+    const tmp = makeTmp();
+    // 同一路径：目标库尚不存在，--out 不得把它写出来
+    const same = path.join(tmp, "target.db");
+    const r1 = run(["--db", fx.dbPath, "--archive", fx.archiveDir, "--root", fx.rootDir, "--target-db", same, "--out", same]);
+    expect(r1.status, r1.stderr).not.toBe(0);
+    expect(r1.stderr).toContain("同一文件");
+    expect(fs.existsSync(same)).toBe(false);
+    // 父目录符号链接别名：link/target.db 与 real/target.db 归一到同一文件
+    const realDir = path.join(tmp, "real");
+    fs.mkdirSync(realDir);
+    const linkDir = path.join(tmp, "link");
+    fs.symlinkSync(realDir, linkDir);
+    const aliasTarget = path.join(realDir, "target.db");
+    const r2 = run(["--db", fx.dbPath, "--archive", fx.archiveDir, "--root", fx.rootDir, "--target-db", aliasTarget, "--out", path.join(linkDir, "target.db")]);
+    expect(r2.status, r2.stderr).not.toBe(0);
+    expect(fs.existsSync(aliasTarget)).toBe(false);
+    // 对照：--out 与目标库不同路径时照常成功（保护不误伤正常用法）
+    const okOut = path.join(tmp, "plan.json");
+    const r3 = run(["--db", fx.dbPath, "--archive", fx.archiveDir, "--root", fx.rootDir, "--target-db", aliasTarget, "--out", okOut]);
+    expect(r3.status, r3.stderr).toBe(0);
+    expect(fs.existsSync(okOut)).toBe(true);
   });
 
   it("P1-4：无 DATABASE_URL 子进程 dry-run 零写入；未知参数/坏 schema 非零退出", () => {

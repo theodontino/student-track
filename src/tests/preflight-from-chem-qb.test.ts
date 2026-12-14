@@ -24,8 +24,10 @@ import {
 } from "../../scripts/preflight-from-chem-qb";
 
 const nodeRequire = createRequire(import.meta.url);
+// R2 最小修复：本地类型声明补上 node:sqlite 真实支持的 readOnly 第二参数，
+// 消除 runReport 处 `new DatabaseSync(path, { readOnly: true })` 的类型错误。
 const { DatabaseSync } = nodeRequire("node:sqlite") as {
-  DatabaseSync: new (p: string) => any;
+  DatabaseSync: new (p: string, options?: { readOnly?: boolean }) => any;
 };
 
 const tmpDirs: string[] = [];

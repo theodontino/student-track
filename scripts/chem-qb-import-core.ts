@@ -17,6 +17,15 @@
  *     options_json 严格解析（损坏/形状非法 ⇒ 隔离，不再静默当 []）；
  *     目标侧规范化与源一致，损坏 JSON 不得被当空参与重复判定。
  *  4. 零写入独立性由 import-from-chem-qb.ts 承担（本文件天然零写入）。
+ *
+ * R2 审计修订（QB-02A-R2）：
+ *  - 选项契约按真实源收紧：[] 或 [{key:非空, text:非空}]；{} / {key} / 空文本 /
+ *    空字符串元素一律 corrupt，源与目标共用；合法空数组保留。
+ *  - 预检关联改用原始 id（预检键不 trim），空白边缘 ID 不再丢旗标；
+ *    预检项缺失 ⇒ 显式阻塞（PREFLIGHT_ITEM_MISSING），不依赖 reasons 恰好非空。
+ *  - 目标库不可读/缺列 ⇒ 显式 TARGET_INDEX_UNREADABLE（plan.targetDbError +
+ *    候选 reasons），不再抛异常炸穿计划，也不静默；同 material 同指纹多命中
+ *    ⇒ TARGET_FP_MULTI_APPEARANCE 歧义冲突；跨来源碰撞旗标只在确有他源命中时报告。
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -67,6 +76,8 @@ export interface ImportPlan {
   applyAllowed: false; // QB-02A：写入路径冻结，QB-02B 审计后才解冻
   targetCheck: DuplicateCheck;
   targetDbPath: string | null;
+  /** R2/P2：目标库存在但不可读/结构漂移时的显式错误码；null = 无此问题 */
+  targetDbError: string | null;
   sources: SourcePlanItem[];
   questions: QuestionPlanItem[];
   counts: Record<QuestionAction, number> & { total: number };
@@ -188,9 +199,13 @@ export function contentDigestOf(fields: {
 }
 
 /**
- * 严格选项解析（R1/P1-3）：损坏 JSON、非数组、非法元素形状一律 corrupt，
- * 绝不静默当 []（否则损坏数据会与空选项题误判重复）。源与目标共用本函数，
- * 保证两侧规范化一致。
+ * 严格选项解析（R1/P1-3；R2 按真实源契约收紧）：
+ * 真实 chem_schema 选项契约为 `[]` 或 `[{key:非空文本, text:非空文本}]`
+ * （探针实测：全部非空选项均为 key+text 双字段，无空 key/text）。
+ * 因此：{} / {key} / {text} / 空 key / 空 text / 空字符串元素 / 数字布尔等
+ * 一律 corrupt，不再生成 "."/"A." 这类占位；合法空数组 [] 保留为合法。
+ * 损坏 JSON、非数组同样 corrupt，绝不静默当 []（否则损坏数据会与空选项题误判重复）。
+ * 源与目标共用本函数，保证两侧规范化一致（目标侧同样拒绝无效形状）。
  */
 function parseOptionsStrict(raw: unknown): { options: string[]; corrupt: boolean } {
   let v: unknown;
@@ -208,17 +223,18 @@ function parseOptionsStrict(raw: unknown): { options: string[]; corrupt: boolean
   const options: string[] = [];
   for (const o of v) {
     if (typeof o === "string") {
+      if (!o.trim()) return { options: [], corrupt: true }; // 空字符串选项拒绝，不猜测
       options.push(o);
       continue;
     }
     if (o && typeof o === "object" && !Array.isArray(o)) {
       const obj = o as Record<string, unknown>;
-      const key = obj.key === undefined ? "" : obj.key;
-      const text = obj.text === undefined ? "" : obj.text;
-      if (typeof key !== "string" || typeof text !== "string") return { options: [], corrupt: true };
-      const s = `${key}. ${text}`.trim();
-      if (!s) return { options: [], corrupt: true }; // 空选项不猜测、不丢字段
-      options.push(s);
+      const key = obj.key;
+      const text = obj.text;
+      // 必需字段 + 非空文本：缺 key、缺 text、空/纯空白一律非法（{}、{key:"A"} 均 corrupt）
+      if (typeof key !== "string" || !key.trim()) return { options: [], corrupt: true };
+      if (typeof text !== "string" || !text.trim()) return { options: [], corrupt: true };
+      options.push(`${key.trim()}. ${text.trim()}`);
       continue;
     }
     return { options: [], corrupt: true }; // 数字/布尔/null/嵌套数组等非法形状
@@ -267,19 +283,30 @@ interface TargetIndex {
   assetSha: Map<string, string>;
 }
 
-/** 只读扫描目标库；表缺失/库打不开/结构漂移 ⇒ null（整库记未核验，不猜）。 */
-function readTargetIndex(targetDbPath: string): TargetIndex | null {
-  if (!fs.existsSync(targetDbPath)) return null;
+export interface TargetIndexLoad {
+  idx: TargetIndex | null; // null = 未能建立索引
+  /** null = 目标库不存在（正常缺省）；非空 = 存在但不可读/结构漂移（显式报告，不静默） */
+  error: string | null;
+}
+
+/**
+ * 只读扫描目标库（R2/P2）：
+ * - 路径不存在 ⇒ { idx: null, error: null }（正常「无目标库」缺省）；
+ * - 库打不开/表缺失/查询抛错（含缺列）⇒ { idx: null, error: "TARGET_INDEX_UNREADABLE…" }，
+ *   由调用方显式记为未核验/冲突，绝不静默跳过，也不再让异常直接炸穿计划构建。
+ */
+function readTargetIndex(targetDbPath: string): TargetIndexLoad {
+  if (!fs.existsSync(targetDbPath)) return { idx: null, error: null };
   let db: any;
   try {
     db = new DatabaseSync(targetDbPath, { readOnly: true });
-  } catch {
-    return null;
+  } catch (e) {
+    return { idx: null, error: `TARGET_INDEX_UNREADABLE:open:${(e as Error).message}` };
   }
   try {
     const tables = tableNames(db);
     for (const t of ["SourceMaterial", "QuestionSourceAppearance", "Question", "QuestionVersion", "QuestionAsset"]) {
-      if (!tables.has(t)) return null;
+      if (!tables.has(t)) return { idx: null, error: `TARGET_INDEX_UNREADABLE:missing_table:${t}` };
     }
     const idx: TargetIndex = {
       materialBySha: new Map(),
@@ -322,7 +349,10 @@ function readTargetIndex(targetDbPath: string): TargetIndex | null {
     for (const a of db.prepare("SELECT id, sha256 FROM QuestionAsset").all() as any[]) {
       idx.assetSha.set(String(a.id), String(a.sha256 ?? ""));
     }
-    return idx;
+    return { idx, error: null };
+  } catch (e) {
+    // 缺列/结构漂移/任何查询抛错 ⇒ 显式「不可读」，不让异常炸穿计划构建，也不静默跳过
+    return { idx: null, error: `TARGET_INDEX_UNREADABLE:query:${(e as Error).message}` };
   } finally {
     db.close();
   }
@@ -386,6 +416,7 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
     applyAllowed: false,
     targetCheck: "unverified",
     targetDbPath: opts.targetDbPath ? path.resolve(opts.targetDbPath) : null,
+    targetDbError: null,
     sources: [],
     questions: [],
     counts: { import: 0, skip_duplicate: 0, conflict: 0, quarantine: 0, blocked: 0, total: 0 },
@@ -455,13 +486,21 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
     if (sha) sourcePlan.set(sha, item);
   }
 
-  // ---- 目标库只读核验（可选）----
-  const targetIndex = plan.targetDbPath ? readTargetIndex(plan.targetDbPath) : null;
-  if (plan.targetDbPath && targetIndex) plan.targetCheck = "verified";
+  // ---- 目标库只读核验（可选；不可读时显式记错，不静默）----
+  let targetIndex: TargetIndex | null = null;
+  if (plan.targetDbPath) {
+    const loaded = readTargetIndex(plan.targetDbPath);
+    targetIndex = loaded.idx;
+    plan.targetDbError = loaded.error;
+    if (targetIndex) plan.targetCheck = "verified";
+  }
 
   // ---- 题目：指纹 + 就绪状态 + 数据完整性 + 图片严格定位 ----
   for (const row of questionRows) {
-    const oldId = String(row.id ?? "").trim();
+    // R2/P1：预检键是原始 id（String(row.id ?? "")，不 trim）；查找必须用原始值，
+    // 否则空白边缘 ID 会丢失预检旗标。oldId（trim 后）仅用于输出/legacy 指纹。
+    const rawId = row.id == null ? "" : String(row.id);
+    const oldId = rawId.trim();
     const docSha = String(row.doc_sha256 ?? "");
     const qSeq = parseQSeqStrict(row.q_seq);
     const reasons: string[] = [];
@@ -512,15 +551,22 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
           imageDigests: images.map((i) => i.sha256),
         });
 
-    // 就绪状态（预检）：blocked → blocked；needs_fix → quarantine
-    const pre = readinessById.get(oldId);
+    // 就绪状态（预检）：blocked → blocked；needs_fix → quarantine。
+    // R2/P1：预检条目缺失 ⇒ 显式阻塞（不依赖「reasons 恰好非空」才隔离）；
+    // needs_fix 但无明细 ⇒ 显式标记，仍进隔离。
+    const pre = readinessById.get(rawId);
     if (sourceItem?.action === "blocked") reasons.push(...sourceItem.reasons.map((r) => `SOURCE_${r}`));
-    if (pre) reasons.push(...pre.reasons);
+    if (!pre) {
+      reasons.push("PREFLIGHT_ITEM_MISSING");
+    } else {
+      reasons.push(...pre.reasons);
+      if (pre.readiness === "needs_fix" && !pre.reasons.length) reasons.push("PREFLIGHT_NEEDS_FIX_UNDETAILED");
+    }
 
     let action: QuestionAction;
     const hasBlocking = reasons.some((r) =>
       r.startsWith("SOURCE_") || r.startsWith("FIELD_") || r.startsWith("SCHEMA_")
-      || r === "DUPLICATE_Q_SEQ_IN_DOC");
+      || r === "DUPLICATE_Q_SEQ_IN_DOC" || r === "PREFLIGHT_ITEM_MISSING");
     if (hasBlocking || pre?.readiness === "blocked") action = "blocked";
     else if (reasons.length) action = "quarantine";
     else action = "import";
@@ -532,6 +578,8 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
     if (action === "import") {
       if (!targetIndex) {
         reasons.push("DUPLICATE_CHECK_UNVERIFIED");
+        // R2/P2：目标库存在但不可读/结构漂移 ⇒ 显式报告，不与「无目标库」混同
+        if (plan.targetDbError) reasons.push(plan.targetDbError.split(":")[0]);
       } else {
         duplicateCheck = "verified";
         const allNew = targetIndex.appearancesByFp.get(fingerprint) ?? [];
@@ -544,25 +592,33 @@ export function buildImportPlan(db: any, opts: ImportPlanOptions): ImportPlan {
           // 跨来源同指纹（legacy ID 碰撞）：只认本文档 material 下的命中
           const scopedNew = materialId ? allNew.filter((h) => h.materialId === materialId) : [];
           const scopedLegacy = materialId ? allLegacy.filter((h) => h.materialId === materialId) : [];
-          if (allNew.length || allLegacy.length) {
-            reasons.push("FP_COLLISION_OTHER_SOURCE_IGNORED"); // 仅信息性，不影响 action
-          }
-          const hit = scopedNew[0] ?? scopedLegacy[0];
-          if (scopedNew.length && scopedLegacy.length) {
+          // R2/P2：仅当确实存在「其它 material」下的命中才报告跨来源碰撞（同源命中不再误报）
+          const otherHits =
+            allNew.filter((h) => h.materialId !== materialId).length +
+            allLegacy.filter((h) => h.materialId !== materialId).length;
+          if (otherHits) reasons.push("FP_COLLISION_OTHER_SOURCE_IGNORED"); // 仅信息性，不影响 action
+          if (scopedNew.length > 1 || scopedLegacy.length > 1) {
+            // R2/P2：同 material 下同指纹多条 appearance ⇒ 归属歧义，不静默取首条
+            action = "conflict";
+            reasons.push("TARGET_FP_MULTI_APPEARANCE");
+          } else if (scopedNew.length && scopedLegacy.length) {
             action = "conflict";
             reasons.push("DOUBLE_HIT_NEW_AND_LEGACY");
-          } else if (hit) {
-            const { digest: hitDigest, problem } = resolveHitDigest(targetIndex, hit.questionId);
-            const legacyHit = !scopedNew.length;
-            if (problem) {
-              action = "conflict";
-              reasons.push(problem);
-            } else if (hitDigest === digest) {
-              action = "skip_duplicate";
-              reasons.push(legacyHit ? "LEGACY_DUPLICATE" : "DUPLICATE_FINGERPRINT");
-            } else {
-              action = "conflict";
-              reasons.push(legacyHit ? "LEGACY_CONTENT_CONFLICT" : "CONTENT_CONFLICT");
+          } else {
+            const hit = scopedNew[0] ?? scopedLegacy[0];
+            if (hit) {
+              const { digest: hitDigest, problem } = resolveHitDigest(targetIndex, hit.questionId);
+              const legacyHit = !scopedNew.length;
+              if (problem) {
+                action = "conflict";
+                reasons.push(problem);
+              } else if (hitDigest === digest) {
+                action = "skip_duplicate";
+                reasons.push(legacyHit ? "LEGACY_DUPLICATE" : "DUPLICATE_FINGERPRINT");
+              } else {
+                action = "conflict";
+                reasons.push(legacyHit ? "LEGACY_CONTENT_CONFLICT" : "CONTENT_CONFLICT");
+              }
             }
           }
         }

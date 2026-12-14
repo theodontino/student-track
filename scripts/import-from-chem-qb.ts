@@ -62,6 +62,35 @@ const USAGE =
   "Usage: tsx scripts/import-from-chem-qb.ts --db <sqlite> --archive <dir> " +
   "[--root <dir>] [--target-db <st.sqlite>] [--out plan.json]";
 
+/**
+ * R2/P1：--out 与 --target-db 别名归一。
+ * checkOutPath/writeReportOut（预检共享）只认识源 db/root/archive，不认识 targetDbPath；
+ * 若 --out 与 --target-db 别名到同一文件（目标库尚不存在时尤其危险——计划 JSON
+ * 会把「目标库文件」写出来），必须在输出检查与实际写前双重拒绝。
+ * 归一规则：解析为绝对路径 →  deepest 存在祖先做 realpath（父目录符号链接别名收敛）
+ * → 拼回缺失尾段；两条路径归一后逐字比较。
+ */
+function aliasNorm(p: string): string {
+  const abs = path.resolve(p);
+  const missing: string[] = [];
+  let probe = abs;
+  while (!fs.existsSync(probe) && probe !== path.dirname(probe)) {
+    missing.unshift(path.basename(probe));
+    probe = path.dirname(probe);
+  }
+  const realProbe = fs.existsSync(probe) ? fs.realpathSync(probe) : probe;
+  return path.join(realProbe, ...missing);
+}
+
+/** 返回错误消息（--out 与 --target-db 别名同文件）；无冲突返回 null。 */
+export function outTargetConflict(outPath: string, targetDbPath?: string): string | null {
+  if (!targetDbPath || !targetDbPath.trim()) return null;
+  if (aliasNorm(outPath) === aliasNorm(targetDbPath)) {
+    return `--out 与 --target-db 别名指向同一文件，拒绝把计划报告写入目标库路径: ${path.resolve(outPath)}`;
+  }
+  return null;
+}
+
 function parseCliArgs(argv: string[]): ImportFromChemQbInput & { out: string | null } {
   let dbPath = "";
   let archiveDir = "";
@@ -109,7 +138,9 @@ if (isEntrypoint) {
   }
   if (args) {
     if (args.out) {
-      const errs = checkOutPath(args.out, args);
+      // R2/P1：输出检查前先拒 --out 与 --target-db 别名同文件
+      const conflict = outTargetConflict(args.out, args.targetDbPath);
+      const errs = [...(conflict ? [conflict] : []), ...checkOutPath(args.out, args)];
       if (errs.length) {
         for (const e of errs) console.error(`[import-plan] ${e}`);
         process.exitCode = 2;
@@ -129,6 +160,9 @@ if (isEntrypoint) {
         );
         if (args!.out) {
           try {
+            // R2/P1：实际写前再次核验（防检查后状态变化/直接调用路径）
+            const conflict = outTargetConflict(args!.out!, args!.targetDbPath);
+            if (conflict) throw new Error(conflict);
             writeReportOut(args!.out, `${JSON.stringify(plan, null, 2)}\n`, args!);
           } catch (e) {
             console.error(`[import-plan] ${(e as Error).message}`);
