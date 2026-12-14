@@ -530,3 +530,38 @@ git log -5 --oneline
 每个有效事件的基础分依次乘以事件系数和周期系数（各以 10000 为一倍），最后一次四舍五入到整数。示例每条为 9 分。已结算版本的参数不能改用同一版本号。
 
 教师在本机交互终端执行 `npm run rewards:review -- <班级ID> <YYYY-MM> <规则版本>`，逐项核对事件和积分后按提示确认，直接回车取消。已冻结周期再次打开会列出分录，在命令末尾追加原分录 ID 可复核冲正。每条最多冲正一次。Agent 只可预览与查询，不能代填终端确认。
+
+## 离线导入 chem-qb
+
+先停止其他写入，备份并校验目标库和媒体目录，在副本上演练。目标必须是已完成迁移的 ST SQLite 文件。使用与该实例匹配的现有媒体根目录（即 question-assets 的父目录）。只导入可信的本地材料。
+
+```sh
+node --import tsx scripts/import-from-chem-qb.ts --db "$SOURCE_DB" --archive "$ARCHIVE" --root "$SOURCE_ROOT" --target-db "$TARGET_DB"
+node --import tsx scripts/import-from-chem-qb.ts --db "$SOURCE_DB" --archive "$ARCHIVE" --root "$SOURCE_ROOT" --target-db "$TARGET_DB" --media-root "$MEDIA_ROOT" --apply
+```
+
+第一条只生成计划。第二条重新核验，按来源提交。缺答案的候选单列为 missingAnswer，缺解析且允许导入的标为待补充。重复项跳过，冲突不覆盖。退出码 2 可能表示仍有未处理项，需核对汇总或参数提示。运行错误会停止，已提交的来源保留。修正问题后可重跑。失败后先检查锁和日志，不能根据日志直接删除文件，数据库回滚可能留下已准备的可复用资产。恢复备份时数据库和媒体须配套恢复。
+
+## 统一题库
+
+从「题库 → 管理题库」进入 /questions/library。日常操作只用 ST。原始材料、待修复记录和正式题目分开存储，保存草稿不会改变正式库。核对原件、配图、题干、选项与答案后才转正。公式占位符需人工替换。旧库保留作只读历史来源，不再双写。历史资料上传不会自动重拆所有题目。
+
+本机 Agent 与教师可在 ST 根目录运行以下命令。列表按 30 条分页，末尾可加起始偏移。修订或转正前读取最新版本，写操作通过标准输入传递 JSON。Word 排版需要本机 Python 3、python-docx 和 Pillow。
+
+```sh
+npm run -s bank ready 氯水
+npm run -s bank pending FORMULA_PLACEHOLDER
+npm run -s bank materials 江苏
+npm run -s bank write --apply < edit.json
+npm run -s bank word teacher practice.docx "$QUESTION_ID"
+```
+
+写入字段为 action、stem、options（字符串数组）、answer、analysis。new 新建，revise 需 id 和 version，save 与 publish 需待修复 id 和 revision。导出模式可选 student 或 teacher。只在可信本机调用 CLI，不向远程模型传递原始私有数据。
+
+首次整库合并时，在前述 --apply 命令后加 --merge 可保留未拆题材料及原始题目记录。仅在首次迁移阶段使用，不用它同步人工修订。另有 Sprint 0 数据时，先运行 node --import tsx scripts/bank-sprint.ts "$SOURCE_ROOT" 预览，核对后追加 --apply。仅导入已启用且原卷已在 ST 中的记录。
+
+## 旧版 MathType 公式恢复
+
+在 ST 根目录用 Node 24 运行 `node --import tsx scripts/bank-formulas.ts` 预览。只接受本地 SQLite、可信的 DOCX、Python 3.9+ 和 data/tools 下校验过的 Apple Silicon 版 mtef-go。重建来源见 scripts/mtef-go.INFO。二进制不进 Git。
+
+停止其他写入后追加 `--apply`，会在库旁 archives/before-formulas 备份。处理未修订的待修复记录和可逐字段复现的首轮机器草稿，逐题提交。仅公式问题、原文唯一对齐、结构化字段公式全部与原卷预览交叉核对、答案解析齐全的记录才转正。其余仅保存有依据的部分为草稿。原始记录保留。机器核对仅覆盖公式转写，不验证原卷化学结论。仅当修订号为 1、草稿逐字段等于首轮算法输出且能进一步减少占位符时才续写草稿。分式转写为带括号的除法，等号下方条件置于等号后的〔〕内。运行 python3 scripts/test_bank_formulas.py 检查转写规则。

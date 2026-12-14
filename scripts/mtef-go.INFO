@@ -1,0 +1,16 @@
+# mtef-go 二进制档案（ST 本机工具）
+
+- 上游仓库: https://github.com/zhexiao/mtef-go
+- commit:   16d536beaf41e0d88b0963a59e55c36de54e4fba（--depth 1 clone，2026-12-13）
+- 许可证:   Apache-2.0（全文见同目录 mtef-go.LICENSE）
+- 构建环境: go version go1.26.3 darwin/arm64（Homebrew Go，构建机即本机）
+- 产物:     data/tools/mtef-go
+- 架构:     Mach-O 64-bit executable arm64（仅适用 Apple Silicon macOS）
+- SHA-256:  a9a6d2d2fe796f23e34eb38565b3504065b119acf5dbb1f0505f9d6d574ff0bd
+- 直接依赖（go.mod require）:
+    github.com/extrame/ole2 v0.0.0-20160812065207-d69429661ad7  # OLE/CFB 解析
+    github.com/urfave/cli   v1.22.1                              # 命令行
+- 用法:     mtef-go -f <oleObjectN.bin>   → stdout 输出 $$ ... $$ LaTeX
+- 已验证:   2026-12-13 从「专题05 钠及其化合物（解析版）.docx」抽 10 个
+            Equation.DSMT4 OLE 对象，10/10 转出 LaTeX（原 chem-qb 项目）
+- 导入器只接受上述哈希的产物，重新构建时需另行核验。
