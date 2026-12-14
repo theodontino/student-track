@@ -35,6 +35,8 @@
 | `/api/question-assets/[id]/content` | `GET` |
 | `/api/questions/[id]` | `GET` |
 | `/api/questions/capture` | `POST` |
+| `/api/questions/library` | `GET`, `POST` |
+| `/api/questions/library/word` | `POST` |
 | `/api/questions/materials` | `GET`, `POST` |
 | `/api/questions/matrix` | `GET` |
 | `/api/questions` | `GET` |
