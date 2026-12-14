@@ -1,15 +1,4 @@
-/**
- * scripts/import-from-chem-qb.ts —— QB-02A 安全导入入口（零写入计划）。
- *
- * R1 审计修订（QB-02A-R1 / P1-4 零写入独立性）：
- * - 本模块及 dry-run 路径不 import 任何写入模块（Prisma / storeQuestionAsset 已移除），
- *   无 DATABASE_URL、无目标库也可运行；node:sqlite 仅以 readOnly 打开源库。
- * - 旧 db_py/chem_schema 写入实现（importDbPySchema / importChemSchema）已删除
- *   （git 历史保留，QB-02B 重新设计后再接线）；不再对外导出可绕过 apply 的写函数。
- * - CLI：未知/缺值参数报错并非零退出；schema 不匹配 chem_schema 时非零退出；
- *   --apply 一律拒绝（写入冻结至 QB-02B 审计通过）。
- * - 明细输出仍走预检的受保护私有写入路径（checkOutPath/writeReportOut），不写目标库路径。
- */
+// Dry-run stays independent of the write service. Only an explicit CLI apply loads it.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -28,20 +17,20 @@ export interface ImportFromChemQbInput {
   rootDir?: string;
   /** 可选：ST 目标 sqlite（只读）用于重复/冲突核验；不创建、不迁移。 */
   targetDbPath?: string;
-  /** QB-02A：写入路径冻结。true 时直接拒绝（QB-02B 审计通过前禁用）。 */
+  /** 程序化计划入口始终只读。 */
   apply?: boolean;
 }
 
 /**
  * QB-02A 入口：只产出导入计划（默认 dry-run，零写入）。
- * apply=true 一律拒绝——实际写入路径冻结，直到 QB-02B 通过审计。
+ * 写入需使用 CLI 并提供明确的目标库和媒体根目录。
  */
 export async function importFromChemQb(input: ImportFromChemQbInput): Promise<ImportPlan> {
   if (!input.dbPath || !input.archiveDir) {
     throw new Error("importFromChemQb requires explicit dbPath and archiveDir");
   }
   if (input.apply) {
-    throw new Error("QB-02A: --apply 已禁用（写入路径冻结），须待 QB-02B 审计通过；仅支持 dry-run 计划");
+    throw new Error("QB-02A: --apply 请使用带 --target-db 和 --media-root 的 CLI；此函数仅支持 dry-run 计划");
   }
   const dbPath = path.resolve(input.dbPath);
   const archiveDir = path.resolve(input.archiveDir);
@@ -60,7 +49,7 @@ export async function importFromChemQb(input: ImportFromChemQbInput): Promise<Im
 
 const USAGE =
   "Usage: tsx scripts/import-from-chem-qb.ts --db <sqlite> --archive <dir> " +
-  "[--root <dir>] [--target-db <st.sqlite>] [--out plan.json]";
+  "[--root <dir>] [--target-db <st.sqlite>] [--out plan.json | --apply --media-root <dir> [--merge]]";
 
 /**
  * R2/P1：--out 与 --target-db 别名归一。
@@ -91,14 +80,17 @@ export function outTargetConflict(outPath: string, targetDbPath?: string): strin
   return null;
 }
 
-function parseCliArgs(argv: string[]): ImportFromChemQbInput & { out: string | null } {
+function parseCliArgs(argv: string[]): ImportFromChemQbInput & { out: string | null; mediaRoot: string; merge: boolean } {
   let dbPath = "";
   let archiveDir = "";
   let rootDir = "";
   let targetDbPath = "";
   let out: string | null = null;
+  let mediaRoot = "";
   let apply = false;
+  let merge = false;
   const valueFlags: Record<string, (v: string) => void> = {
+    "--media-root": (v) => { mediaRoot = v; },
     "--db": (v) => { dbPath = v; },
     "--archive": (v) => { archiveDir = v; },
     "--root": (v) => { rootDir = v; },
@@ -107,6 +99,7 @@ function parseCliArgs(argv: string[]): ImportFromChemQbInput & { out: string | n
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--merge") { merge = true; continue; }
     if (arg === "--apply") {
       apply = true;
       continue;
@@ -124,12 +117,14 @@ function parseCliArgs(argv: string[]): ImportFromChemQbInput & { out: string | n
     throw new Error(`未知参数：${arg}\n${USAGE}`); // 未知/错误参数不得被当成功
   }
   if (!dbPath || !archiveDir) throw new Error(USAGE);
-  return { dbPath, archiveDir, rootDir, targetDbPath, apply, out };
+  if (apply && (!targetDbPath.trim() || !mediaRoot.trim() || out !== null)) throw Error(USAGE);
+  if (!apply && (mediaRoot || merge)) throw Error("--media-root requires --apply");
+  return { dbPath, archiveDir, rootDir, targetDbPath, apply, out, mediaRoot, merge };
 }
 
 const isEntrypoint = Boolean(process.argv[1]) && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 if (isEntrypoint) {
-  let args: (ImportFromChemQbInput & { out: string | null }) | null = null;
+  let args: (ImportFromChemQbInput & { out: string | null; mediaRoot: string; merge: boolean }) | null = null;
   try {
     args = parseCliArgs(process.argv.slice(2));
   } catch (e) {
@@ -147,7 +142,18 @@ if (isEntrypoint) {
       }
     }
   }
-  if (args && process.exitCode !== 2) {
+  if (args?.apply) {
+    const input = { ...args, targetDbPath: args.targetDbPath! };
+    import("../src/services/chem-qb-apply").then(({ applyChemQb }) => applyChemQb(input))
+      .then(summary => {
+        console.log(JSON.stringify(summary));
+        if (summary.planned.conflict || summary.planned.blocked || summary.planned.quarantine || summary.missingAnswer)
+          process.exitCode = 2;
+      }).catch(error => {
+        console.error("[apply] 已停止，先前已提交的来源会保留", error.message);
+        process.exitCode = 1;
+      });
+  } else if (args && process.exitCode !== 2) {
     importFromChemQb(args)
       .then((plan) => {
         // stdout 只打汇总（counts + schema/核验状态），明细经 --out 落盘（受同样路径保护）

@@ -425,14 +425,14 @@ function mapAppearanceDto(row: {
   locatorFingerprint: string;
   questionNo: string;
   sectionTitle: string | null;
-  pageStart: number;
-  pageEnd: number;
+  pageStart: number | null;
+  pageEnd: number | null;
   hasCrossPage: boolean;
   hasSharedStem: boolean;
   regionsJson: string;
   maxScore: number | null;
   createdAt: Date;
-  material: { title: string; sourceKind: string; usageScope: string };
+  material: { title: string; pageCount: number | null; sourceKind: string; usageScope: string };
 }): QuestionSourceAppearanceDto {
   const rawRegions = safeParseJson<unknown[]>(row.regionsJson, []);
   const regions: RegionRect[] = rawRegions.flatMap((entry) => {
@@ -443,6 +443,7 @@ function mapAppearanceDto(row: {
     id: row.id,
     materialId: row.materialId,
     materialTitle: row.material.title,
+    materialPageCount: row.material.pageCount,
     sourceKind: SourceKindSchema.parse(row.material.sourceKind),
     usageScope: row.material.usageScope,
     questionId: row.questionId,
@@ -515,8 +516,8 @@ export interface ResponseEvidenceLocator {
     materialId: string;
     materialTitle: string;
     questionNo: string;
-    pageStart: number;
-    pageEnd: number;
+    pageStart: number | null;
+    pageEnd: number | null;
     regions: RegionRect[];
   } | null;
   initialImageAssetId: string | null;
@@ -578,8 +579,8 @@ export interface QuestionQueryItem {
       materialId: string;
       materialTitle: string;
       questionNo: string;
-      pageStart: number;
-      pageEnd: number;
+      pageStart: number | null;
+      pageEnd: number | null;
       hasCrossPage: boolean;
       hasSharedStem: boolean;
       regions: RegionRect[];
@@ -634,8 +635,8 @@ function buildResponseView(
       id: string;
       materialId: string;
       questionNo: string;
-      pageStart: number;
-      pageEnd: number;
+      pageStart: number | null;
+      pageEnd: number | null;
       regionsJson: string;
       material: { title: string };
     } | null;
@@ -760,7 +761,7 @@ export async function queryQuestions(
 
   const excludeUsedForStudentIds = mergeIdList(undefined, filters.excludeUsedForStudentIds);
   const excludeSessionIds = mergeIdList(undefined, filters.excludeSessionIds);
-  const searchNeedle = filters.searchText?.trim().toLowerCase() ?? "";
+  const searchNeedle = filters.searchText?.trim().normalize("NFKC").toLowerCase() ?? "";
 
   const excludedQuestionIds = new Set<string>();
   if (excludeSessionIds) {
@@ -904,7 +905,7 @@ export async function queryQuestions(
         a.material.title,
       ]);
       return [...versionTexts, ...annotationTexts, ...appearanceTexts]
-        .some((text) => text.toLowerCase().includes(searchNeedle));
+        .some((text) => text.normalize("NFKC").toLowerCase().includes(searchNeedle));
     })
     : questions;
 

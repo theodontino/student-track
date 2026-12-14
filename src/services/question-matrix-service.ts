@@ -122,8 +122,8 @@ export interface MatrixColumn {
     materialId: string;
     materialTitle: string;
     questionNo: string;
-    pageStart: number;
-    pageEnd: number;
+    pageStart: number | null;
+    pageEnd: number | null;
   }>;
   questionStats: {
     submittedCount: number;

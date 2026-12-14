@@ -139,20 +139,24 @@ export const QuestionSourceAppearanceDtoSchema = z.object({
   id: nonEmptyId,
   materialId: nonEmptyId,
   materialTitle: z.string(),
+  materialPageCount: z.number().int().positive().nullable().optional(),
   sourceKind: SourceKindSchema,
   usageScope: z.string(),
   questionId: nonEmptyId,
   locatorFingerprint: z.string(),
   questionNo: z.string(),
   sectionTitle: z.string().nullable(),
-  pageStart: z.number().int().min(1),
-  pageEnd: z.number().int().min(1),
+  pageStart: z.number().int().min(1).nullable(),
+  pageEnd: z.number().int().min(1).nullable(),
   hasCrossPage: z.boolean(),
   hasSharedStem: z.boolean(),
   regions: z.array(RegionRectSchema),
   maxScore: z.number().finite().nonnegative().nullable(),
   createdAt: z.string(),
-}).strict();
+}).strict().refine(({ pageStart, pageEnd }) =>
+  pageStart === null ? pageEnd === null : pageEnd !== null && pageStart <= pageEnd,
+  { message: "页码必须同时未知或按升序填写" },
+);
 export type QuestionSourceAppearanceDto = z.infer<typeof QuestionSourceAppearanceDtoSchema>;
 
 export const QuestionAnnotationDtoSchema = z.object({

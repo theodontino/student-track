@@ -1173,6 +1173,25 @@ model CommunicationRevision {
 
 // 14. ST 2.0 题库、受控媒体与学生作答模型
 
+model BankSourceRecord {
+  materialId String @id
+  originalJson String
+}
+
+model BankIntake {
+  id String @id
+  materialId String
+  fingerprint String
+  originalJson String
+  imagesJson String
+  issues String
+  questionId String? @unique
+  draft String?
+  revision Int @default(0)
+  @@unique([materialId, fingerprint])
+  @@index([questionId, materialId])
+}
+
 model QuestionAsset {
   id              String   @id @default(cuid())
   assetKind       String   // "source_material" | "page_raster" | "question_crop" | "diagram_crop" | "response_crop"
@@ -1199,7 +1218,7 @@ model SourceMaterial {
   sourceKind String   // "pdf" | "docx" | "image" | "chem_qb_import"
   fileAssetId String
   mimeType   String
-  pageCount  Int
+  pageCount  Int?
   usageScope String   @default("private_teaching")
   originNote String?
   pagesJson  String   @default("[]")
@@ -1260,8 +1279,8 @@ model QuestionSourceAppearance {
   locatorFingerprint String
   questionNo         String
   sectionTitle       String?
-  pageStart          Int
-  pageEnd            Int
+  pageStart          Int?
+  pageEnd            Int?
   hasCrossPage       Boolean  @default(false)
   hasSharedStem      Boolean  @default(false)
   regionsJson        String   @default("[]")

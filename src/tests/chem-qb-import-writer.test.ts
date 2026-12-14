@@ -36,10 +36,10 @@ const writerPath = path.join(repoRoot, "scripts/chem-qb-import-writer.ts");
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const IEND_TAIL = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
 function mkPng(body: string): Buffer {
-  return Buffer.concat([PNG_SIG, Buffer.from([0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x52, 0x48]), Buffer.from(body), IEND_TAIL]);
+  return Buffer.concat([PNG_SIG, Buffer.from([0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]), Buffer.from(body), IEND_TAIL]);
 }
 const PNG = mkPng("synthetic-png-body-A");
-const PNG_TRUNCATED = Buffer.concat([PNG_SIG, Buffer.from([0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x52, 0x48]), Buffer.from("no-iend-here")]);
+const PNG_TRUNCATED = Buffer.concat([PNG_SIG, Buffer.from([0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]), Buffer.from("no-iend-here")]);
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x11, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0xff, 0xd9]);
 const JPG_TRUNCATED = JPG.subarray(0, JPG.length - 2);
 const PDF = Buffer.from("%PDF-1.4\nsynthetic-pdf-body\ntrailer\n%%EOF\n");
@@ -795,4 +795,12 @@ describe("B1-R2 路径边界", () => {
       expect.unreachable();
     } catch (e) { expect(errCode(e)).toBe("SYMLINK_REFUSED"); }
   });
+});
+it("an earlier sync failure cannot make later degraded assets durable", () => {
+  const root = mkRoot();
+  const batch = prepareAssets({
+    root, assets: [assetFor(PNG, "a.png"), assetFor(JPG, "b.jpg")],
+    io: { fsyncFile: (_fd, file) => file.endsWith(".ndjson") },
+  });
+  expect(batch.results.map(r => r.durable)).toEqual([false, false]);
 });

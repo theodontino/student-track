@@ -126,7 +126,7 @@ export function verifyMagicType(bytes: Uint8Array): "pdf" | "docx" | "png" | "jp
   if (bytes.length < 4) return null;
   // PNG：8 字节签名 + IHDR + 结尾 IEND（截断图无 IEND ⇒ 拒绝）
   if (hasBytes(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    && hasBytes(bytes, 12, [0x49, 0x44, 0x52])
+    && hasBytes(bytes, 12, [0x49, 0x48, 0x44, 0x52])
     && hasBytes(bytes, bytes.length - 12, [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])) return "png";
   // JPEG：FFD8FF 起始 + 末尾 FFD9（截断无 EOI ⇒ 拒绝）
   if (hasBytes(bytes, 0, [0xff, 0xd8, 0xff]) && hasBytes(bytes, bytes.length - 2, [0xff, 0xd9])) return "jpg";
@@ -565,15 +565,16 @@ export function prepareAssets(opts: PrepareAssetsOptions): PrepareAssetsResult {
     for (const asset of opts.assets) {
       const { sha256, ext, locator } = validateAssetInput(asset);
       const dest = safeResolve(rootReal, locator);
-      const assetSnap = ctx.degraded; // 本资产 durable 判定基准：任何一环降级都 ⇒ false
+
       const existing = verifyDestBytes(dest, sha256);
       if (existing === "differ") {
         journal.append("abort", { sha256, locator, srcRel: asset.expectedRelPath, detail: "CONTENT_DIFFERS_AT_LOCATOR" });
         throw new WriterError("CONTENT_DIFFERS_AT_LOCATOR", `内容寻址位置已有不同内容，拒绝覆盖: ${locator}`);
       }
       if (existing === "match") { // 复用：完整祖先链同步，如实反馈耐久
+        syncFileReadOnly(dest, io, ctx);
         syncAncestorChain(path.dirname(dest), rootReal, io, ctx);
-        const durable = setupClean && ctx.degraded === assetSnap;
+        const durable = setupClean && !ctx.degraded;
         journal.append("reused", { sha256, locator, srcRel: asset.expectedRelPath, durable });
         results.push({ sha256, locator, status: "reused", durable });
         continue;
@@ -607,8 +608,9 @@ export function prepareAssets(opts: PrepareAssetsOptions): PrepareAssetsResult {
         journal.append("abort", { sha256, locator, detail: "CONTENT_UNVERIFIED_AFTER_LINK_RACE" });
         throw new WriterError("CONTENT_DIFFERS_AT_LOCATOR", `并发创建后内容无法核验，拒绝: ${locator}`);
       }
+      syncFileReadOnly(dest, io, ctx);
       syncAncestorChain(path.dirname(dest), rootReal, io, ctx); // 最终文件+完整祖先链
-      const durable = setupClean && ctx.degraded === assetSnap;
+      const durable = setupClean && !ctx.degraded;
       journal.append(linked ? "done" : "reused", {
         sha256, locator, srcRel: asset.expectedRelPath, durable,
         detail: linked ? undefined : "EEXIST_CONTENTION",
@@ -747,11 +749,11 @@ export function recoverJournal(opts: { root: string; io?: IoFaultInjection }): R
         appendRecoveryRecord(journalDir, intent.runId, "abort", { ...outcome, detail: "RECOVERY_CONTENT_DIFFERS" }, ctx);
         throw new WriterError("CONTENT_DIFFERS_AT_LOCATOR", `恢复发现不同内容，拒绝: ${intent.locator}`);
       }
-      const snap = ctx.degraded;
+
       if (state === "match") { // W2：真实同步文件+完整祖先链后补记
         syncFileReadOnly(dest, io, ctx);
         syncAncestorChain(path.dirname(dest), rootReal, io, ctx);
-        const durable = ctx.degraded === snap;
+        const durable = !ctx.degraded;
         appendRecoveryRecord(journalDir, intent.runId, "done", { ...outcome, durable, detail: "RECOVERED_AFTER_LINK_CRASH" }, ctx);
         out.completed.push(outcome);
         continue;
@@ -767,7 +769,7 @@ export function recoverJournal(opts: { root: string; io?: IoFaultInjection }): R
           if ((e as NodeJS.ErrnoException).code !== "EEXIST" || verifyDestBytes(dest, intent.sha256!) !== "match") throw e;
         }
         syncAncestorChain(path.dirname(dest), rootReal, io, ctx);
-        const durable = ctx.degraded === snap;
+        const durable = !ctx.degraded;
         appendRecoveryRecord(journalDir, intent.runId, "done", { ...outcome, durable, detail: "RECOVERED_STAGED_RETRY" }, ctx);
         out.stagedRetried.push(outcome);
         try { fs.unlinkSync(tempFound); } catch { /* 仅本运行命名空间暂存 */ }

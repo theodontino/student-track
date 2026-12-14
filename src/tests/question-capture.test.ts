@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { assertSafeTestDatabaseUrl } from "../../scripts/test-environment";
+import { getQuestionDetail as getImportedQuestion, queryQuestions } from "@/services/question-response-service";
+import { studentMediaRoot } from "@/services/student-media-storage";
+import { QuestionSourceAppearanceDtoSchema } from "@/lib/contracts/question-bank";
 import { AgentOperationSchema } from "@/lib/agent-operations";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -475,3 +480,80 @@ describe("question-capture & chem-qb import", () => {
     expect(fs.readFileSync(dbPath)).toEqual(dbBytesBefore);
   });
 });
+
+it("imports one source atomically, retries with shared diagrams and opens search results", async () => {
+  const target = assertSafeTestDatabaseUrl();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "chem-source-"));
+  tempDirs.push(root);
+  const mediaRoot = studentMediaRoot();
+  fs.mkdirSync(mediaRoot, { recursive: true });
+  const png = await makePng(61, 42, { r: 11, g: 58, b: 130 });
+  const doc = buildSampleDocx(png);
+  const sha = createHash("sha256").update(doc).digest("hex");
+  fs.writeFileSync(path.join(root, "figure.png"), png);
+  fs.writeFileSync(path.join(root, "sample.docx"), doc);
+  const file = path.join(root, "source.db");
+  const source = new DatabaseSync(file);
+  source.exec(`
+    CREATE TABLE documents(sha256 TEXT PRIMARY KEY,name TEXT,rel_path TEXT,has_answer TEXT);
+    CREATE TABLE questions(id TEXT PRIMARY KEY,doc_sha256 TEXT,q_seq INTEGER,q_num TEXT,stem TEXT,raw_text TEXT,
+      options_json TEXT,answer TEXT,analysis TEXT,knowledge_tags TEXT,has_image INTEGER,images_json TEXT,has_formula INTEGER,split_status TEXT);
+    INSERT INTO documents VALUES('${sha}','合成检索样本','sample.docx','解析版');
+  `);
+  for (const n of [1,2]) source.prepare(`INSERT INTO questions VALUES(?,?,?,?,?,?,'[]','A','示例解析','[]',1,'["figure.png"]',0,'done')`)
+    .run("sample"+n, sha, n, n === 1 ? "3(甲)" : "", "合成检索样本"+n+" ![](figure.png)", "合成题 ![](figure.png)");
+  source.close();
+  const run = () => spawnSync(process.execPath, ["--import", "tsx", "scripts/import-from-chem-qb.ts",
+    "--db", file, "--archive", root, "--target-db", target, "--media-root", mediaRoot, "--apply"], { encoding: "utf8" });
+  const db = new DatabaseSync(target);
+  db.exec(`CREATE TRIGGER test_qb_abort BEFORE INSERT ON QuestionVersion WHEN NEW.stemText LIKE '合成检索样本2%'
+    BEGIN SELECT RAISE(ABORT,'synthetic rollback'); END;`);
+  try {
+    expect(run().stderr).toContain("synthetic rollback");
+    expect(await prisma.sourceMaterial.findUnique({ where: { sha256: sha } })).toBeNull();
+    expect(await prisma.questionVersion.count({ where: { stemText: { startsWith: "合成检索样本1" } } })).toBe(0);
+  } finally { db.exec("DROP TRIGGER test_qb_abort"); db.close(); }
+  const result = run();
+  expect(result.status, result.stderr + result.stdout).toBe(0);
+  expect(JSON.parse(result.stdout).inserted).toBe(2);
+  expect(JSON.parse(run().stdout).planned.skip_duplicate).toBe(2);
+  const found = await queryQuestions({ searchText: "合成检索样本1" });
+  expect(found.total).toBe(1);
+  const detail = await getImportedQuestion(found.items[0].questionId);
+  expect(detail.currentVersion?.answerText).toBe("A");
+  expect(detail.appearances[0]).toMatchObject({ questionNo: "3(甲)", pageStart: null, pageEnd: null, materialPageCount: null });
+  expect(QuestionSourceAppearanceDtoSchema.safeParse(detail.appearances[0]).success).toBe(true);
+  for (const pages of [[null,2],[1,null],[3,2],[0,1]]) {
+    expect(QuestionSourceAppearanceDtoSchema.safeParse({ ...detail.appearances[0], pageStart: pages[0], pageEnd: pages[1] }).success).toBe(false);
+  }
+  expect(await readQuestionAsset(detail.currentVersion!.diagramAssetIds[0])).toMatchObject({ buffer: png });
+  const changed = new DatabaseSync(file);
+  changed.exec("UPDATE questions SET answer='B' WHERE q_seq=1");
+  changed.close();
+  const conflict = run();
+  expect(conflict.status).toBe(2);
+  expect(JSON.parse(conflict.stdout).planned.conflict).toBe(1);
+  expect((await getImportedQuestion(found.items[0].questionId)).currentVersion?.answerText).toBe("A");
+  const roles = new DatabaseSync(file);
+  roles.exec("UPDATE questions SET answer='A'; UPDATE documents SET has_answer='原卷'");
+  roles.prepare("INSERT INTO questions VALUES(?,?,?,?,?,?,'[]','','','[]',0,'[]',0,'done')")
+    .run("sample3", sha, 3, "", "合成无答案", "合成无答案");
+  roles.close();
+  const missing = run();
+  expect(missing.status).toBe(2);
+  expect(JSON.parse(missing.stdout).missingAnswer).toBe(1);
+  expect((await queryQuestions({ searchText: "合成无答案" })).total).toBe(0);
+  const answers = new DatabaseSync(file);
+  answers.exec("UPDATE documents SET has_answer='仅答案'; UPDATE questions SET answer='C' WHERE q_seq=3");
+  answers.close();
+  const pending = run();
+  expect(pending.status, pending.stderr).toBe(0);
+  const item = (await queryQuestions({ searchText: "合成无答案" })).items[0];
+  expect(item.analysisStatus).toBe("pending_supplement");
+  expect(item.appearances[0].questionNo).toBe("q3");
+  const unsafe = new DatabaseSync(file);
+  unsafe.prepare("INSERT INTO questions VALUES(?,?,?,?,?,?,'[]','C','','[]',0,'[]',0,'done')")
+    .run("sample4", sha, 4, "", "【学生作答】合成内容", "合成内容");
+  unsafe.close();
+  expect(run().stderr).toContain("STUDENT_RESPONSE_REFUSED");
+}, 30000);

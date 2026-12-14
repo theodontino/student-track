@@ -23,13 +23,15 @@ function prepareE2EServerWorkspace(projectRoot: string, rootDir: string) {
   fs.mkdirSync(serverRoot);
 
   for (const directory of ["src", "public"]) {
-    fs.cpSync(path.join(projectRoot, directory), path.join(serverRoot, directory), { recursive: true });
+    fs.cpSync(path.join(projectRoot, directory), path.join(serverRoot, directory), { recursive: true, filter: (src) => src !== path.join(projectRoot, "src", "tests") });
   }
   fs.mkdirSync(path.join(serverRoot, "scripts"));
-  fs.copyFileSync(
-    path.join(projectRoot, "scripts", "purge-expired-recycle-bin.ts"),
-    path.join(serverRoot, "scripts", "purge-expired-recycle-bin.ts"),
-  );
+  for (const script of [
+    "purge-expired-recycle-bin.ts", "chem-qb-import-core.ts",
+    "chem-qb-import-writer.ts", "preflight-from-chem-qb.ts",
+  ]) {
+    fs.copyFileSync(path.join(projectRoot, "scripts", script), path.join(serverRoot, "scripts", script));
+  }
   for (const file of [
     "LICENSE",
     "package.json",

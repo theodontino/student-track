@@ -45,6 +45,10 @@ export default function QuestionsWorkspace() {
   const classes = useClasses(semesterId);
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [keyword, setKeyword] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [searchError, setSearchError] = useState(false);
   const [questionOptions, setQuestionOptions] = useState<QuestionOption[]>([]);
 
   const [classId, setClassId] = useState("");
@@ -75,10 +79,15 @@ export default function QuestionsWorkspace() {
   }, [semesterId, semesters]);
 
   useEffect(() => {
-    void requestJson<{ items: QuestionOption[] }>("/api/questions?limit=200")
-      .then((res) => setQuestionOptions(res.items ?? []))
-      .catch(() => setQuestionOptions([]));
-  }, []);
+    let active = true;
+    const timer = setTimeout(() => {
+      const query = new URLSearchParams({ limit: "200", offset: String(offset), searchText: keyword.trim() });
+      void requestJson<{ items: QuestionOption[]; total: number }>(`/api/questions?${query}`)
+        .then((res) => { if (active) { setQuestionOptions(res.items ?? []); setTotal(res.total); setSearchError(false); } })
+        .catch(() => { if (active) setSearchError(true); });
+    }, keyword ? 250 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [keyword, offset]);
 
   useEffect(() => {
     if (!semesterId) {
@@ -176,6 +185,9 @@ export default function QuestionsWorkspace() {
     setClassId("");
     setStudentId("");
     setQuestionId("");
+    setOffset(0);
+    setKeyword("");
+    setSearchError(false);
     setClassification("");
     setVersionMode("all");
     setSelectionResult(null);
@@ -188,6 +200,7 @@ export default function QuestionsWorkspace() {
         description="无模型即可读取真实逐题数据：分离按已交与按已布置两种统计口径，点击格子下钻原题、版本标记与四层作答证据。"
         actions={(
           <div className="flex flex-wrap items-center gap-2">
+            <a href="/questions/library" className="rounded-lg bg-teal-800 px-4 py-2 text-sm text-white">管理题库</a>
             <Select
               value={denominatorMode}
               onChange={(e) => setDenominatorMode(e.target.value as DenominatorMode)}
@@ -243,15 +256,42 @@ export default function QuestionsWorkspace() {
             {students.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
           </Select>
 
+          <input type="search" aria-label="搜索题库" placeholder="搜索题干、答案、解析或来源"
+            className="rounded-md border border-[var(--color-border)] bg-transparent px-3 py-2 text-sm"
+            value={keyword} onChange={(event) => {
+              setOffset(0);
+              setTotal(0);
+              setKeyword(event.target.value);
+              setQuestionOptions([]);
+              setSearchError(false);
+              setQuestionId("");
+            }} />
+          {searchError && <span role="alert">题目加载失败，请重新搜索</span>}
           <Select value={questionId} onChange={(e) => setQuestionId(e.target.value)} aria-label="按题目筛选">
-            <option value="">全部题目</option>
+            <option value="">{keyword.trim() ? `选择匹配题目（共 ${total} 条）` : "全部题目"}</option>
             {questionOptions.map((q) => {
               const app = q.appearances[0];
               const label = app ? `第 ${app.questionNo} 题 · ${app.materialTitle}` : (q.currentVersion?.stemText?.slice(0, 24) ?? q.questionId);
-              return <option key={q.questionId} value={q.questionId}>{label}</option>;
+              return <option key={q.questionId} value={q.questionId}>{label}{app ? ` · ${q.currentVersion?.stemText.slice(0, 28) ?? ""}` : ""}</option>;
             })}
           </Select>
 
+          {total > 200 && (
+            <div className="flex items-center gap-1 text-xs">
+              <Button variant="ghost" uiSize="sm" disabled={!offset} onClick={() => {
+                setQuestionId(""); setQuestionOptions([]); setOffset(offset - 200);
+              }}>上一页</Button>
+              {offset / 200 + 1} / {Math.ceil(total / 200)}
+              <Button variant="ghost" uiSize="sm" disabled={offset + 200 >= total} onClick={() => {
+                setQuestionId(""); setQuestionOptions([]); setOffset(offset + 200);
+              }}>下一页</Button>
+            </div>
+          )}
+          <Button variant="ghost" uiSize="sm" disabled={!questionId} onClick={() => {
+            setDrawerResponseId(null);
+            setDrawerStudentId(null);
+            setDrawerQuestionId(questionId);
+          }}>查看题目</Button>
           <Select
             value={classification}
             onChange={(e) => setClassification(e.target.value as MatrixFilter)}

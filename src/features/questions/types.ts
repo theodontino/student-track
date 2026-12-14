@@ -82,8 +82,8 @@ export interface MatrixColumn {
     materialId: string;
     materialTitle: string;
     questionNo: string;
-    pageStart: number;
-    pageEnd: number;
+    pageStart: number | null;
+    pageEnd: number | null;
   }>;
   questionStats: {
     submittedCount: number;
@@ -161,12 +161,13 @@ export interface QuestionAppearanceData {
   id: string;
   materialId: string;
   materialTitle: string;
+  materialPageCount?: number | null;
   sourceKind: string;
   usageScope: string;
   questionNo: string;
   sectionTitle: string | null;
-  pageStart: number;
-  pageEnd: number;
+  pageStart: number | null;
+  pageEnd: number | null;
   hasCrossPage: boolean;
   hasSharedStem: boolean;
 }

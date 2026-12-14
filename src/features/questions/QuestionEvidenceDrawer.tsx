@@ -148,6 +148,9 @@ export function QuestionEvidenceDrawer({
   const currentVersion = activeResponse
     ? detail?.versions.find(v => v.id === activeResponse.questionVersionId) ?? null
     : detail?.currentVersion ?? null;
+  const displayText = (text: string) => currentVersion?.createdBy === "import" && currentVersion.diagramAssetIds.length
+    ? text.replace(/!\[[^\]]*\]\([^)]+\)/g, "（见配图）")
+    : text;
   const assetIds = [
     ...(currentVersion?.originalImageAssetId ? [currentVersion.originalImageAssetId] : []),
     ...(currentVersion?.diagramAssetIds ?? []),
@@ -197,20 +200,20 @@ export function QuestionEvidenceDrawer({
               )}
 
               <div className="text-sm font-medium text-[var(--color-ink)] whitespace-pre-wrap">
-                {currentVersion?.stemText ?? "（暂无题干文本）"}
+                {displayText(currentVersion?.stemText ?? "（暂无题干文本）")}
               </div>
 
               {currentVersion && currentVersion.options.length > 0 && (
                 <ul className="space-y-1 text-xs text-[var(--color-ink-soft)]">
-                  {currentVersion.options.map((opt, i) => <li key={i}>{opt}</li>)}
+                  {currentVersion.options.map((opt, i) => <li key={i}>{displayText(opt)}</li>)}
                 </ul>
               )}
 
               <div className="text-xs space-y-1">
-                <div><strong>答案：</strong>{currentVersion?.answerText ?? "待补"}</div>
+                <div><strong>答案：</strong>{displayText(currentVersion?.answerText ?? "待补")}</div>
                 <div>
                   <strong>解析：</strong>
-                  {currentVersion?.analysisText ?? <span className="text-[var(--color-warning)]">待补</span>}
+                  {currentVersion?.analysisText ? displayText(currentVersion.analysisText) : <span className="text-[var(--color-warning)]">待补</span>}
                 </div>
               </div>
 
@@ -232,8 +235,9 @@ export function QuestionEvidenceDrawer({
                   <div className="font-semibold text-[var(--color-ink-soft)]">出处定位：</div>
                   {detail.appearances.map((app) => (
                     <div key={app.id}>
-                      {app.materialTitle} · 第 {app.questionNo} 题 · 第 {app.pageStart}
-                      {app.pageEnd !== app.pageStart ? `–${app.pageEnd}` : ""} 页
+                      {app.materialTitle}{app.materialPageCount === null ? "（页数未知）" : ""} · 第 {app.questionNo} 题 · {app.pageStart === null || app.pageEnd === null
+                        ? "页码未知"
+                        : `第 ${app.pageStart}${app.pageEnd !== app.pageStart ? `–${app.pageEnd}` : ""} 页`}
                       {app.hasCrossPage ? " · 跨页" : ""}
                       {app.hasSharedStem ? " · 共用题干" : ""}
                     </div>
@@ -247,7 +251,9 @@ export function QuestionEvidenceDrawer({
                   {detail.versions.map((v) => (
                     <div key={v.id} className="rounded bg-[var(--color-surface-subtle)] p-2">
                       <span className="font-semibold">v{v.versionNumber}</span> ({v.changeKind})
-                      {v.changeNote ? ` · ${v.changeNote}` : ""}
+                      {v.createdBy === "import" && v.changeNote?.startsWith('{"chemqb":')
+                        ? " · 从化学题库导入"
+                        : v.changeNote ? ` · ${v.changeNote}` : ""}
                       <div className="mt-0.5 text-[var(--color-muted)] line-clamp-2">{v.stemText}</div>
                     </div>
                   ))}

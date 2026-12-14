@@ -20,6 +20,21 @@ erDiagram
     BOOLEAN present
     DATETIME createdAt
   }
+  BankIntake {
+    TEXT id PK
+    TEXT materialId
+    TEXT fingerprint
+    TEXT originalJson
+    TEXT imagesJson
+    TEXT issues
+    TEXT questionId UK
+    TEXT draft
+    INTEGER revision
+  }
+  BankSourceRecord {
+    TEXT materialId PK
+    TEXT originalJson
+  }
   Class {
     TEXT id PK
     TEXT semesterId FK
@@ -1043,6 +1058,30 @@ erDiagram
 
 复合唯一约束：`sessionId + studentId`。
 
+### BankIntake
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `materialId` | `TEXT` | 是 |  |
+| `fingerprint` | `TEXT` | 是 |  |
+| `originalJson` | `TEXT` | 是 |  |
+| `imagesJson` | `TEXT` | 是 |  |
+| `issues` | `TEXT` | 是 |  |
+| `questionId` | `TEXT` | 否 | unique |
+| `draft` | `TEXT` | 否 |  |
+| `revision` | `INTEGER` | 是 | default: 0 |
+
+复合唯一约束：`materialId + fingerprint`。
+
+### BankSourceRecord
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `materialId` | `TEXT` | 是 | PK |
+| `originalJson` | `TEXT` | 是 |  |
+
+
 ### Class
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -1604,8 +1643,8 @@ erDiagram
 | `locatorFingerprint` | `TEXT` | 是 |  |
 | `questionNo` | `TEXT` | 是 |  |
 | `sectionTitle` | `TEXT` | 否 |  |
-| `pageStart` | `INTEGER` | 是 |  |
-| `pageEnd` | `INTEGER` | 是 |  |
+| `pageStart` | `INTEGER` | 否 |  |
+| `pageEnd` | `INTEGER` | 否 |  |
 | `hasCrossPage` | `BOOLEAN` | 是 | default: false |
 | `hasSharedStem` | `BOOLEAN` | 是 | default: false |
 | `regionsJson` | `TEXT` | 是 | default: '[]' |
@@ -1814,7 +1853,7 @@ erDiagram
 | `sourceKind` | `TEXT` | 是 |  |
 | `fileAssetId` | `TEXT` | 是 | FK |
 | `mimeType` | `TEXT` | 是 |  |
-| `pageCount` | `INTEGER` | 是 |  |
+| `pageCount` | `INTEGER` | 否 |  |
 | `usageScope` | `TEXT` | 是 | default: 'private_teaching' |
 | `originNote` | `TEXT` | 否 |  |
 | `pagesJson` | `TEXT` | 是 | default: '[]' |

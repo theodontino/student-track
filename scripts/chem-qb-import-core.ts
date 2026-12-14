@@ -207,7 +207,7 @@ export function contentDigestOf(fields: {
  * 损坏 JSON、非数组同样 corrupt，绝不静默当 []（否则损坏数据会与空选项题误判重复）。
  * 源与目标共用本函数，保证两侧规范化一致（目标侧同样拒绝无效形状）。
  */
-function parseOptionsStrict(raw: unknown): { options: string[]; corrupt: boolean } {
+export function parseOptionsStrict(raw: unknown): { options: string[]; corrupt: boolean } {
   let v: unknown;
   if (typeof raw === "string") {
     if (!raw.trim()) return { options: [], corrupt: true };

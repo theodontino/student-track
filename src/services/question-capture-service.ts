@@ -68,12 +68,12 @@ export interface IngestSourceMaterialResult {
     sourceKind: SourceKind;
     fileAssetId: string;
     mimeType: string;
-    pageCount: number;
+    pageCount: number | null;
     usageScope: string;
     originNote: string | null;
     createdAt: string;
   };
-  parsed: ParsedSourceMaterial;
+  parsed: Omit<ParsedSourceMaterial, "pageCount"> & { pageCount: number | null };
   pageRasterAssetIds: string[];
   embeddedImageAssetMap: Record<string, string>;
   deduplicated: boolean;
@@ -250,19 +250,20 @@ export function toQuestionAppearanceDto(row: {
   locatorFingerprint: string;
   questionNo: string;
   sectionTitle: string | null;
-  pageStart: number;
-  pageEnd: number;
+  pageStart: number | null;
+  pageEnd: number | null;
   hasCrossPage: boolean;
   hasSharedStem: boolean;
   regionsJson: string;
   maxScore: number | null;
   createdAt: Date;
-  material: { title: string; sourceKind: string; usageScope: string };
+  material: { title: string; pageCount: number | null; sourceKind: string; usageScope: string };
 }): QuestionSourceAppearanceDto {
   return {
     id: row.id,
     materialId: row.materialId,
     materialTitle: row.material.title,
+    materialPageCount: row.material.pageCount,
     sourceKind: row.material.sourceKind as SourceKind,
     usageScope: row.material.usageScope,
     questionId: row.questionId,
