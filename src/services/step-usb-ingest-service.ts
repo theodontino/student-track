@@ -108,6 +108,51 @@ export function getAndroidUsbStatus() {
   }
 }
 
+export interface StepUsbIngestConflict {
+  kind: string;
+  recordId: string;
+  message: string;
+}
+
+interface AssignmentWindowLike {
+  assignmentId: string;
+  studentId: string | null;
+  studentID?: string;
+  cardId: string;
+  atomicNumber: number;
+  symbol?: string;
+  assignedAt: string;
+  replacedAt: string | null;
+  returnedAt: string | null;
+  issuedAt: string | null;
+  sourceRevision: number;
+}
+
+function parseAssignmentWindow(a: { assignedAt: string; replacedAt: string | null; returnedAt: string | null }) {
+  const start = Date.parse(a.assignedAt);
+  if (Number.isNaN(start)) return null;
+  const ends: number[] = [];
+  if (a.replacedAt) {
+    const r = Date.parse(a.replacedAt);
+    if (Number.isNaN(r)) return null;
+    ends.push(r);
+  }
+  if (a.returnedAt) {
+    const r = Date.parse(a.returnedAt);
+    if (Number.isNaN(r)) return null;
+    ends.push(r);
+  }
+  const end = ends.length > 0 ? Math.min(...ends) : Number.POSITIVE_INFINITY;
+  return end >= start ? { start, end } : null;
+}
+
+function isWindowActiveAt(a: { assignedAt: string; replacedAt: string | null; returnedAt: string | null }, timeMs: number): boolean {
+  if (Number.isNaN(timeMs)) return false;
+  const win = parseAssignmentWindow(a);
+  if (!win) return false;
+  return win.start <= timeMs && timeMs < win.end;
+}
+
 export async function ingestStepUsbBundleDir(
   options: { bundleDir: string; targetSessionId?: string },
   db: PrismaClient = defaultPrisma,
@@ -132,6 +177,7 @@ export async function ingestStepUsbBundleDir(
     recordingId: string | null;
     audioSegmentsIngested: number;
     encountersIngested: number;
+    conflicts: StepUsbIngestConflict[];
     warning?: string;
   }> = [];
 
@@ -154,19 +200,22 @@ export async function ingestStepUsbBundleDir(
     let transferId = `usb-${entry.sessionId}`;
     let revision = 1;
     let transferStatus = "skipped_unlinked";
-    let warning: string | undefined;
+    const conflicts: StepUsbIngestConflict[] = [];
+    const addConflict = (kind: string, recordId: string, message: string) => {
+      if (!conflicts.some((c) => c.kind === kind && c.recordId === recordId && c.message === message)) {
+        conflicts.push({ kind, recordId, message });
+      }
+    };
 
     if (fs.existsSync(resultPath)) {
       const parsedResult = JSON.parse(fs.readFileSync(resultPath, "utf8"));
       transferId = String(parsedResult.transferId ?? transferId);
       revision = Number(parsedResult.revision ?? 1);
-      stSessionId = String(parsedResult.session?.id ?? stSessionId ?? "");
+      stSessionId = String(parsedResult.session?.id ?? stSessionId ?? "") || null;
       const receipt = await receiveStepClassroomResult(parsedResult, db);
       transferStatus = receipt.status;
       if (receipt.status === "needs_attention") {
-        results.push({ stepSessionId: entry.sessionId, stSessionId, title: entry.title, transferStatus,
-          recordingId: null, audioSegmentsIngested: 0, encountersIngested: 0, warning: receipt.resultCode ?? "课堂结果待核验" });
-        continue;
+        addConflict("classroom_result_needs_attention", transferId, receipt.resultCode ?? "课堂结果待核验");
       }
       await db.stepBridgeTransfer.updateMany({
         where: { direction: "from_step", transferId, revision },
@@ -180,12 +229,13 @@ export async function ingestStepUsbBundleDir(
         select: { id: true },
       });
       if (matches.length === 1) stSessionId = matches[0]!.id;
-      else warning = "课堂未绑定 ST 预置且当日同班号无唯一课次，已跳过自动归属";
+      else addConflict("unlinked_session", entry.sessionId, "课堂未绑定 ST 预置且当日同班号无唯一课次，已跳过自动归属");
     }
 
     // 2. Ingest segmented audio into SessionRecording + SessionRecordingSegment
     let recordingId: string | null = null;
     let audioSegmentsIngested = 0;
+    const manifestDurationMsByIndex = new Map<number, number | null>();
     const audioManifestPath = path.join(sessionDir, "audio", "audio-manifest.json");
     if (stSessionId && fs.existsSync(audioManifestPath)) {
       const audioManifest = JSON.parse(fs.readFileSync(audioManifestPath, "utf8"));
@@ -193,7 +243,7 @@ export async function ingestStepUsbBundleDir(
         segmentIndex: number;
         fileName: string;
         startedAtUTC?: string;
-        durationSec?: number;
+        durationSec?: number | null;
         monotonicOffsetSec?: number;
         sha256: string;
       }> = Array.isArray(audioManifest.segments) ? audioManifest.segments : [];
@@ -213,15 +263,18 @@ export async function ingestStepUsbBundleDir(
         for (const seg of segments) {
           const segFile = path.join(sessionDir, "audio", seg.fileName);
           if (!fs.existsSync(segFile)) continue;
+          const segmentIndex = Math.max(1, Number(seg.segmentIndex));
+          const hasDuration = typeof seg.durationSec === "number" && Number.isFinite(seg.durationSec) && seg.durationSec >= 0;
+          manifestDurationMsByIndex.set(segmentIndex, hasDuration ? Math.round(seg.durationSec! * 1000) : null);
           const bytes = fs.readFileSync(segFile);
           const actualSha = createHash("sha256").update(bytes).digest("hex");
           await receiveSessionRecordingSegment(
             {
               recordingId: rec.id,
               segment: {
-                segmentIndex: Math.max(1, Number(seg.segmentIndex)),
+                segmentIndex,
                 startedOffsetMs: Math.max(0, Math.round(Number(seg.monotonicOffsetSec ?? 0) * 1000)),
-                durationMs: Math.max(1000, Math.round(Number(seg.durationSec ?? 1) * 1000)),
+                durationMs: hasDuration ? Math.max(1000, Math.round(seg.durationSec! * 1000)) : 1000,
                 mimeType: "audio/mp4",
                 sha256: actualSha,
                 bytes: new Uint8Array(bytes),
@@ -240,6 +293,10 @@ export async function ingestStepUsbBundleDir(
     if (stSessionId && fs.existsSync(snapshotPath)) {
       const snap = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
       const sessionObj = snap.session ?? snap;
+      if (!fs.existsSync(resultPath)) {
+        const snapRev = Number(sessionObj.elements?.sourceRevision ?? snap.sourceRevision ?? snap.transferRevision ?? 0);
+        if (Number.isInteger(snapRev) && snapRev > 0) revision = snapRev;
+      }
       const studentsArr: Array<{ id: string; name?: string; studentNumber?: string }> = Array.isArray(sessionObj.students)
         ? sessionObj.students
         : [];
@@ -255,7 +312,6 @@ export async function ingestStepUsbBundleDir(
         atomicNumber?: number;
         symbol?: string;
       }> = Array.isArray(sessionObj.elements?.assignments) ? sessionObj.elements.assignments : [];
-      const assignmentById = new Map(assignmentsArr.map((a) => [a.assignmentId, a]));
 
       const encounters: Array<{
         id: string;
@@ -272,7 +328,7 @@ export async function ingestStepUsbBundleDir(
         occurredAt?: string;
         endedAt?: string | null;
         audioAnchor?: { segmentIndex?: number; monotonicTimeSec?: number; offsetSec?: number } | null;
-        endedAudioAnchor?: { monotonicTimeSec?: number; offsetSec?: number } | null;
+        endedAudioAnchor?: { segmentIndex?: number; monotonicTimeSec?: number; offsetSec?: number } | null;
         audioOffsetSec?: number;
         deletedAt?: string | null;
       }> = Array.isArray(sessionObj.elements?.encounters) ? sessionObj.elements.encounters : [];
@@ -289,78 +345,318 @@ export async function ingestStepUsbBundleDir(
         return number ? byNumber.get(number) ?? null : null;
       };
       const toAnchorMs = (anchor?: { monotonicTimeSec?: number; offsetSec?: number } | null, fallbackSec?: number) => {
-        if (typeof anchor?.monotonicTimeSec === "number") return Math.round(anchor.monotonicTimeSec * 1000);
-        if (typeof anchor?.offsetSec === "number") return Math.round(anchor.offsetSec * 1000);
-        if (typeof fallbackSec === "number") return Math.round(fallbackSec * 1000);
+        if (typeof anchor?.monotonicTimeSec === "number" && Number.isFinite(anchor.monotonicTimeSec)) {
+          return Math.round(anchor.monotonicTimeSec * 1000);
+        }
+        if (typeof anchor?.offsetSec === "number" && Number.isFinite(anchor.offsetSec)) {
+          return Math.round(anchor.offsetSec * 1000);
+        }
+        if (typeof fallbackSec === "number" && Number.isFinite(fallbackSec)) {
+          return Math.round(fallbackSec * 1000);
+        }
         return null;
       };
 
+      const targetRecordingId = recordingId ?? (await db.sessionRecording.findFirst({
+        where: { sessionId, sourceType: "step" },
+        orderBy: [{ revision: "desc" }, { createdAt: "desc" }],
+        select: { id: true },
+      }))?.id ?? null;
+      const dbSegments = targetRecordingId
+        ? await db.sessionRecordingSegment.findMany({
+            where: { recordingId: targetRecordingId },
+            orderBy: { segmentIndex: "asc" },
+          })
+        : [];
+      const segmentByIndex = new Map(dbSegments.map((s) => [s.segmentIndex, s]));
+      const maxDurationForSegment = (seg: { segmentIndex: number; durationMs: number }) =>
+        manifestDurationMsByIndex.has(seg.segmentIndex)
+          ? manifestDurationMsByIndex.get(seg.segmentIndex)!
+          : seg.durationMs;
+
       await db.$transaction(async tx => {
+        const existingAssignments = await tx.stepCardAssignment.findMany({ where: { sessionId } });
+        const effectiveAssignments = new Map<string, AssignmentWindowLike>(
+          existingAssignments.map((a) => [a.assignmentId, {
+            assignmentId: a.assignmentId,
+            studentId: a.studentId,
+            cardId: a.cardId,
+            atomicNumber: a.atomicNumber,
+            assignedAt: a.assignedAt,
+            replacedAt: a.replacedAt,
+            returnedAt: a.returnedAt,
+            issuedAt: a.issuedAt,
+            sourceRevision: a.sourceRevision,
+          }]),
+        );
+
         for (const card of assignmentsArr) {
-          if (!card.assignmentId || !card.cardId || !card.atomicNumber || !card.assignedAt) continue;
+          if (!card.assignmentId || !card.cardId || !card.atomicNumber || !card.assignedAt) {
+            if (card.assignmentId) addConflict("invalid_card_assignment", card.assignmentId, "发卡记录缺少必要字段");
+            continue;
+          }
           const key = { sessionId, assignmentId: card.assignmentId };
           const where = { sessionId_assignmentId: key };
-          const old = await tx.stepCardAssignment.findUnique({ where });
+          const old = effectiveAssignments.get(card.assignmentId) ?? null;
           const studentId = resolve(card.studentID);
           if (old && (old.studentId !== studentId || old.cardId !== card.cardId || old.assignedAt !== card.assignedAt)) {
-            warning = "分配历史冲突，保留原归属";
-            assignmentById.delete(card.assignmentId);
+            addConflict("assignment_history_conflict", card.assignmentId, "分配历史冲突，保留原归属");
             continue;
           }
           if (old && old.sourceRevision >= revision) {
-            assignmentById.set(card.assignmentId, { ...card, replacedAt: old.replacedAt, returnedAt: old.returnedAt });
+            if (old.sourceRevision > revision) {
+              addConflict("stale_source_revision", card.assignmentId, `发卡记录 ${card.assignmentId} 版本过期，保留新版本`);
+            }
+            effectiveAssignments.set(card.assignmentId, {
+              ...old,
+              studentID: card.studentID,
+              symbol: card.symbol ?? old.symbol,
+            });
             continue;
           }
-          const dates = { returnedAt: card.returnedAt ?? null, replacedAt: card.replacedAt ?? null,
-            issuedAt: card.issuedAt ?? null, sourceRevision: revision };
+          const dates = {
+            returnedAt: card.returnedAt ?? null,
+            replacedAt: card.replacedAt ?? null,
+            issuedAt: card.issuedAt ?? null,
+            sourceRevision: revision,
+          };
           await tx.stepCardAssignment.upsert({ where, update: dates, create: {
             ...key, ...dates, studentId, cardId: card.cardId, atomicNumber: card.atomicNumber, assignedAt: card.assignedAt,
           } });
+          effectiveAssignments.set(card.assignmentId, {
+            assignmentId: card.assignmentId,
+            studentId,
+            studentID: card.studentID,
+            cardId: card.cardId,
+            atomicNumber: card.atomicNumber,
+            symbol: card.symbol,
+            assignedAt: card.assignedAt,
+            ...dates,
+          });
         }
+
+        // Detect overlapping active assignment windows for the same cardId in this session
+        const assignmentsByCardId = new Map<string, AssignmentWindowLike[]>();
+        for (const a of effectiveAssignments.values()) {
+          const list = assignmentsByCardId.get(a.cardId) ?? [];
+          list.push(a);
+          assignmentsByCardId.set(a.cardId, list);
+        }
+        for (const [cardId, list] of assignmentsByCardId) {
+          list.sort((a, b) => a.assignedAt.localeCompare(b.assignedAt) || a.assignmentId.localeCompare(b.assignmentId));
+          for (let i = 0; i < list.length; i++) {
+            const winA = parseAssignmentWindow(list[i]!);
+            if (!winA) {
+              addConflict("invalid_card_assignment", list[i]!.assignmentId, `元素卡 ${cardId} 分配时间窗口无效`);
+              continue;
+            }
+            for (let j = i + 1; j < list.length; j++) {
+              const winB = parseAssignmentWindow(list[j]!);
+              if (winB && winA.start < winB.end && winB.start < winA.end) {
+                addConflict(
+                  "overlapping_card_assignment",
+                  list[j]!.assignmentId,
+                  `元素卡 ${cardId} 在同一课次存在重叠有效分配窗口（${list[i]!.assignmentId} 与 ${list[j]!.assignmentId}）`,
+                );
+              }
+            }
+          }
+        }
+
         for (const enc of encounters) {
           const sid = enc.studentID ?? enc.studentId;
-          const card = enc.assignmentId ? assignmentById.get(enc.assignmentId) : undefined;
           const occurredAt = enc.recordedAt ?? enc.occurredAt ?? entry.completedAt;
           const time = Date.parse(occurredAt);
-          const valid = !enc.assignmentId || (card && card.studentID === sid &&
-            (!card.assignedAt || Date.parse(card.assignedAt) <= time) &&
-            (!card.replacedAt || time < Date.parse(card.replacedAt)));
-          const studentId = valid ? resolve(sid) : null;
-          if (!studentId) warning = "部分巡堂记录的学生或分配待核验";
+          let resolvedAssignment: AssignmentWindowLike | undefined;
+          let studentId: string | null = null;
+
+          if (enc.assignmentId) {
+            const card = effectiveAssignments.get(enc.assignmentId);
+            const activeForCardAtTime = card
+              ? (assignmentsByCardId.get(card.cardId) ?? []).filter((a) => isWindowActiveAt(a, time))
+              : [];
+            const studentMatches = Boolean(
+              card && (!sid || (card.studentID ? card.studentID === sid : card.studentId === resolve(sid))),
+            );
+            const cardUidMatches = Boolean(card && (!enc.cardUid || enc.cardUid === card.cardId));
+            const windowValid = Boolean(card && isWindowActiveAt(card, time) && activeForCardAtTime.length === 1);
+            if (card && studentMatches && cardUidMatches && windowValid) {
+              resolvedAssignment = card;
+              studentId = sid ? resolve(sid) : card.studentId;
+            } else if (card && activeForCardAtTime.length > 1) {
+              addConflict("overlapping_card_assignment", enc.id, `巡堂记录 ${enc.id} 命中重叠卡分配窗口，已保持待核验`);
+            } else if (card?.returnedAt && !Number.isNaN(Date.parse(card.returnedAt)) && !Number.isNaN(time) && time >= Date.parse(card.returnedAt)) {
+              addConflict("encounter_after_card_return", enc.id, `巡堂记录 ${enc.id} 发生于元素卡归还之后，已保持待核验`);
+            } else {
+              addConflict("unverified_encounter", enc.id, "部分巡堂记录的学生或分配待核验");
+            }
+          } else if (enc.cardUid) {
+            const activeMatches = (assignmentsByCardId.get(enc.cardUid) ?? []).filter((a) => isWindowActiveAt(a, time));
+            if (activeMatches.length === 1) {
+              const matched = activeMatches[0]!;
+              const studentMatches = !sid || (matched.studentID ? matched.studentID === sid : matched.studentId === resolve(sid));
+              if (studentMatches) {
+                resolvedAssignment = matched;
+                studentId = sid ? resolve(sid) : matched.studentId;
+              } else {
+                addConflict("unverified_encounter", enc.id, "部分巡堂记录的学生或分配待核验");
+              }
+            } else if (activeMatches.length > 1) {
+              addConflict("overlapping_card_assignment", enc.id, `巡堂记录 ${enc.id} 命中重叠卡分配窗口，已保持待核验`);
+            } else {
+              addConflict("unverified_encounter", enc.id, "部分巡堂记录的学生或分配待核验");
+            }
+          } else {
+            studentId = resolve(sid);
+            if (!studentId) {
+              addConflict("unverified_encounter", enc.id, "部分巡堂记录的学生或分配待核验");
+            }
+          }
+
           const key = { sessionId, encounterId: enc.id };
           const where = { sessionId_encounterId: key };
           const old = await tx.stepElementEncounter.findUnique({ where });
           if (old?.teacherRevision) {
-            if (old.sourceRevision < revision) warning = "巡堂记录已有教师更正，保留更正并等待核对";
+            if (old.sourceRevision < revision) {
+              addConflict("teacher_edit_conflict", enc.id, "巡堂记录已有教师更正，保留更正并等待核对");
+            } else if (old.sourceRevision > revision) {
+              addConflict("stale_source_revision", enc.id, `巡堂记录 ${enc.id} 版本过期，保留教师更正`);
+            }
+            continue;
+          }
+          if (old && old.sourceRevision > revision) {
+            addConflict("stale_source_revision", enc.id, `巡堂记录 ${enc.id} 版本过期，保留新版本`);
             continue;
           }
           if (old && (old.studentId !== studentId || old.stepSessionId !== entry.sessionId || old.occurredAt !== occurredAt)) {
-            warning = "巡堂历史冲突，保留原记录";
+            addConflict("encounter_history_conflict", enc.id, "巡堂历史冲突，保留原记录");
             continue;
           }
           if (old && old.sourceRevision >= revision) continue;
+
+          // Validate audio anchor bounds
+          let segmentIndex: number | null = enc.audioAnchor?.segmentIndex ?? null;
+          let segmentOffsetMs: number | null = toAnchorMs(null, enc.audioAnchor?.offsetSec);
+          let audioOffsetMs: number | null = toAnchorMs(enc.audioAnchor, enc.audioOffsetSec);
+          let endedAudioOffsetMs: number | null = toAnchorMs(enc.endedAudioAnchor);
+
+          if (enc.audioAnchor) {
+            if (segmentIndex !== null) {
+              const seg = Number.isInteger(segmentIndex) ? segmentByIndex.get(segmentIndex) : undefined;
+              if (!seg) {
+                addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的音频分片索引 ${String(segmentIndex)} 不存在`);
+                segmentIndex = null;
+                segmentOffsetMs = null;
+                audioOffsetMs = null;
+                if (enc.endedAudioAnchor?.segmentIndex == null) endedAudioOffsetMs = null;
+              } else {
+                const maxDur = maxDurationForSegment(seg);
+                if (segmentOffsetMs !== null && (segmentOffsetMs < 0 || (maxDur !== null && segmentOffsetMs > maxDur))) {
+                  addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的分片内偏移 ${segmentOffsetMs}ms 超出范围`);
+                  segmentOffsetMs = null;
+                  audioOffsetMs = null;
+                }
+                if (audioOffsetMs !== null && typeof enc.audioAnchor.monotonicTimeSec === "number") {
+                  if (audioOffsetMs < seg.startedOffsetMs || (maxDur !== null && audioOffsetMs > seg.startedOffsetMs + maxDur)) {
+                    addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的音频时间偏移 ${audioOffsetMs}ms 超出范围`);
+                    audioOffsetMs = null;
+                  }
+                }
+              }
+            } else if (audioOffsetMs !== null && audioOffsetMs < 0) {
+              addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的音频偏移不能为负`);
+              segmentOffsetMs = null;
+              audioOffsetMs = null;
+            }
+          } else if (audioOffsetMs !== null && audioOffsetMs < 0) {
+            addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的音频偏移不能为负`);
+            audioOffsetMs = null;
+          }
+
+          if (endedAudioOffsetMs !== null && enc.endedAudioAnchor) {
+            if (enc.endedAudioAnchor.segmentIndex != null) {
+              const endSeg = Number.isInteger(enc.endedAudioAnchor.segmentIndex)
+                ? segmentByIndex.get(enc.endedAudioAnchor.segmentIndex)
+                : undefined;
+              if (!endSeg) {
+                addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的结束音频分片索引 ${String(enc.endedAudioAnchor.segmentIndex)} 不存在`);
+                endedAudioOffsetMs = null;
+              } else {
+                const endMaxDur = maxDurationForSegment(endSeg);
+                if (typeof enc.endedAudioAnchor.offsetSec === "number") {
+                  const endSegOff = Math.round(enc.endedAudioAnchor.offsetSec * 1000);
+                  if (endSegOff < 0 || (endMaxDur !== null && endSegOff > endMaxDur)) {
+                    addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的结束分片偏移 ${endSegOff}ms 超出范围`);
+                    endedAudioOffsetMs = null;
+                  }
+                }
+                if (endedAudioOffsetMs !== null && typeof enc.endedAudioAnchor.monotonicTimeSec === "number") {
+                  if (endedAudioOffsetMs < endSeg.startedOffsetMs || (endMaxDur !== null && endedAudioOffsetMs > endSeg.startedOffsetMs + endMaxDur)) {
+                    addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的结束音频偏移 ${endedAudioOffsetMs}ms 超出范围`);
+                    endedAudioOffsetMs = null;
+                  }
+                }
+              }
+            } else if (typeof enc.endedAudioAnchor.monotonicTimeSec === "number") {
+              if (dbSegments.length === 0) {
+                addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 缺少对应录音分片`);
+                endedAudioOffsetMs = null;
+              } else {
+                const matchingSeg = dbSegments.find((s) => {
+                  const maxDur = maxDurationForSegment(s);
+                  return endedAudioOffsetMs! >= s.startedOffsetMs && (maxDur === null || endedAudioOffsetMs! <= s.startedOffsetMs + maxDur);
+                });
+                if (!matchingSeg) {
+                  addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的结束音频偏移 ${endedAudioOffsetMs}ms 超出范围`);
+                  endedAudioOffsetMs = null;
+                } else if (typeof enc.endedAudioAnchor.offsetSec === "number") {
+                  const endSegOff = Math.round(enc.endedAudioAnchor.offsetSec * 1000);
+                  const maxDur = maxDurationForSegment(matchingSeg);
+                  if (endSegOff < 0 || (maxDur !== null && endSegOff > maxDur)) {
+                    addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的结束分片偏移 ${endSegOff}ms 超出范围`);
+                    endedAudioOffsetMs = null;
+                  }
+                }
+              }
+            } else if (typeof enc.endedAudioAnchor.offsetSec === "number") {
+              const startSeg = segmentIndex !== null ? segmentByIndex.get(segmentIndex) : undefined;
+              const startMax = startSeg ? maxDurationForSegment(startSeg) : null;
+              if (!startSeg || endedAudioOffsetMs < 0 || (startMax !== null && endedAudioOffsetMs > startMax)) {
+                addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的结束音频偏移 ${endedAudioOffsetMs}ms 超出范围`);
+                endedAudioOffsetMs = null;
+              }
+            }
+            if (endedAudioOffsetMs !== null && audioOffsetMs !== null && endedAudioOffsetMs < audioOffsetMs) {
+              addConflict("audio_anchor_out_of_bounds", enc.id, `巡堂记录 ${enc.id} 的结束音频偏移早于开始偏移`);
+              endedAudioOffsetMs = null;
+            }
+          }
+
           const local = sid ? localStudentById.get(sid) : undefined;
           const data = {
             sourceRevision: revision, deletedAt: enc.deletedAt ?? null, endedAt: enc.endedAt ?? null,
             recordingId: recordingId ?? old?.recordingId ?? null,
-            audioOffsetMs: toAnchorMs(enc.audioAnchor, enc.audioOffsetSec),
-            endedAudioOffsetMs: toAnchorMs(enc.endedAudioAnchor),
-            segmentIndex: enc.audioAnchor?.segmentIndex ?? null,
-            segmentOffsetMs: toAnchorMs(null, enc.audioAnchor?.offsetSec),
+            audioOffsetMs,
+            endedAudioOffsetMs,
+            segmentIndex,
+            segmentOffsetMs,
             knowledgePointName: enc.knowledgePointNameSnapshot?.trim() || null,
           };
           await tx.stepElementEncounter.upsert({ where, update: data, create: {
-            ...key, ...data, studentId, occurredAt, assignmentId: enc.assignmentId,
+            ...key, ...data, studentId, occurredAt, assignmentId: enc.assignmentId ?? resolvedAssignment?.assignmentId ?? null,
             studentNumber: local?.studentNumber, studentName: local?.name, stepSessionId: entry.sessionId, transferId,
-            elementNumber: card?.atomicNumber ?? enc.elementNumber ?? 0,
-            elementSymbol: card?.symbol ?? enc.elementSymbol ?? "?", elementName: enc.elementName ?? "",
-            action: enc.action ?? "marked", cardUid: enc.cardUid ?? card?.cardId,
+            elementNumber: resolvedAssignment?.atomicNumber ?? enc.elementNumber ?? 0,
+            elementSymbol: resolvedAssignment?.symbol ?? enc.elementSymbol ?? "?", elementName: enc.elementName ?? "",
+            action: enc.action ?? "marked", cardUid: enc.cardUid ?? resolvedAssignment?.cardId,
           } });
           if (!enc.deletedAt) encountersIngested++;
         }
       });
     }
 
+    const warning = conflicts.length > 0
+      ? Array.from(new Set(conflicts.map((c) => c.message))).join("；")
+      : undefined;
     results.push({
       stepSessionId: entry.sessionId,
       stSessionId,
@@ -369,6 +665,7 @@ export async function ingestStepUsbBundleDir(
       recordingId,
       audioSegmentsIngested,
       encountersIngested,
+      conflicts,
       ...(warning ? { warning } : {}),
     });
   }
