@@ -78,3 +78,71 @@ test("离线导入后，无学生作答也能检索题目、答案和配图", as
   await expect(page.getByText(/页码未知/).last()).toBeVisible();
   await expect(page.getByAltText(/题目原图或配图/)).toHaveJSProperty("naturalWidth", 22);
 });
+
+test("逐题矩阵按学生筛选、生成受控 sel_ 引用并解析范围与口径", async ({ page, request }, info) => {
+  assertSafeTestDatabaseUrl();
+  const db = createClient({ url: process.env.DATABASE_URL! });
+  const id = "test-matrix-sel-" + info.project.name;
+  const versionId = id + "-v1";
+  let createdSelectionId = "";
+  try {
+    await db.batch([
+      { sql: "INSERT INTO Question (id,currentVersionId,updatedAt) VALUES (?,?,CURRENT_TIMESTAMP)", args: [id, versionId] },
+      { sql: "INSERT INTO QuestionVersion (id,questionId,versionNumber,changeKind,stemText,createdBy) VALUES (?,?,1,'initial_capture','合成选区测试题：离子方程式书写','teacher')", args: [versionId, id] },
+      {
+        sql: `INSERT INTO StudentQuestionResponse
+          (id,idempotencyKey,questionId,questionVersionId,studentId,classId,sessionId,occurredAt,submissionStatus,assistLevel,outcome,classification,initialAnswerText,updatedAt)
+          VALUES (?,?,?,?,?,?,?,'2026-07-01','submitted','prompted','correct','prompted_correct','合成首答：未配平',CURRENT_TIMESTAMP)`,
+        args: [id + "-r1", id + "-r1", id, versionId, TEST_FIXTURE.students[0].id, TEST_FIXTURE.class.id, TEST_FIXTURE.sessions[0].id],
+      },
+      {
+        sql: `INSERT INTO StudentQuestionResponse
+          (id,idempotencyKey,questionId,questionVersionId,studentId,classId,sessionId,occurredAt,submissionStatus,assistLevel,outcome,classification,initialAnswerText,updatedAt)
+          VALUES (?,?,?,?,?,?,?,'2026-07-01','submitted','independent','correct','independent_correct','合成首答：完全正确',CURRENT_TIMESTAMP)`,
+        args: [id + "-r2", id + "-r2", id, versionId, TEST_FIXTURE.students[1].id, TEST_FIXTURE.class.id, TEST_FIXTURE.sessions[0].id],
+      },
+    ], "write");
+
+    await page.goto("/questions");
+    await page.getByLabel("按题目筛选").selectOption(id);
+    await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[0].name })).toHaveCount(1);
+    await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[1].name })).toHaveCount(1);
+
+    await page.getByLabel("按学生筛选").selectOption(TEST_FIXTURE.students[0].id);
+    await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[0].name })).toHaveCount(1);
+    await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[1].name })).toHaveCount(0);
+
+    await page.getByLabel("引用统计口径").selectOption("assigned");
+    await page.getByRole("button", { name: "生成引用 (sel_)" }).click();
+
+    const codeLocator = page.locator("code", { hasText: /^sel_[A-Za-z0-9]+$/ });
+    await expect(codeLocator).toBeVisible();
+    createdSelectionId = (await codeLocator.textContent())!.trim();
+    await expect(page.getByText("1 人 × 1 题")).toBeVisible();
+
+    const resolveRes = await request.get(`/api/questions/selections/${createdSelectionId}`);
+    expect(resolveRes.ok()).toBe(true);
+    const resolved = await resolveRes.json();
+    expect(resolved.selectionId).toBe(createdSelectionId);
+    expect(resolved.reportKind).toBe("question_response_matrix");
+    expect(resolved.denominatorMode).toBe("assigned");
+    expect(resolved.selectedStudentIds).toEqual([TEST_FIXTURE.students[0].id]);
+    expect(resolved.selectedQuestionIds).toEqual([id]);
+    expect(resolved.filters.studentIds).toEqual([TEST_FIXTURE.students[0].id]);
+    expect(resolved.originalSnapshot.rows).toHaveLength(1);
+    expect(resolved.originalSnapshot.rows[0].studentId).toBe(TEST_FIXTURE.students[0].id);
+    expect(resolved.currentSnapshot.summary.classificationCounts.prompted_correct).toBe(1);
+    expect(resolved.currentSnapshot.summary.classificationCounts.independent_correct).toBe(0);
+    expect(resolved.dataChangedSinceSnapshot).toBe(false);
+
+    const rejectedRes = await request.get(`/api/questions/selections/${createdSelectionId}?authorizedStudentIds=${TEST_FIXTURE.students[1].id}`);
+    expect(rejectedRes.status()).toBe(400);
+  } finally {
+    if (createdSelectionId) {
+      await db.execute({ sql: "DELETE FROM ReportSelectionSnapshot WHERE id=?", args: [createdSelectionId] });
+    }
+    await db.execute({ sql: "DELETE FROM StudentQuestionResponse WHERE questionId=?", args: [id] });
+    await db.execute({ sql: "DELETE FROM Question WHERE id=?", args: [id] });
+    db.close();
+  }
+});
