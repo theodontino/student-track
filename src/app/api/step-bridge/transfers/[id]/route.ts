@@ -4,7 +4,7 @@ import { getStepBridgeTransfer } from "@/services/step-direct-bridge-service";
 
 export async function GET(
   _request: NextRequest,
-  context: RouteContext<"/api/step-bridge/transfers/[id]">,
+  context: { params: Promise<{ id: string }> },
 ) {
   try {
     const { id } = await context.params;

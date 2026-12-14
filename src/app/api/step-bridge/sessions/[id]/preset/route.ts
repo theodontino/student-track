@@ -7,7 +7,7 @@ import {
 
 export async function GET(
   _request: NextRequest,
-  context: RouteContext<"/api/step-bridge/sessions/[id]/preset">,
+  context: { params: Promise<{ id: string }> },
 ) {
   try {
     const { id } = await context.params;
@@ -19,7 +19,7 @@ export async function GET(
 
 export async function POST(
   _request: NextRequest,
-  context: RouteContext<"/api/step-bridge/sessions/[id]/preset">,
+  context: { params: Promise<{ id: string }> },
 ) {
   try {
     const { id } = await context.params;
