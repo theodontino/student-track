@@ -4,9 +4,13 @@ import { decodeBase64Strict } from "@/lib/question-bank/route-helpers";
 import { prisma } from "@/lib/prisma";
 import {
   StudentAnswerLeakError,
+  addQuestionAnnotation,
+  batchAnnotateQuestions,
   captureQuestionFromMaterial,
+  confirmQuestionAnnotation,
   confirmQuestionCaptureRegions,
   ingestSourceMaterial,
+  listQuestionAnnotations,
   reviseQuestionVersion,
 } from "@/services/question-capture-service";
 import {
@@ -20,6 +24,8 @@ import {
   queryQuestions,
   recordQuestionResponses,
   removeShortlistedQuestion,
+  reorderSessionShortlist,
+  replaceShortlistedQuestion,
   shortlistQuestionForSession,
 } from "@/services/question-response-service";
 import { ServiceError } from "@/services/service-error";
@@ -32,12 +38,18 @@ export type QuestionBankAgentOperation = Extract<
       | "capture_question"
       | "confirm_capture_region"
       | "revise_question_version"
+      | "annotate_question"
+      | "batch_annotate_questions"
+      | "confirm_question_annotation"
+      | "list_question_annotations"
       | "record_question_responses"
       | "query_questions"
       | "get_question_detail"
       | "shortlist_question"
       | "get_session_shortlist"
       | "remove_shortlist_item"
+      | "reorder_shortlist"
+      | "replace_shortlist_item"
       | "get_question_matrix"
       | "create_report_selection"
       | "resolve_report_selection";
@@ -168,6 +180,66 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
         return completed(input.operation, result, ["get_question_detail", "query_questions"]);
       }
 
+      case "annotate_question": {
+        const annotation = await addQuestionAnnotation({
+          questionId: input.questionId,
+          dimension: input.dimension,
+          tag: input.tag,
+          description: input.description,
+          evidence: input.evidence,
+          targetPart: input.targetPart,
+          source: input.source,
+          supersedesId: input.supersedesId,
+        });
+        await audit(input.operation, "QuestionAnnotation", annotation.id);
+        return completed(input.operation, { annotation }, [
+          "list_question_annotations",
+          "confirm_question_annotation",
+          "query_questions",
+        ]);
+      }
+
+      case "batch_annotate_questions": {
+        const result = await batchAnnotateQuestions(input.items);
+        if (result.summary.createdCount > 0) {
+          await audit(input.operation, "QuestionAnnotation", result.receipts[0]?.annotationId ?? "batch");
+        }
+        return completed(input.operation, result, [
+          "list_question_annotations",
+          "confirm_question_annotation",
+          "query_questions",
+        ]);
+      }
+
+      case "confirm_question_annotation": {
+        const result = await confirmQuestionAnnotation({
+          annotationId: input.annotationId,
+          teacherTag: input.teacherTag,
+          teacherDescription: input.teacherDescription,
+          teacherEvidence: input.teacherEvidence,
+          teacherTargetPart: input.teacherTargetPart,
+        });
+        await audit(input.operation, "QuestionAnnotation", result.annotation.id);
+        return completed(input.operation, result, [
+          "list_question_annotations",
+          "query_questions",
+        ]);
+      }
+
+      case "list_question_annotations": {
+        const result = await listQuestionAnnotations({
+          questionId: input.questionId,
+          dimension: input.dimension,
+          source: input.source,
+          activeOnly: input.activeOnly,
+        });
+        return completed(input.operation, result, [
+          "confirm_question_annotation",
+          "annotate_question",
+          "query_questions",
+        ]);
+      }
+
       case "record_question_responses": {
         const mappedItems = input.items.map((item, idx) => {
           const { initialImageBase64, revisedImageBase64, ...rest } = item;
@@ -250,6 +322,28 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
         });
         await audit(input.operation, "LessonQuestionShortlistItem", item.id);
         return completed(input.operation, { item }, ["get_session_shortlist"]);
+      }
+
+      case "reorder_shortlist": {
+        const shortlist = await reorderSessionShortlist({
+          targetSessionId: input.targetSessionId,
+          orderedQuestionIds: input.orderedQuestionIds,
+        });
+        await audit(input.operation, "LessonQuestionShortlistItem", input.targetSessionId);
+        return completed(input.operation, shortlist, ["get_session_shortlist", "replace_shortlist_item"]);
+      }
+
+      case "replace_shortlist_item": {
+        const shortlist = await replaceShortlistedQuestion({
+          targetSessionId: input.targetSessionId,
+          removeQuestionId: input.removeQuestionId,
+          newQuestionId: input.newQuestionId,
+          pinnedVersionId: input.pinnedVersionId,
+          selectionReason: input.selectionReason,
+          selectionSourceRef: input.selectionSourceRef,
+        });
+        await audit(input.operation, "LessonQuestionShortlistItem", input.targetSessionId);
+        return completed(input.operation, shortlist, ["get_session_shortlist", "reorder_shortlist"]);
       }
 
       case "get_question_matrix": {

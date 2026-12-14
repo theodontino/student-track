@@ -13,6 +13,7 @@ import {
   ResponseClassificationSchema,
   SourceKindSchema,
   SubmissionStatusSchema,
+  type AnnotationSource,
   type AssistLevel,
   type Outcome,
   type PromptEntry,
@@ -488,6 +489,8 @@ function mapAnnotationDto(row: {
   };
 }
 
+export type PrerequisiteVerificationMode = "any_active" | "teacher_only";
+
 export interface QueryQuestionsFilters {
   questionId?: string;
   classId?: string;
@@ -506,8 +509,40 @@ export interface QueryQuestionsFilters {
   searchText?: string;
   excludeUsedForStudentIds?: string[];
   excludeSessionIds?: string[];
+  materialIds?: string[];
+  requiredTags?: string[];
+  excludedKnowledgeTags?: string[];
+  requireVerifiedPrerequisites?: boolean;
+  verificationMode?: PrerequisiteVerificationMode;
+  targetCount?: number;
   limit?: number;
   offset?: number;
+}
+
+export interface UnverifiedQuestionItem {
+  questionId: string;
+  subject: string;
+  level: string;
+  currentVersionId: string | null;
+  stemText: string | null;
+  appearances: QuestionSourceAppearanceDto[];
+  annotations: QuestionAnnotationDto[];
+  reason: "missing_prerequisite_verification";
+  missingDimensions: string[];
+}
+
+export interface QueryQuestionsShortfall {
+  requested: number;
+  matched: number;
+  gap: number;
+  reason: string;
+}
+
+export interface QueryQuestionsExcludedSummary {
+  byUsage: number;
+  byKnowledgeExclusion: number;
+  outsideMaterials: number;
+  unverified: number;
 }
 
 export interface ResponseEvidenceLocator {
@@ -594,6 +629,24 @@ export interface QuestionQueryItem {
       initialLocator: unknown;
       revisedImageAssetId: string | null;
     }>;
+  };
+  selectionEvidence: {
+    matchedTags: string[];
+    verifiedPrerequisites: Array<{
+      tag: string;
+      dimension: string;
+      source: AnnotationSource;
+      evidence: string | null;
+    }>;
+    materialAppearances: Array<{
+      materialId: string;
+      materialTitle: string;
+      questionNo: string;
+      pageStart: number | null;
+      pageEnd: number | null;
+    }>;
+    usageCount: number;
+    usedByExcludedStudents: boolean;
   };
 }
 
@@ -745,9 +798,115 @@ const visibleResponses: Prisma.StudentQuestionResponseWhereInput = {
   ],
 };
 
+const PREREQUISITE_DIMENSIONS = new Set([
+  "prerequisite_knowledge",
+  "prerequisite",
+  "knowledge",
+  "knowledge_point",
+  "前置知识",
+  "前置知识点",
+  "知识点",
+]);
+
+function normalizeTagText(value: string): string {
+  return value.trim().normalize("NFKC").toLowerCase();
+}
+
+function normalizeFilterStrings(values?: string[]): string[] | undefined {
+  const cleaned = (values ?? []).map((v) => v.trim()).filter(Boolean);
+  return cleaned.length > 0 ? Array.from(new Set(cleaned)) : undefined;
+}
+
+function isPrerequisiteDimension(dimension: string): boolean {
+  return PREREQUISITE_DIMENSIONS.has(normalizeTagText(dimension));
+}
+
+function tagMatches(candidateTag: string, targetTag: string): boolean {
+  const normCandidate = normalizeTagText(candidateTag);
+  const normTarget = normalizeTagText(targetTag);
+  return Boolean(normTarget) && (normCandidate === normTarget || normCandidate.includes(normTarget));
+}
+
+function currentVersionTextPool(version: {
+  sharedStemText: string | null;
+  stemText: string;
+  optionsJson: string;
+  analysisText: string | null;
+} | null): string[] {
+  if (!version) return [];
+  const options = safeParseJson<string[]>(version.optionsJson, []);
+  return [
+    version.sharedStemText ?? "",
+    version.stemText,
+    ...options,
+    version.analysisText ?? "",
+  ];
+}
+
+function hasExcludedKnowledge(
+  activeAnnotations: Array<{ tag: string }>,
+  currentVersion: {
+    sharedStemText: string | null;
+    stemText: string;
+    optionsJson: string;
+    analysisText: string | null;
+  } | null,
+  excludedKnowledgeTags?: string[],
+): boolean {
+  if (!excludedKnowledgeTags || excludedKnowledgeTags.length === 0) return false;
+  const textPool = currentVersionTextPool(currentVersion).map(normalizeTagText);
+  return excludedKnowledgeTags.some((excl) => {
+    const normExcl = normalizeTagText(excl);
+    if (!normExcl) return false;
+    if (activeAnnotations.some((ann) => tagMatches(ann.tag, excl))) return true;
+    return textPool.some((text) => text.includes(normExcl));
+  });
+}
+
+function questionTextOrTagsOverlap(
+  activeAnnotations: Array<{ tag: string }>,
+  currentVersion: {
+    sharedStemText: string | null;
+    stemText: string;
+    optionsJson: string;
+    analysisText: string | null;
+  } | null,
+  requiredTags?: string[],
+): boolean {
+  if (!requiredTags || requiredTags.length === 0) return true;
+  const textPool = currentVersionTextPool(currentVersion).map(normalizeTagText);
+  return requiredTags.some((req) => {
+    const normReq = normalizeTagText(req);
+    if (!normReq) return false;
+    if (activeAnnotations.some((ann) => tagMatches(ann.tag, req))) return true;
+    return textPool.some((text) => text.includes(normReq));
+  });
+}
+
+function buildShortfallReason(
+  summary: QueryQuestionsExcludedSummary,
+  matched: number,
+  requested: number,
+): string {
+  const parts: string[] = [];
+  if (summary.byUsage > 0) parts.push(`已做题排除 ${summary.byUsage} 道`);
+  if (summary.byKnowledgeExclusion > 0) parts.push(`知识点硬排除 ${summary.byKnowledgeExclusion} 道`);
+  if (summary.unverified > 0) parts.push(`缺少前置知识校验 ${summary.unverified} 道`);
+  if (summary.outsideMaterials > 0) parts.push(`指定材料范围外 ${summary.outsideMaterials} 道`);
+  const detail = parts.length > 0 ? `；${parts.join("、")}` : "";
+  return `符合硬排除与校验条件的题目共 ${matched} 道，低于目标 ${requested} 道（缺口 ${requested - matched} 道）${detail}`;
+}
+
 export async function queryQuestions(
   filters: QueryQuestionsFilters = {},
-): Promise<{ total: number; items: QuestionQueryItem[] }> {
+): Promise<{
+  total: number;
+  items: QuestionQueryItem[];
+  questions: QuestionQueryItem[];
+  unverifiedQuestions: UnverifiedQuestionItem[];
+  shortfall: QueryQuestionsShortfall | null;
+  excludedSummary: QueryQuestionsExcludedSummary;
+}> {
   const classIds = mergeIdList(filters.classId, filters.classIds);
   const studentIds = mergeIdList(filters.studentId, filters.studentIds);
   const sessionIds = mergeIdList(filters.sessionId, filters.sessionIds);
@@ -761,6 +920,12 @@ export async function queryQuestions(
 
   const excludeUsedForStudentIds = mergeIdList(undefined, filters.excludeUsedForStudentIds);
   const excludeSessionIds = mergeIdList(undefined, filters.excludeSessionIds);
+  const materialIds = normalizeFilterStrings(filters.materialIds);
+  const requiredTags = normalizeFilterStrings(filters.requiredTags);
+  const excludedKnowledgeTags = normalizeFilterStrings(filters.excludedKnowledgeTags);
+  const requireVerifiedPrerequisites = filters.requireVerifiedPrerequisites
+    ?? Boolean(excludedKnowledgeTags && excludedKnowledgeTags.length > 0);
+  const verificationMode: PrerequisiteVerificationMode = filters.verificationMode ?? "any_active";
   const searchNeedle = filters.searchText?.trim().normalize("NFKC").toLowerCase() ?? "";
 
   const excludedQuestionIds = new Set<string>();
@@ -847,7 +1012,6 @@ export async function queryQuestions(
       ...(filters.questionId ? { id: filters.questionId } : {}),
       ...(filters.subject ? { subject: filters.subject } : {}),
       ...(filters.level ? { level: filters.level } : {}),
-      ...(excludedQuestionIds.size > 0 ? { id: { notIn: Array.from(excludedQuestionIds) } } : {}),
       ...(hasAnyResponseFilter
         ? {
           responses: {
@@ -866,6 +1030,7 @@ export async function queryQuestions(
       versions: { orderBy: { versionNumber: "asc" } },
       appearances: { include: { material: true }, orderBy: { createdAt: "asc" } },
       annotations: { where: { isActive: true }, orderBy: { createdAt: "asc" } },
+      _count: { select: { usageRecords: true } },
       responses: {
         where: responseScopeWhere,
         include: {
@@ -890,7 +1055,7 @@ export async function queryQuestions(
     orderBy: { createdAt: "desc" },
   });
 
-  const filteredQuestions = searchNeedle
+  const textFilteredQuestions = searchNeedle
     ? questions.filter((q) => {
       const versionTexts = q.versions.flatMap((v) => [
         v.sharedStemText ?? "",
@@ -909,11 +1074,97 @@ export async function queryQuestions(
     })
     : questions;
 
-  const offset = Math.max(0, filters.offset ?? 0);
-  const limit = Math.min(200, Math.max(1, filters.limit ?? 50));
-  const paged = filteredQuestions.slice(offset, offset + limit);
+  const excludedSummary: QueryQuestionsExcludedSummary = {
+    byUsage: 0,
+    byKnowledgeExclusion: 0,
+    outsideMaterials: 0,
+    unverified: 0,
+  };
+  const unverifiedQuestions: UnverifiedQuestionItem[] = [];
+  const qualifiedQuestions: Array<{
+    row: (typeof textFilteredQuestions)[number];
+    matchedTags: string[];
+    verifiedPrerequisites: Array<{
+      tag: string;
+      dimension: string;
+      source: AnnotationSource;
+      evidence: string | null;
+    }>;
+  }> = [];
 
-  const items: QuestionQueryItem[] = paged.map((q) => {
+  for (const q of textFilteredQuestions) {
+    const currentRow = q.currentVersionId
+      ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
+      : q.versions.at(-1) ?? null;
+    const activeAnnotations = q.annotations;
+    const matchedTags = requiredTags
+      ? requiredTags.filter((req) => activeAnnotations.some((ann) => tagMatches(ann.tag, req)))
+      : [];
+    const matchesAllRequiredTags = !requiredTags || matchedTags.length === requiredTags.length;
+
+    const inMaterials = !materialIds || q.appearances.some((app) => materialIds.includes(app.materialId));
+    if (!inMaterials) {
+      if (!requiredTags || matchesAllRequiredTags) {
+        excludedSummary.outsideMaterials += 1;
+      }
+      continue;
+    }
+
+    if (excludedQuestionIds.has(q.id)) {
+      excludedSummary.byUsage += 1;
+      continue;
+    }
+
+    if (hasExcludedKnowledge(activeAnnotations, currentRow, excludedKnowledgeTags)) {
+      excludedSummary.byKnowledgeExclusion += 1;
+      continue;
+    }
+
+    const verificationPool = verificationMode === "teacher_only"
+      ? activeAnnotations.filter((a) => a.source === "teacher")
+      : activeAnnotations;
+    const verifiedPrerequisites = verificationPool
+      .filter((a) => isPrerequisiteDimension(a.dimension))
+      .map((a) => ({
+        tag: a.tag,
+        dimension: a.dimension,
+        source: AnnotationSourceSchema.parse(a.source),
+        evidence: a.evidence,
+      }));
+    const hasVerifiedPrerequisites = verifiedPrerequisites.length > 0;
+
+    if (requireVerifiedPrerequisites && !hasVerifiedPrerequisites) {
+      if (matchesAllRequiredTags || questionTextOrTagsOverlap(activeAnnotations, currentRow, requiredTags)) {
+        excludedSummary.unverified += 1;
+        unverifiedQuestions.push({
+          questionId: q.id,
+          subject: q.subject,
+          level: q.level,
+          currentVersionId: q.currentVersionId,
+          stemText: currentRow?.stemText ?? null,
+          appearances: q.appearances.map(mapAppearanceDto),
+          annotations: activeAnnotations.map(mapAnnotationDto),
+          reason: "missing_prerequisite_verification",
+          missingDimensions: ["prerequisite_knowledge"],
+        });
+      }
+      continue;
+    }
+
+    if (!matchesAllRequiredTags) {
+      continue;
+    }
+
+    qualifiedQuestions.push({ row: q, matchedTags, verifiedPrerequisites });
+  }
+
+  const offset = Math.max(0, filters.offset ?? 0);
+  const limit = filters.targetCount !== undefined
+    ? Math.min(200, Math.max(1, filters.targetCount))
+    : Math.min(200, Math.max(1, filters.limit ?? 50));
+  const paged = qualifiedQuestions.slice(offset, offset + limit);
+
+  const items: QuestionQueryItem[] = paged.map(({ row: q, matchedTags, verifiedPrerequisites }) => {
     const currentRow = q.currentVersionId
       ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
       : q.versions.at(-1) ?? null;
@@ -958,10 +1209,40 @@ export async function queryQuestions(
           revisedImageAssetId: r.originalLayer.revisedImageAssetId,
         })),
       },
+      selectionEvidence: {
+        matchedTags,
+        verifiedPrerequisites,
+        materialAppearances: appearances.map((a) => ({
+          materialId: a.materialId,
+          materialTitle: a.materialTitle,
+          questionNo: a.questionNo,
+          pageStart: a.pageStart,
+          pageEnd: a.pageEnd,
+        })),
+        usageCount: q._count.usageRecords,
+        usedByExcludedStudents: excludedQuestionIds.has(q.id),
+      },
     };
   });
 
-  return { total: filteredQuestions.length, items };
+  const shortfall: QueryQuestionsShortfall | null = filters.targetCount !== undefined
+    && qualifiedQuestions.length < filters.targetCount
+    ? {
+      requested: filters.targetCount,
+      matched: qualifiedQuestions.length,
+      gap: filters.targetCount - qualifiedQuestions.length,
+      reason: buildShortfallReason(excludedSummary, qualifiedQuestions.length, filters.targetCount),
+    }
+    : null;
+
+  return {
+    total: qualifiedQuestions.length,
+    items,
+    questions: items,
+    unverifiedQuestions,
+    shortfall,
+    excludedSummary,
+  };
 }
 
 export interface QuestionDetailResponseItem extends QuestionResponseView {
@@ -1136,10 +1417,37 @@ export interface ShortlistItemDto {
   questionId: string;
   pinnedVersionId: string | null;
   status: "shortlisted" | "removed";
+  sortOrder: number;
   selectionReason: string | null;
   selectionSourceRef: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+function mapShortlistItemDto(row: {
+  id: string;
+  targetSessionId: string;
+  questionId: string;
+  pinnedVersionId: string | null;
+  status: string;
+  sortOrder: number;
+  selectionReason: string | null;
+  selectionSourceRef: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}): ShortlistItemDto {
+  return {
+    id: row.id,
+    targetSessionId: row.targetSessionId,
+    questionId: row.questionId,
+    pinnedVersionId: row.pinnedVersionId,
+    status: row.status as "shortlisted" | "removed",
+    sortOrder: row.sortOrder,
+    selectionReason: row.selectionReason,
+    selectionSourceRef: row.selectionSourceRef,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
 }
 
 async function computeQuestionSeenSummary(
@@ -1318,27 +1626,52 @@ export async function shortlistQuestionForSession(input: {
     }
   }
 
-  const upserted = await prisma.lessonQuestionShortlistItem.upsert({
-    where: {
-      targetSessionId_questionId: {
+  const upserted = await prisma.$transaction(async (tx) => {
+    const existing = await tx.lessonQuestionShortlistItem.findUnique({
+      where: {
+        targetSessionId_questionId: {
+          targetSessionId: session.id,
+          questionId: question.id,
+        },
+      },
+      select: { id: true, status: true, sortOrder: true },
+    });
+
+    let nextSortOrder: number;
+    if (existing && existing.status === "shortlisted" && existing.sortOrder > 0) {
+      nextSortOrder = existing.sortOrder;
+    } else {
+      const agg = await tx.lessonQuestionShortlistItem.aggregate({
+        where: { targetSessionId: session.id, status: "shortlisted" },
+        _max: { sortOrder: true },
+      });
+      nextSortOrder = (agg._max.sortOrder ?? 0) + 1;
+    }
+
+    return tx.lessonQuestionShortlistItem.upsert({
+      where: {
+        targetSessionId_questionId: {
+          targetSessionId: session.id,
+          questionId: question.id,
+        },
+      },
+      create: {
         targetSessionId: session.id,
         questionId: question.id,
+        pinnedVersionId,
+        status: "shortlisted",
+        sortOrder: nextSortOrder,
+        selectionReason: input.selectionReason ?? null,
+        selectionSourceRef: input.selectionSourceRef ?? null,
       },
-    },
-    create: {
-      targetSessionId: session.id,
-      questionId: question.id,
-      pinnedVersionId,
-      status: "shortlisted",
-      selectionReason: input.selectionReason ?? null,
-      selectionSourceRef: input.selectionSourceRef ?? null,
-    },
-    update: {
-      pinnedVersionId,
-      status: "shortlisted",
-      selectionReason: input.selectionReason ?? null,
-      selectionSourceRef: input.selectionSourceRef ?? null,
-    },
+      update: {
+        pinnedVersionId,
+        status: "shortlisted",
+        sortOrder: nextSortOrder,
+        selectionReason: input.selectionReason ?? null,
+        selectionSourceRef: input.selectionSourceRef ?? null,
+      },
+    });
   });
 
   const [seenSummary, actualUsageCount] = await Promise.all([
@@ -1347,38 +1680,32 @@ export async function shortlistQuestionForSession(input: {
   ]);
 
   return {
-    item: {
-      id: upserted.id,
-      targetSessionId: upserted.targetSessionId,
-      questionId: upserted.questionId,
-      pinnedVersionId: upserted.pinnedVersionId,
-      status: upserted.status as "shortlisted" | "removed",
-      selectionReason: upserted.selectionReason,
-      selectionSourceRef: upserted.selectionSourceRef,
-      createdAt: upserted.createdAt.toISOString(),
-      updatedAt: upserted.updatedAt.toISOString(),
-    },
+    item: mapShortlistItemDto(upserted),
     seenSummary,
     actualUsageCount,
   };
 }
 
-export async function getSessionQuestionShortlist(targetSessionId: string): Promise<{
+export interface SessionQuestionShortlistEntry {
+  item: ShortlistItemDto;
+  question: {
+    id: string;
+    subject: string;
+    level: string;
+    currentVersionId: string | null;
+    stemText: string | null;
+    appearances: QuestionSourceAppearanceDto[];
+  };
+  seenSummary: StudentQuestionSeenEntry[];
+  actualUsageCount: number;
+}
+
+export interface SessionQuestionShortlistView {
   targetSessionId: string;
-  items: Array<{
-    item: ShortlistItemDto;
-    question: {
-      id: string;
-      subject: string;
-      level: string;
-      currentVersionId: string | null;
-      stemText: string | null;
-      appearances: QuestionSourceAppearanceDto[];
-    };
-    seenSummary: StudentQuestionSeenEntry[];
-    actualUsageCount: number;
-  }>;
-}> {
+  items: SessionQuestionShortlistEntry[];
+}
+
+export async function getSessionQuestionShortlist(targetSessionId: string): Promise<SessionQuestionShortlistView> {
   const session = await prisma.classSession.findUnique({
     where: { id: targetSessionId, ...liveSession },
     select: { id: true, semesterId: true, classId: true },
@@ -1398,7 +1725,7 @@ export async function getSessionQuestionShortlist(targetSessionId: string): Prom
         },
       },
     },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
   });
 
   const items = await Promise.all(
@@ -1414,17 +1741,7 @@ export async function getSessionQuestionShortlist(targetSessionId: string): Prom
 
       const seenSummary = await computeQuestionSeenSummary(row.questionId, session);
       return {
-        item: {
-          id: row.id,
-          targetSessionId: row.targetSessionId,
-          questionId: row.questionId,
-          pinnedVersionId: row.pinnedVersionId,
-          status: row.status as "shortlisted" | "removed",
-          selectionReason: row.selectionReason,
-          selectionSourceRef: row.selectionSourceRef,
-          createdAt: row.createdAt.toISOString(),
-          updatedAt: row.updatedAt.toISOString(),
-        },
+        item: mapShortlistItemDto(row),
         question: {
           id: row.question.id,
           subject: row.question.subject,
@@ -1463,15 +1780,181 @@ export async function removeShortlistedQuestion(input: {
     data: { status: "removed" },
   });
 
+  return mapShortlistItemDto(updated);
+}
+
+export async function reorderSessionShortlist(input: {
+  targetSessionId: string;
+  orderedQuestionIds: string[];
+}): Promise<SessionQuestionShortlistView> {
+  const session = await prisma.classSession.findUnique({
+    where: { id: input.targetSessionId, ...liveSession },
+    select: { id: true },
+  });
+  if (!session) {
+    throw new ServiceError(`目标课次不存在: ${input.targetSessionId}`, 404);
+  }
+
+  const orderedIds = input.orderedQuestionIds.map((qId) => qId.trim()).filter(Boolean);
+  if (orderedIds.length !== input.orderedQuestionIds.length || new Set(orderedIds).size !== orderedIds.length) {
+    throw new ServiceError("排序题目列表包含空值或重复题目 ID", 400);
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const activeItems = await tx.lessonQuestionShortlistItem.findMany({
+      where: { targetSessionId: session.id, status: "shortlisted" },
+      select: { id: true, questionId: true },
+    });
+    const activeByQuestionId = new Map(activeItems.map((item) => [item.questionId, item.id]));
+    if (
+      activeByQuestionId.size !== orderedIds.length
+      || orderedIds.some((qId) => !activeByQuestionId.has(qId))
+    ) {
+      throw new ServiceError("排序题目列表与当前备选清单有效题目不一致，请刷新后重试", 409);
+    }
+
+    for (let idx = 0; idx < orderedIds.length; idx += 1) {
+      const itemId = activeByQuestionId.get(orderedIds[idx]!)!;
+      await tx.lessonQuestionShortlistItem.update({
+        where: { id: itemId },
+        data: { sortOrder: idx + 1 },
+      });
+    }
+  });
+
+  return getSessionQuestionShortlist(session.id);
+}
+
+export async function replaceShortlistedQuestion(input: {
+  targetSessionId: string;
+  removeQuestionId: string;
+  newQuestionId: string;
+  pinnedVersionId?: string | null;
+  selectionReason?: string | null;
+  selectionSourceRef?: string | null;
+}): Promise<SessionQuestionShortlistView & {
+  replaced: {
+    removeQuestionId: string;
+    newQuestionId: string;
+    sortOrder: number;
+  };
+}> {
+  if (input.removeQuestionId === input.newQuestionId) {
+    throw new ServiceError("替换后的题目不能与原题目相同", 400);
+  }
+  if (input.selectionSourceRef) {
+    const { resolveReportSelectionSnapshot } = await import("./question-matrix-service");
+    await resolveReportSelectionSnapshot(input.selectionSourceRef);
+  }
+
+  const [session, newQuestion] = await Promise.all([
+    prisma.classSession.findUnique({
+      where: { id: input.targetSessionId, ...liveSession },
+      select: { id: true },
+    }),
+    prisma.question.findUnique({
+      where: { id: input.newQuestionId },
+      select: { id: true, currentVersionId: true },
+    }),
+  ]);
+  if (!session) {
+    throw new ServiceError(`目标课次不存在: ${input.targetSessionId}`, 404);
+  }
+  if (!newQuestion) {
+    throw new ServiceError(`题目不存在: ${input.newQuestionId}`, 404);
+  }
+
+  const pinnedVersionId = input.pinnedVersionId ?? newQuestion.currentVersionId ?? null;
+  if (pinnedVersionId) {
+    const version = await prisma.questionVersion.findUnique({
+      where: { id: pinnedVersionId },
+      select: { id: true, questionId: true },
+    });
+    if (!version || version.questionId !== newQuestion.id) {
+      throw new ServiceError("指定版本不存在或不属于该题目", 400);
+    }
+  }
+
+  const assignedSortOrder = await prisma.$transaction(async (tx) => {
+    const removeItem = await tx.lessonQuestionShortlistItem.findUnique({
+      where: {
+        targetSessionId_questionId: {
+          targetSessionId: session.id,
+          questionId: input.removeQuestionId,
+        },
+      },
+    });
+    if (!removeItem || removeItem.status !== "shortlisted") {
+      throw new ServiceError("备选清单中未找到待替换的有效题目", 404);
+    }
+
+    const existingNew = await tx.lessonQuestionShortlistItem.findUnique({
+      where: {
+        targetSessionId_questionId: {
+          targetSessionId: session.id,
+          questionId: newQuestion.id,
+        },
+      },
+      select: { id: true, status: true },
+    });
+    if (existingNew && existingNew.status === "shortlisted") {
+      throw new ServiceError("目标替换题目已在当前备选清单中", 409);
+    }
+
+    let targetSortOrder = removeItem.sortOrder;
+    if (targetSortOrder <= 0) {
+      const orderedActive = await tx.lessonQuestionShortlistItem.findMany({
+        where: { targetSessionId: session.id, status: "shortlisted" },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+        select: { id: true },
+      });
+      const idx = orderedActive.findIndex((item) => item.id === removeItem.id);
+      targetSortOrder = idx >= 0 ? idx + 1 : 1;
+    }
+
+    const removed = await tx.lessonQuestionShortlistItem.updateMany({
+      where: { id: removeItem.id, status: "shortlisted" },
+      data: { status: "removed" },
+    });
+    if (removed.count !== 1) {
+      throw new ServiceError("原备选题目状态已变化，请刷新后重试", 409);
+    }
+
+    await tx.lessonQuestionShortlistItem.upsert({
+      where: {
+        targetSessionId_questionId: {
+          targetSessionId: session.id,
+          questionId: newQuestion.id,
+        },
+      },
+      create: {
+        targetSessionId: session.id,
+        questionId: newQuestion.id,
+        pinnedVersionId,
+        status: "shortlisted",
+        sortOrder: targetSortOrder,
+        selectionReason: input.selectionReason ?? null,
+        selectionSourceRef: input.selectionSourceRef ?? null,
+      },
+      update: {
+        pinnedVersionId,
+        status: "shortlisted",
+        sortOrder: targetSortOrder,
+        selectionReason: input.selectionReason ?? null,
+        selectionSourceRef: input.selectionSourceRef ?? null,
+      },
+    });
+
+    return targetSortOrder;
+  });
+
+  const updated = await getSessionQuestionShortlist(session.id);
   return {
-    id: updated.id,
-    targetSessionId: updated.targetSessionId,
-    questionId: updated.questionId,
-    pinnedVersionId: updated.pinnedVersionId,
-    status: updated.status as "shortlisted" | "removed",
-    selectionReason: updated.selectionReason,
-    selectionSourceRef: updated.selectionSourceRef,
-    createdAt: updated.createdAt.toISOString(),
-    updatedAt: updated.updatedAt.toISOString(),
+    ...updated,
+    replaced: {
+      removeQuestionId: input.removeQuestionId,
+      newQuestionId: newQuestion.id,
+      sortOrder: assignedSortOrder,
+    },
   };
 }

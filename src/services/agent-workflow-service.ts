@@ -216,9 +216,12 @@ export async function runAgentOperation(input: AgentOperation) {
   }
   if (input.operation === "ingest_source_material" || input.operation === "capture_question"
     || input.operation === "confirm_capture_region" || input.operation === "revise_question_version"
+    || input.operation === "annotate_question" || input.operation === "batch_annotate_questions"
+    || input.operation === "confirm_question_annotation" || input.operation === "list_question_annotations"
     || input.operation === "record_question_responses" || input.operation === "query_questions"
     || input.operation === "get_question_detail" || input.operation === "shortlist_question"
     || input.operation === "get_session_shortlist" || input.operation === "remove_shortlist_item"
+    || input.operation === "reorder_shortlist" || input.operation === "replace_shortlist_item"
     || input.operation === "get_question_matrix" || input.operation === "create_report_selection"
     || input.operation === "resolve_report_selection") {
     return runAgentQuestionBankOperation(input);

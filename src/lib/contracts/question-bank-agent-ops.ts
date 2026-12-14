@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  AnnotationSourceSchema,
   AssistLevelSchema,
   OutcomeSchema,
   PromptEntrySchema,
@@ -151,6 +152,12 @@ export const QueryQuestionsOpSchema = z.object({
   searchText: z.string().trim().min(1).max(300).optional(),
   excludeUsedForStudentIds: z.array(id).max(200).optional(),
   excludeSessionIds: z.array(id).max(50).optional(),
+  materialIds: z.array(id).max(50).optional(),
+  requiredTags: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
+  excludedKnowledgeTags: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
+  requireVerifiedPrerequisites: z.boolean().optional(),
+  verificationMode: z.enum(["any_active", "teacher_only"]).optional(),
+  targetCount: z.number().int().min(1).max(200).optional(),
   limit: z.number().int().min(1).max(200).optional(),
   offset: z.number().int().min(0).max(10000).optional(),
 });
@@ -179,6 +186,64 @@ export const RemoveShortlistItemOpSchema = z.object({
   operation: z.literal("remove_shortlist_item"),
   targetSessionId: id,
   questionId: id,
+});
+
+export const ReorderShortlistOpSchema = z.object({
+  operation: z.literal("reorder_shortlist"),
+  targetSessionId: id,
+  orderedQuestionIds: z.array(id).max(200),
+});
+
+export const ReplaceShortlistItemOpSchema = z.object({
+  operation: z.literal("replace_shortlist_item"),
+  targetSessionId: id,
+  removeQuestionId: id,
+  newQuestionId: id,
+  pinnedVersionId: id.nullable().optional(),
+  selectionReason: z.string().trim().max(2000).nullable().optional(),
+  selectionSourceRef: z.string().trim().max(200).nullable().optional(),
+});
+
+export const AnnotateQuestionOpSchema = z.object({
+  operation: z.literal("annotate_question"),
+  questionId: id,
+  dimension: z.string().trim().min(1).max(120),
+  tag: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000).nullable().optional(),
+  evidence: z.string().trim().max(2000).nullable().optional(),
+  targetPart: z.string().trim().max(200).nullable().optional(),
+  source: AnnotationSourceSchema,
+  supersedesId: id.nullable().optional(),
+});
+
+export const BatchAnnotateQuestionsOpSchema = z.object({
+  operation: z.literal("batch_annotate_questions"),
+  items: z.array(z.object({
+    questionId: id,
+    dimension: z.string().trim().min(1).max(120),
+    tag: z.string().trim().min(1).max(200),
+    description: z.string().trim().max(2000).nullable().optional(),
+    evidence: z.string().trim().max(2000).nullable().optional(),
+    targetPart: z.string().trim().max(200).nullable().optional(),
+    source: z.literal("ai").optional(),
+  }).strict()).min(1).max(200),
+});
+
+export const ConfirmQuestionAnnotationOpSchema = z.object({
+  operation: z.literal("confirm_question_annotation"),
+  annotationId: id,
+  teacherTag: z.string().trim().min(1).max(200).optional(),
+  teacherDescription: z.string().trim().max(2000).nullable().optional(),
+  teacherEvidence: z.string().trim().max(2000).nullable().optional(),
+  teacherTargetPart: z.string().trim().max(200).nullable().optional(),
+});
+
+export const ListQuestionAnnotationsOpSchema = z.object({
+  operation: z.literal("list_question_annotations"),
+  questionId: id,
+  dimension: z.string().trim().min(1).max(120).optional(),
+  source: AnnotationSourceSchema.optional(),
+  activeOnly: z.boolean().optional(),
 });
 
 export const GetQuestionMatrixOpSchema = z.object({
@@ -211,12 +276,18 @@ export const questionBankAgentOpSchemas = [
   CaptureQuestionOpSchema,
   ConfirmCaptureRegionOpSchema,
   ReviseQuestionVersionOpSchema,
+  AnnotateQuestionOpSchema,
+  BatchAnnotateQuestionsOpSchema,
+  ConfirmQuestionAnnotationOpSchema,
+  ListQuestionAnnotationsOpSchema,
   RecordQuestionResponsesOpSchema,
   QueryQuestionsOpSchema,
   GetQuestionDetailOpSchema,
   ShortlistQuestionOpSchema,
   GetSessionShortlistOpSchema,
   RemoveShortlistItemOpSchema,
+  ReorderShortlistOpSchema,
+  ReplaceShortlistItemOpSchema,
   GetQuestionMatrixOpSchema,
   CreateReportSelectionOpSchema,
   ResolveReportSelectionOpSchema,

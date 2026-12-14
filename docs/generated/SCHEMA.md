@@ -374,6 +374,7 @@ erDiagram
     TEXT questionId FK
     TEXT pinnedVersionId FK
     TEXT status
+    INTEGER sortOrder
     TEXT selectionReason
     TEXT selectionSourceRef
     DATETIME createdAt
@@ -1543,6 +1544,7 @@ erDiagram
 | `questionId` | `TEXT` | 是 | FK |
 | `pinnedVersionId` | `TEXT` | 否 | FK |
 | `status` | `TEXT` | 是 | default: 'shortlisted' |
+| `sortOrder` | `INTEGER` | 是 | default: 0 |
 | `selectionReason` | `TEXT` | 否 |  |
 | `selectionSourceRef` | `TEXT` | 否 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |

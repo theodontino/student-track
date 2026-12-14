@@ -113,12 +113,18 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `capture_question` | `materialId` | 从已录入材料按题号或区域抽取干净题面与出处定位；自动识别不可靠时返回 `needs_manual_region` 草案。 |
 | `confirm_capture_region` | `draftId`, `regions` | 一次圈选跨页或局部区域，完成手动收题并生成干净题目版本与出处。 |
 | `revise_question_version` | `questionId`, `changeKind`, `expectedVersionId` | 新增题目修订版本；历史作答仍保留其各自对应的原题版本引用。 |
+| `annotate_question` | `questionId`, `dimension`, `tag`, `source` | 添加题目结构化标注（`ai`、`teacher` 或 `classroom`），可选替代指定旧标注。 |
+| `batch_annotate_questions` | `items` | 幂等批量写入 `source: "ai"` 候选标注；严格跳过已有活跃 `teacher` 锁定的同维度同标签标注。 |
+| `confirm_question_annotation` | `annotationId` | 将活跃候选标注确认为 `teacher` 标注，写入 `supersedesId` 并将原标注置为非活跃。 |
+| `list_question_annotations` | `questionId` | 按维度、来源与活跃状态读取题目标注列表。 |
 | `record_question_responses` | `items` | 按幂等键批量记录四层分离作答（首答、提示过程、修订后作答；评分；模型诊断；教师意见），无需创建 `FeedbackPlan`。 |
-| `query_questions` | 无（按需传筛选条件） | 无计划、无内部 LLM 直接检索题库、提示后答对对比摘要与出处/原答证据位置。 |
+| `query_questions` | 无（按需传筛选条件） | 无计划、无内部 LLM 直接检索题库；支持 `materialIds`、`requiredTags`、`excludedKnowledgeTags` 硬排除、前置知识校验（显式返回 `unverifiedQuestions`）、`targetCount` 缺口说明（`shortfall`）及出处/作答证据位置。 |
 | `get_question_detail` | `questionId` | 读取题目当前版与历史版本、全部出处、按来源隔离的标注、四层作答及受控资产 ID。 |
-| `shortlist_question` | `targetSessionId`, `questionId` | 将题目加入未来课次备选清单并返回谁见过此题；不增加实际授课使用次数。 |
-| `get_session_shortlist` | `targetSessionId` | 读取目标课次的备选清单与学生已见/未查到记录状态。 |
+| `shortlist_question` | `targetSessionId`, `questionId` | 将题目加入未来课次备选清单（自动追加 `sortOrder`）并返回谁见过此题；不增加实际授课使用次数。 |
+| `get_session_shortlist` | `targetSessionId` | 按 `sortOrder` 读取目标课次的备选清单与学生已见/未查到记录状态。 |
 | `remove_shortlist_item` | `targetSessionId`, `questionId` | 从备选清单撤销题目；不删除原题、原答或历史记录。 |
+| `reorder_shortlist` | `targetSessionId`, `orderedQuestionIds` | 原子重排目标课次有效备选清单的 `sortOrder`（`1..N`），不增加实际授课使用次数。 |
+| `replace_shortlist_item` | `targetSessionId`, `removeQuestionId`, `newQuestionId` | 在原 `sortOrder` 槽位将旧备选题标为 `removed` 并换入新题；不删除原题/作答，不增加实际使用次数。 |
 | `get_question_matrix` | 无（按需传筛选条件） | 生成班级逐题作答矩阵，并严格分离“按已交”与“按已布置”两种分母及证据可信度分布。 |
 | `create_report_selection` | 无（按需传 `filters` 等） | 为当前报表选区生成可复制的 `sel_...` 短引用与数据指纹快照。 |
 | `resolve_report_selection` | `selectionId` | 在授权范围内解析 `sel_...` 引用，返回原快照、当前矩阵与自快照以来的变更摘要。 |
