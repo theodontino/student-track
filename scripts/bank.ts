@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { readFileSync, writeFileSync } from "node:fs";
 import { libraryList, libraryWrite } from "../src/services/bank-library";
-import { bankWord } from "../src/services/bank-word";
+import { bankWord, exportSessionShortlistWord } from "../src/services/bank-word";
 import { prisma } from "../src/lib/prisma";
 async function main() {
   const [op, arg, text, offset] = process.argv.slice(2);
@@ -17,8 +17,19 @@ async function main() {
     );
     return { saved: true };
   }
+  if (op === "shortlist-word" && arg && text && offset && process.argv.length === 6) {
+    if (arg !== "student" && arg !== "teacher") {
+      throw Error("mode must be student or teacher");
+    }
+    writeFileSync(
+      text,
+      await exportSessionShortlistWord(offset, arg),
+      { flag: "wx", mode: 0o600 },
+    );
+    return { saved: true };
+  }
   throw Error(
-    "bank ready|pending|materials [query] [offset] / write --apply < edit.json / word student|teacher output.docx id ...",
+    "bank ready|pending|materials [query] [offset] / write --apply < edit.json / word student|teacher output.docx id ... / shortlist-word student|teacher output.docx sessionId",
   );
 }
 main()

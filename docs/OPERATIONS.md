@@ -554,9 +554,12 @@ npm run -s bank pending FORMULA_PLACEHOLDER
 npm run -s bank materials 江苏
 npm run -s bank write --apply < edit.json
 npm run -s bank word teacher practice.docx "$QUESTION_ID"
+npm run -s bank shortlist-word student shortlist.docx "$SESSION_ID"
 ```
 
 写入字段为 action、stem、options（字符串数组）、answer、analysis。new 新建，revise 需 id 和 version，save 与 publish 需待修复 id 和 revision。导出模式可选 student 或 teacher。只在可信本机调用 CLI，不向远程模型传递原始私有数据。
+
+本地候选标签预标注可使用 `npm run -s bank:annotate -- [--limit 20] [--question-id ID] [--only-unannotated] [--rubric PATH] [--apply]`。默认仅预览不写库；指定 `--apply` 时会先在数据库旁 `archives/before-annotate/` 创建通过 `integrity_check` 校验的 SQLite 备份，再仅写入 `source: "ai"` 候选标注（不覆盖教师已确认标注）。该命令仅连接本机 CLI 或回环地址模型服务，不调用远程 API。
 
 首次整库合并时，在前述 --apply 命令后加 --merge 可保留未拆题材料及原始题目记录。仅在首次迁移阶段使用，不用它同步人工修订。另有 Sprint 0 数据时，先运行 node --import tsx scripts/bank-sprint.ts "$SOURCE_ROOT" 预览，核对后追加 --apply。仅导入已启用且原卷已在 ST 中的记录。
 

@@ -3,6 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { readQuestionAsset } from "./question-asset-storage";
+import { getSessionQuestionShortlist } from "./question-response-service";
 import { ServiceError } from "./service-error";
 
 export async function bankWord(payload: unknown) {
@@ -57,8 +58,9 @@ export async function bankWord(payload: unknown) {
       options,
       images,
       q_type: raw.q_type || "练习",
-      answer: v.answerText,
-      analysis: v.analysisText,
+      ...(mode === "teacher"
+        ? { answer: v.answerText, analysis: v.analysisText }
+        : {}),
     });
   }
   return new Promise<Buffer>((resolve, reject) => {
@@ -77,5 +79,26 @@ export async function bankWord(payload: unknown) {
         : reject(Error("Word export failed")),
     );
     child.stdin.end(JSON.stringify({ mode, items }));
+  });
+}
+
+const ShortlistWordInputSchema = z.object({
+  targetSessionId: z.string().trim().min(1, "课次 ID 不能为空"),
+  mode: z.enum(["teacher", "student"]),
+});
+
+/** Export active shortlisted questions for a session in exact shortlist order. */
+export async function exportSessionShortlistWord(
+  targetSessionId: string,
+  mode: "student" | "teacher",
+): Promise<Buffer> {
+  const parsed = ShortlistWordInputSchema.parse({ targetSessionId, mode });
+  const shortlist = await getSessionQuestionShortlist(parsed.targetSessionId);
+  if (shortlist.items.length === 0) {
+    throw new ServiceError("该课次备选清单为空，无法导出 Word", 400);
+  }
+  return bankWord({
+    mode: parsed.mode,
+    ids: shortlist.items.map((entry) => entry.item.questionId),
   });
 }

@@ -33,6 +33,7 @@
 | `/api/integrations/wecomcatch/v1/directory` | `GET` |
 | `/api/integrations/wecomcatch/v1/student-photos` | `GET`, `POST` |
 | `/api/question-assets/[id]/content` | `GET` |
+| `/api/questions/[id]/annotations` | `GET`, `POST` |
 | `/api/questions/[id]` | `GET` |
 | `/api/questions/capture` | `POST` |
 | `/api/questions/library` | `GET`, `POST` |
@@ -43,6 +44,7 @@
 | `/api/questions/selections/[id]` | `GET` |
 | `/api/questions/selections` | `GET`, `POST` |
 | `/api/questions/shortlist` | `DELETE`, `GET`, `POST` |
+| `/api/questions/shortlist/word` | `POST` |
 | `/api/quick-score` | `GET`, `POST` |
 | `/api/recordings/[id]/process` | `POST` |
 | `/api/recordings/[id]` | `GET` |

@@ -119,6 +119,19 @@ export async function libraryList(view: string, text: string, offset: number) {
         take: 1,
         include: { material: { select: { title: true, fileAssetId: true } } },
       },
+      annotations: {
+        where: { isActive: true },
+        orderBy: { createdAt: "asc" },
+        select: {
+          id: true,
+          dimension: true,
+          tag: true,
+          description: true,
+          evidence: true,
+          source: true,
+          supersedesId: true,
+        },
+      },
     },
   });
   return {
@@ -144,6 +157,15 @@ export async function libraryList(view: string, text: string, offset: number) {
         ]
           .filter(Boolean)
           .map((id) => ({ id })),
+        annotations: r.annotations.map((ann) => ({
+          id: ann.id,
+          dimension: ann.dimension,
+          tag: ann.tag,
+          description: ann.description,
+          evidence: ann.evidence,
+          source: ann.source,
+          supersedesId: ann.supersedesId,
+        })),
       };
     }),
   };

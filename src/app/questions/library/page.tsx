@@ -13,6 +13,15 @@ const reasons: Record<string, string> = {
   ANSWER_MISSING_UNKNOWN_DOC: "来源待确认",
   ANALYSIS_MISSING_UNKNOWN_DOC: "缺解析",
 };
+type AnnotationItem = {
+  id: string;
+  dimension: string;
+  tag: string;
+  description: string | null;
+  evidence: string | null;
+  source: string;
+  supersedesId: string | null;
+};
 type Item = {
   id: string;
   title?: string;
@@ -29,6 +38,7 @@ type Item = {
   pageCount?: number | null;
   images?: { id: string }[];
   issues?: string[];
+  annotations?: AnnotationItem[];
 };
 type Result = { counts: number[]; total: number; items: Item[] };
 const asset = (id: string) =>
@@ -165,6 +175,26 @@ export default function Library() {
       a.download = (mode === "student" ? "学生练习" : "教师解析") + ".docx";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (e) {
+      M((e as Error).message);
+    } finally {
+      B(false);
+    }
+  }
+  async function confirmAnnotation(questionId: string, annotationId: string) {
+    if (busy) return;
+    B(true);
+    try {
+      await requestJson(
+        `/api/questions/${encodeURIComponent(questionId)}/annotations`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "confirm", annotationId }),
+        },
+      );
+      M("标注已确认为教师版本");
+      R((v) => v + 1);
     } catch (e) {
       M((e as Error).message);
     } finally {
@@ -433,6 +463,50 @@ export default function Library() {
                           />
                         ))}
                       </div>
+                      {tab === 0 && r.annotations && r.annotations.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {r.annotations.map((ann) => (
+                            <span
+                              key={ann.id}
+                              title={
+                                [
+                                  ann.description,
+                                  ann.evidence ? `依据：${ann.evidence}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ") || undefined
+                              }
+                              className={
+                                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs " +
+                                (ann.source === "teacher"
+                                  ? "border-teal-200 bg-teal-50 text-teal-800"
+                                  : "border-amber-200 bg-amber-50 text-amber-800")
+                              }
+                            >
+                              <span>
+                                {ann.dimension}: {ann.tag}
+                              </span>
+                              <span className="opacity-75">
+                                {ann.source === "teacher"
+                                  ? "教师已确认"
+                                  : "AI候选"}
+                              </span>
+                              {ann.source === "ai" && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void confirmAnnotation(r.id, ann.id)
+                                  }
+                                  className="rounded bg-amber-200/70 px-1.5 py-0.5 text-xs font-medium text-amber-950 hover:bg-amber-300/80 disabled:opacity-50"
+                                >
+                                  确认
+                                </button>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <details className="text-sm">
                         <summary className="cursor-pointer text-teal-800">
                           答案与解析
