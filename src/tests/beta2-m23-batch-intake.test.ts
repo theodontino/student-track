@@ -455,7 +455,9 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
       where: { studentId: s5.id, idempotencyKey: { startsWith: `batch:${batchId}:` } },
     })).toBe(0);
 
-    expect(archived.ledger.batch.status).toBe("archived");
+    expect(archived.batchComplete).toBe(false);
+    expect(archived.callStatus).toBe("partial");
+    expect(archived.ledger.batch.status).toBe("split_complete");
     expect(archived.ledger.receipts.find((r) => r.studentId === s1.id)?.archivedResponseCount).toBe(3);
     expect(archived.ledger.receipts.find((r) => r.studentId === s4.id)?.archivedResponseCount).toBe(3);
     expect(await prisma.sourceMaterial.count()).toBe(materialCountBefore);
@@ -606,8 +608,9 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
       { params: Promise.resolve({ id: batchId }) },
     );
     expect(archiveRes.status).toBe(200);
-    const archiveJson = await archiveRes.json() as { ledger: { batch: { status: string } } };
-    expect(archiveJson.ledger.batch.status).toBe("archived");
+    const archiveJson = await archiveRes.json() as { batchComplete: boolean; ledger: { batch: { status: string } } };
+    expect(archiveJson.batchComplete).toBe(false);
+    expect(archiveJson.ledger.batch.status).toBe("split_complete");
   });
 
   it("supports B2-01 batch paper intake operations through runAgentQuestionBankOperation", async () => {
@@ -672,14 +675,203 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
         },
       ],
     });
-    expect(archiveRes.state).toBe("completed");
+    expect(archiveRes.state).toBe("needs_attention");
     const archiveResource = archiveRes.resource as {
+      callStatus: string;
+      batchComplete: boolean;
       archivedStudentCount: number;
       skippedStudents: Array<{ studentId: string; status: string }>;
       ledger: { batch: { status: string } };
     };
+    expect(archiveResource.callStatus).toBe("partial");
+    expect(archiveResource.batchComplete).toBe(false);
     expect(archiveResource.archivedStudentCount).toBe(1);
     expect(archiveResource.skippedStudents).toHaveLength(1);
-    expect(archiveResource.ledger.batch.status).toBe("archived");
+    expect(archiveResource.ledger.batch.status).toBe("split_complete");
+  });
+
+  it("enforces P1-2 receipt binding, scope/slot consistency, truthful error accounting, and terminal archived guard", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const { sem, klass, session, activeStudents } = await seedRosterContext(suffix);
+    const [s1, s2] = activeStudents;
+    const outsider = await prisma.student.create({
+      data: { name: "外班生", studentId: `b2-out-${suffix}`, gender: "男" },
+    });
+    const otherClass = await prisma.class.create({
+      data: { semesterId: sem.id, code: `B2-OTHER-${suffix}`, name: "对照班" },
+    });
+    const otherSession = await prisma.classSession.create({
+      data: {
+        code: `20990502${suffix.slice(0, 6)}`,
+        semesterId: sem.id,
+        semesterNumber: 1,
+        lessonNumber: 2,
+        date: "2099-05-02",
+        classId: otherClass.id,
+      },
+    });
+    const sameClassOtherSession = await prisma.classSession.create({
+      data: {
+        code: `20990503${suffix.slice(0, 6)}`,
+        semesterId: sem.id,
+        semesterNumber: 1,
+        lessonNumber: 2,
+        date: "2099-05-03",
+        classId: klass.id,
+      },
+    });
+
+    const diagramPng = await makePng(80, 60, { r: 200, g: 220, b: 240 });
+    const ing = await ingestSourceMaterial({
+      title: `P1-2校验卷-${suffix}`,
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      buffer: buildChemistryPaperDocx(diagramPng, suffix),
+    });
+
+    // Only s1 & s2 are active in class; set s1..s5 receipts where s1/s2 received and others missing_paper, plus 1 unclaimed
+    const batchRes = await createPaperIntakeBatch({
+      idempotencyKey: `p12-batch-${suffix}`,
+      title: `P1-2归档校验-${suffix}`,
+      sourceMaterialId: ing.material.id,
+      classId: klass.id,
+      sessionId: session.id,
+      receipts: [
+        { studentId: s1.id, status: "received", receivedPages: [1, 2] },
+        { studentId: s2.id, status: "received", receivedPages: [1, 2] },
+        { status: "unclaimed", claimedName: "未认领卷" },
+      ],
+    });
+    const batchId = batchRes.ledger.batch.id;
+    const unclaimedId = batchRes.ledger.receiptsByStatus.unclaimed[0]!.id;
+    const splitRes = await splitPaperIntakeBatch(batchId);
+    expect(splitRes.questionIds).toHaveLength(3);
+    const q1Slot = splitRes.ledger.splitQuestions.find((q) => q.questionNo === "1")!;
+    const q15aSlot = splitRes.ledger.splitQuestions.find((q) => q.questionNo === "15(1)")!;
+
+    // 1) Student without receipt in batch -> skipped with status "no_receipt", 0 responses written, state "blocked"
+    const noReceiptAgent = await runAgentQuestionBankOperation({
+      operation: "archive_batch_responses",
+      batchId,
+      items: [{
+        studentId: outsider.id,
+        responses: [{ questionNo: "1", submissionStatus: "submitted", outcome: "correct", initialAnswerText: "B" }],
+      }],
+    });
+    expect(noReceiptAgent.state).toBe("blocked");
+    const noReceiptRes = noReceiptAgent.resource as {
+      callStatus: string;
+      archivedStudentCount: number;
+      skippedStudents: Array<{ studentId: string; status: string; receiptId: string | null }>;
+    };
+    expect(noReceiptRes.callStatus).toBe("failed");
+    expect(noReceiptRes.archivedStudentCount).toBe(0);
+    expect(noReceiptRes.skippedStudents[0]).toMatchObject({ studentId: outsider.id, receiptId: null, status: "no_receipt" });
+    expect(await prisma.studentQuestionResponse.count({ where: { studentId: outsider.id } })).toBe(0);
+
+    // 2) Unclaimed receipt by receiptId -> skipped with status "unclaimed", 0 responses written
+    const unclaimedRes = await archiveBatchStudentResponses(batchId, {
+      items: [{
+        studentId: outsider.id,
+        receiptId: unclaimedId,
+        responses: [{ questionNo: "1", submissionStatus: "submitted", outcome: "correct", initialAnswerText: "B" }],
+      }],
+    });
+    expect(unclaimedRes.callStatus).toBe("failed");
+    expect(unclaimedRes.skippedStudents[0]).toMatchObject({ studentId: outsider.id, receiptId: unclaimedId, status: "unclaimed" });
+    expect(await prisma.studentQuestionResponse.count({ where: { studentId: outsider.id } })).toBe(0);
+
+    // 3) Session/class consistency & questionNo/questionId mismatch
+    await expect(
+      archiveBatchStudentResponses(batchId, {
+        sessionId: sameClassOtherSession.id,
+        items: [{ studentId: s1.id, responses: [{ questionNo: "1", submissionStatus: "missing" }] }],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    await expect(
+      archiveBatchStudentResponses(batchId, {
+        sessionId: otherSession.id,
+        items: [{ studentId: s1.id, responses: [{ questionNo: "1", submissionStatus: "missing" }] }],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    await expect(
+      archiveBatchStudentResponses(batchId, {
+        items: [{
+          studentId: s1.id,
+          responses: [{ questionNo: "1", questionId: q15aSlot.questionId, submissionStatus: "missing" }],
+        }],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+
+    // 4) Partial error (s1 valid, s2 invalid missing+outcome) -> callStatus "partial", agent "needs_attention", NOT archived
+    const partialErrAgent = await runAgentQuestionBankOperation({
+      operation: "archive_batch_responses",
+      batchId,
+      items: [
+        {
+          studentId: s1.id,
+          responses: [
+            { questionNo: "1", questionId: q1Slot.questionId, submissionStatus: "submitted", outcome: "correct", initialAnswerText: "B" },
+          ],
+        },
+        {
+          studentId: s2.id,
+          responses: [
+            { questionNo: "1", submissionStatus: "missing", outcome: "correct" },
+          ],
+        },
+      ],
+    });
+    expect(partialErrAgent.state).toBe("needs_attention");
+    const partialRes = partialErrAgent.resource as {
+      callStatus: string;
+      batchComplete: boolean;
+      archivedStudentCount: number;
+      failedStudentCount: number;
+      summary: { createdCount: number; errorCount: number };
+      ledger: { batch: { status: string } };
+    };
+    expect(partialRes.callStatus).toBe("partial");
+    expect(partialRes.batchComplete).toBe(false);
+    expect(partialRes.archivedStudentCount).toBe(1);
+    expect(partialRes.failedStudentCount).toBe(1);
+    expect(partialRes.summary.createdCount).toBe(1);
+    expect(partialRes.summary.errorCount).toBe(1);
+    expect(partialRes.ledger.batch.status).toBe("split_complete");
+
+    // 5) Resolve all receipts to received and archive all 3 questions for every receipt -> batchComplete=true, status="archived"
+    const cleanBatch = await createPaperIntakeBatch({
+      idempotencyKey: `p12-clean-${suffix}`,
+      title: `全员收齐-${suffix}`,
+      sourceMaterialId: ing.material.id,
+      classId: klass.id,
+      sessionId: session.id,
+      receipts: activeStudents.map((st) => ({ studentId: st.id, status: "received" as const, receivedPages: [1, 2] })),
+    });
+    await splitPaperIntakeBatch(cleanBatch.ledger.batch.id);
+    const fullAgent = await runAgentQuestionBankOperation({
+      operation: "archive_batch_responses",
+      batchId: cleanBatch.ledger.batch.id,
+      items: activeStudents.map((st) => ({
+        studentId: st.id,
+        responses: [
+          { questionNo: "1", submissionStatus: "submitted" as const, outcome: "correct" as const, initialAnswerText: "B" },
+          { questionNo: "15(1)", submissionStatus: "submitted" as const, outcome: "correct" as const, initialAnswerText: "4FeS2+11O2=2Fe2O3+8SO2" },
+          { questionNo: "15(2)", submissionStatus: "submitted" as const, outcome: "correct" as const, initialAnswerText: "防止酸雾" },
+        ],
+      })),
+    });
+    expect(fullAgent.state).toBe("completed");
+    const fullRes = fullAgent.resource as {
+      callStatus: string;
+      batchComplete: boolean;
+      archivedStudentCount: number;
+      ledger: { batch: { status: string } };
+    };
+    expect(fullRes.callStatus).toBe("completed");
+    expect(fullRes.batchComplete).toBe(true);
+    expect(fullRes.archivedStudentCount).toBe(activeStudents.length);
+    expect(fullRes.ledger.batch.status).toBe("archived");
   });
 });

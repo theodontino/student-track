@@ -283,7 +283,27 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
 
       case "query_questions": {
         const { operation: _op, ...filters } = input;
-        const result = await queryQuestions(filters);
+        const hasResponseEvidenceFilter = Boolean(
+          input.classId
+          || input.classIds?.length
+          || input.studentId
+          || input.studentIds?.length
+          || input.sessionId
+          || input.sessionIds?.length
+          || input.classification
+          || input.classifications?.length
+          || input.hasPromptedCorrect
+          || input.dateFrom
+          || input.dateTo
+          || input.includeResponses,
+        );
+        const effectiveDetailLevel = input.detailLevel !== undefined
+          ? input.detailLevel
+          : (hasResponseEvidenceFilter ? undefined : "L1");
+        const result = await queryQuestions({
+          ...filters,
+          ...(effectiveDetailLevel !== undefined ? { detailLevel: effectiveDetailLevel } : {}),
+        });
         return completed(input.operation, result, [
           "get_question_detail",
           "shortlist_question",
@@ -495,13 +515,24 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           sessionId: input.sessionId,
           items: input.items,
         });
-        if (result.archivedStudentCount > 0) {
+        if (result.summary.createdCount > 0 || result.archivedStudentCount > 0) {
           await audit(input.operation, "PaperIntakeBatch", input.batchId);
         }
-        const errorCount = result.responseReceipts.filter(
-          (r) => r.status === "conflict" || r.status === "error",
-        ).length;
-        if (errorCount > 0 || (result.archivedStudentCount === 0 && result.skippedStudents.length > 0)) {
+        if (result.callStatus === "failed") {
+          return {
+            operation: input.operation,
+            state: "blocked" as const,
+            resource: result,
+            next: ["get_paper_intake_ledger", "query_questions"],
+            retryable: false,
+          };
+        }
+        if (
+          result.callStatus === "partial"
+          || !result.batchComplete
+          || result.skippedStudents.length > 0
+          || (result.summary.errorCount + result.summary.conflictCount) > 0
+        ) {
           return {
             operation: input.operation,
             state: "needs_attention" as const,

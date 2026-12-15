@@ -1269,6 +1269,18 @@ const ISOLATION_REASON_MAP: Partial<Record<PaperReceiptStatus, string>> = {
   blurry: "试卷模糊待重拍，已隔离",
 };
 
+export interface ArchiveBatchResponsesSummary {
+  totalResponses: number;
+  createdCount: number;
+  deduplicatedCount: number;
+  conflictCount: number;
+  errorCount: number;
+  archivedStudentCount: number;
+  partialStudentCount: number;
+  failedStudentCount: number;
+  skippedStudentCount: number;
+}
+
 export async function archiveBatchStudentResponses(
   batchId: string,
   input: ArchiveBatchResponsesInput,
@@ -1276,7 +1288,12 @@ export async function archiveBatchStudentResponses(
     onBeforeStudentArchive?: (studentIndex: number, studentId: string) => void | Promise<void>;
   },
 ): Promise<{
+  callStatus: "completed" | "partial" | "failed";
+  batchComplete: boolean;
   archivedStudentCount: number;
+  partialStudentCount: number;
+  failedStudentCount: number;
+  summary: ArchiveBatchResponsesSummary;
   skippedStudents: SkippedArchiveStudent[];
   isolatedReceipts: IsolatedReceiptInfo[];
   responseReceipts: RecordQuestionResponseReceipt[];
@@ -1310,14 +1327,35 @@ export async function archiveBatchStudentResponses(
     slotByQuestionId.set(slot.questionId, slot);
   }
 
-  const effectiveSessionId = parsed.sessionId !== undefined ? parsed.sessionId : batch.sessionId;
+  let effectiveSessionId = batch.sessionId;
   let effectiveOccurredAt = parsed.occurredAt;
-  if (!effectiveOccurredAt && effectiveSessionId) {
-    const sess = await prisma.classSession.findUnique({
-      where: { id: effectiveSessionId },
-      select: { date: true },
+  if (parsed.sessionId) {
+    if (batch.sessionId && batch.sessionId !== parsed.sessionId) {
+      throw new ServiceError("传入课次与批次绑定课次不一致", 409);
+    }
+    const session = await prisma.classSession.findUnique({
+      where: { id: parsed.sessionId },
+      select: { id: true, classId: true, date: true },
     });
-    effectiveOccurredAt = sess?.date;
+    if (!session) {
+      throw new ServiceError("课次不存在", 404);
+    }
+    if (batch.classId && session.classId !== batch.classId) {
+      throw new ServiceError("传入课次所属班级与批次班级不一致", 409);
+    }
+    effectiveSessionId = parsed.sessionId;
+    if (!effectiveOccurredAt) {
+      effectiveOccurredAt = session.date;
+    }
+  } else {
+    effectiveSessionId = parsed.sessionId !== undefined ? parsed.sessionId : batch.sessionId;
+    if (!effectiveOccurredAt && effectiveSessionId) {
+      const sess = await prisma.classSession.findUnique({
+        where: { id: effectiveSessionId },
+        select: { date: true },
+      });
+      effectiveOccurredAt = sess?.date;
+    }
   }
   if (!effectiveOccurredAt) {
     effectiveOccurredAt = new Date().toISOString().slice(0, 10);
@@ -1348,6 +1386,12 @@ export async function archiveBatchStudentResponses(
   const skippedStudents: SkippedArchiveStudent[] = [];
   const responseReceipts: RecordQuestionResponseReceipt[] = [];
   let archivedStudentCount = 0;
+  let partialStudentCount = 0;
+  let failedStudentCount = 0;
+  let createdCount = 0;
+  let deduplicatedCount = 0;
+  let conflictCount = 0;
+  let errorCount = 0;
 
   for (let studentIdx = 0; studentIdx < parsed.items.length; studentIdx += 1) {
     const item = parsed.items[studentIdx];
@@ -1358,22 +1402,38 @@ export async function archiveBatchStudentResponses(
     if (item.receiptId && !receipt) {
       throw new ServiceError(`收件记录不存在或不属于该批次: ${item.receiptId}`, 404);
     }
-    if (receipt && receipt.studentId && receipt.studentId !== item.studentId) {
+    if (!receipt) {
+      skippedStudents.push({
+        studentId: item.studentId,
+        receiptId: null,
+        status: "no_receipt",
+        reason: "学生在本批次中无收件记录，已拒绝归档",
+      });
+      continue;
+    }
+    if (!receipt.studentId) {
+      skippedStudents.push({
+        studentId: item.studentId,
+        receiptId: receipt.id,
+        status: "unclaimed",
+        reason: "收件记录尚未认领绑定学生，已拒绝归档",
+      });
+      continue;
+    }
+    if (receipt.studentId !== item.studentId) {
       throw new ServiceError("收件记录绑定的学生与作答提交学生不一致", 409);
     }
 
-    if (receipt) {
-      const rStatus = PaperReceiptStatusSchema.parse(receipt.status);
-      const isoReason = ISOLATION_REASON_MAP[rStatus];
-      if (isoReason) {
-        skippedStudents.push({
-          studentId: item.studentId,
-          receiptId: receipt.id,
-          status: rStatus,
-          reason: isoReason,
-        });
-        continue;
-      }
+    const rStatus = PaperReceiptStatusSchema.parse(receipt.status);
+    const isoReason = ISOLATION_REASON_MAP[rStatus];
+    if (isoReason) {
+      skippedStudents.push({
+        studentId: item.studentId,
+        receiptId: receipt.id,
+        status: rStatus,
+        reason: isoReason,
+      });
+      continue;
     }
 
     if (internalOptions?.onBeforeStudentArchive) {
@@ -1381,11 +1441,20 @@ export async function archiveBatchStudentResponses(
     }
 
     const mappedInputs: RecordQuestionResponseInput[] = item.responses.map((resp) => {
-      const slot = (resp.questionNo
+      const slotByNoMatch = resp.questionNo
         ? (slotByNo.get(resp.questionNo) ?? slotByNo.get(normalizeQuestionNo(resp.questionNo)))
-        : undefined)
-        ?? (resp.questionId ? slotByQuestionId.get(resp.questionId) : undefined);
+        : undefined;
+      const slotByIdMatch = resp.questionId ? slotByQuestionId.get(resp.questionId) : undefined;
 
+      if (
+        resp.questionNo
+        && resp.questionId
+        && (!slotByNoMatch || !slotByIdMatch || slotByNoMatch.questionId !== slotByIdMatch.questionId)
+      ) {
+        throw new ServiceError(`题号 ${resp.questionNo} 与题目 ID ${resp.questionId} 指向不同拆题槽位`, 400);
+      }
+
+      const slot = slotByNoMatch ?? slotByIdMatch;
       if (!slot) {
         throw new ServiceError(
           `题目 ${resp.questionNo ?? resp.questionId ?? "(未知)"} 不属于本批次已拆题记录`,
@@ -1417,29 +1486,95 @@ export async function archiveBatchStudentResponses(
 
     const studentReceipts = await recordQuestionResponses(mappedInputs);
     responseReceipts.push(...studentReceipts);
-    archivedStudentCount += 1;
+    const studentCreated = studentReceipts.filter((r) => r.status === "created").length;
+    const studentDeduplicated = studentReceipts.filter((r) => r.status === "deduplicated").length;
+    const studentConflict = studentReceipts.filter((r) => r.status === "conflict").length;
+    const studentError = studentReceipts.filter((r) => r.status === "error").length;
 
-    if (receipt) {
-      const persistedCount = await prisma.studentQuestionResponse.count({
-        where: {
-          studentId: item.studentId,
-          idempotencyKey: { startsWith: `batch:${batch.id}:s:${item.studentId}:q:` },
-        },
-      });
-      await prisma.studentPaperReceipt.update({
-        where: { id: receipt.id },
-        data: { archivedResponseCount: persistedCount },
-      });
+    createdCount += studentCreated;
+    deduplicatedCount += studentDeduplicated;
+    conflictCount += studentConflict;
+    errorCount += studentError;
+
+    const studentSucceeded = studentCreated + studentDeduplicated;
+    const studentFailures = studentConflict + studentError;
+    if (studentReceipts.length > 0 && studentFailures === 0 && studentSucceeded > 0) {
+      archivedStudentCount += 1;
+    } else if (studentSucceeded > 0) {
+      partialStudentCount += 1;
+    } else {
+      failedStudentCount += 1;
     }
+
+    const persistedCount = await prisma.studentQuestionResponse.count({
+      where: {
+        studentId: item.studentId,
+        idempotencyKey: { startsWith: `batch:${batch.id}:s:${item.studentId}:q:` },
+      },
+    });
+    await prisma.studentPaperReceipt.update({
+      where: { id: receipt.id },
+      data: { archivedResponseCount: persistedCount },
+    });
   }
+
+  const reloadedReceipts = await prisma.studentPaperReceipt.findMany({
+    where: { batchId },
+    select: { status: true, archivedResponseCount: true },
+  });
+  const isSplitComplete =
+    checkpoint.slotPlan.length > 0
+    && Object.keys(checkpoint.failedSlots).length === 0
+    && completedList.length >= checkpoint.slotPlan.length;
+  const batchComplete =
+    isSplitComplete
+    && reloadedReceipts.length > 0
+    && reloadedReceipts.every(
+      (r) => r.status === "received" && r.archivedResponseCount >= completedList.length,
+    );
+  const targetBatchStatus = batchComplete
+    ? "archived"
+    : isSplitComplete
+      ? "split_complete"
+      : completedList.length > 0 || Object.keys(checkpoint.failedSlots).length > 0
+        ? "split_partial"
+        : "open";
 
   await prisma.paperIntakeBatch.update({
     where: { id: batchId },
-    data: { status: "archived" },
+    data: { status: targetBatchStatus },
   });
 
-  return {
+  const summary: ArchiveBatchResponsesSummary = {
+    totalResponses: responseReceipts.length,
+    createdCount,
+    deduplicatedCount,
+    conflictCount,
+    errorCount,
     archivedStudentCount,
+    partialStudentCount,
+    failedStudentCount,
+    skippedStudentCount: skippedStudents.length,
+  };
+
+  const callStatus: "completed" | "partial" | "failed" =
+    failedStudentCount === 0
+    && partialStudentCount === 0
+    && skippedStudents.length === 0
+    && conflictCount + errorCount === 0
+    && archivedStudentCount > 0
+      ? "completed"
+      : archivedStudentCount === 0 && partialStudentCount === 0
+        ? "failed"
+        : "partial";
+
+  return {
+    callStatus,
+    batchComplete,
+    archivedStudentCount,
+    partialStudentCount,
+    failedStudentCount,
+    summary,
     skippedStudents,
     isolatedReceipts,
     responseReceipts,
