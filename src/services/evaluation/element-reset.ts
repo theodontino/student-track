@@ -94,24 +94,18 @@ export function projectStudentElementBalances(
         historicalSpent,
         historicalCleared,
         availableBalance,
-        resetKeys: new Set(studentRows.map((r) => r.resetKey).filter((k): k is string => Boolean(k))),
       };
     });
 }
 
 function resolveScopedStudentIds(
   schedule: ElementResetSchedule,
-  entries: RewardLedgerEntry[],
   scopedStudentIds?: string[],
 ): string[] | undefined {
-  if (scopedStudentIds) return scopedStudentIds;
-  if (schedule.scope.kind === "all_students") return undefined;
-  const classSet = new Set(schedule.scope.classIds);
-  const matching = new Set<string>();
-  for (const row of entries) {
-    if (row.classId && classSet.has(row.classId)) matching.add(row.studentId);
+  if (schedule.scope.kind === "class_ids" && !scopedStudentIds) {
+    throw new Error("Trusted student roster required for class_ids reset scope");
   }
-  return [...matching];
+  return scopedStudentIds;
 }
 
 export function previewElementReset(
@@ -119,6 +113,7 @@ export function previewElementReset(
   rawNodeId: string,
   rawEntries: unknown[],
   scopedStudentIds?: string[],
+  rawAsOf?: number,
 ) {
   const schedule = elementResetScheduleSchema.parse(rawSchedule);
   const nodeId = id.parse(rawNodeId);
@@ -126,12 +121,26 @@ export function previewElementReset(
   if (!node) throw new Error(`Unknown element reset node: ${nodeId}`);
 
   const entries = normalizeEntries(rawEntries);
-  const resolvedStudents = resolveScopedStudentIds(schedule, entries, scopedStudentIds);
-  const balances = projectStudentElementBalances(entries, node.cutoffAt, resolvedStudents);
+  const resolvedStudents = resolveScopedStudentIds(schedule, scopedStudentIds);
+  const explicitAsOf = rawAsOf === undefined ? undefined : instant.parse(rawAsOf);
+  const maxEntryRecordedAt = entries.reduce((max, e) => (e.recordedAt > max ? e.recordedAt : max), node.cutoffAt);
+  const completionAsOf = Math.max(node.cutoffAt, explicitAsOf ?? maxEntryRecordedAt);
+
+  const nodeResetKeyPrefix = `reset:${schedule.scheduleId}:${node.nodeId}:`;
+  const snapshotEntries = entries.filter(
+    (e) => !(e.kind === "reset" && e.resetKey?.startsWith(nodeResetKeyPrefix)),
+  );
+  const balances = projectStudentElementBalances(snapshotEntries, node.cutoffAt, resolvedStudents);
+
+  const executedResetKeys = new Set(
+    entries
+      .filter((e) => e.kind === "reset" && e.resetKey && e.recordedAt <= completionAsOf)
+      .map((e) => e.resetKey as string),
+  );
 
   const items = balances.map((b) => {
     const resetKey = buildResetKey(schedule.scheduleId, node.nodeId, b.studentId);
-    if (b.resetKeys.has(resetKey)) {
+    if (executedResetKeys.has(resetKey)) {
       return {
         studentId: b.studentId,
         resetKey,
@@ -171,6 +180,17 @@ export function previewElementReset(
     items,
   });
 
+  const nodeCompletionKeys = items.map((i) => ({
+    studentId: i.studentId,
+    resetKey: i.resetKey,
+    completionState:
+      i.status === "ready_to_clear"
+        ? ("pending_clear" as const)
+        : i.status === "already_executed"
+          ? ("completed_cleared" as const)
+          : ("completed_zero_balance" as const),
+  }));
+
   return {
     scheduleId: schedule.scheduleId,
     ruleVersion: schedule.ruleVersion,
@@ -181,6 +201,7 @@ export function previewElementReset(
     previewHash,
     readyCount: items.filter((i) => i.status === "ready_to_clear").length,
     alreadyExecutedCount: items.filter((i) => i.status === "already_executed").length,
+    nodeCompletionKeys,
     items,
   };
 }
@@ -202,19 +223,31 @@ function buildResetEntries(preview: ElementResetPreview, recordedAt: number) {
     }));
 }
 
-export function evaluateManualResetExecution(preview: ElementResetPreview, rawApproval: unknown) {
+export function evaluateManualResetExecution(
+  rawSchedule: unknown,
+  rawNodeId: string,
+  rawEntries: unknown[],
+  rawApproval: unknown,
+  scopedStudentIds?: string[],
+) {
   const approval = manualApprovalSchema.parse(rawApproval);
+  const preview = previewElementReset(rawSchedule, rawNodeId, rawEntries, scopedStudentIds, approval.executedAt);
+
   if (approval.confirmedBy !== "teacher") {
-    return { executable: false as const, status: "blocked" as const, reason: "teacher_confirmation_required", resetEntries: [] };
+    return { executable: false as const, status: "blocked" as const, reason: "teacher_confirmation_required", preview, resetEntries: [] };
+  }
+  if (approval.executedAt < preview.cutoffAt) {
+    return { executable: false as const, status: "blocked" as const, reason: "before_cutoff", preview, resetEntries: [] };
   }
   if (approval.reviewedHash !== preview.previewHash) {
-    return { executable: false as const, status: "blocked" as const, reason: "preview_hash_mismatch", resetEntries: [] };
+    return { executable: false as const, status: "blocked" as const, reason: "preview_hash_mismatch", preview, resetEntries: [] };
   }
   const resetEntries = buildResetEntries(preview, approval.executedAt);
   return {
     executable: true as const,
     status: resetEntries.length ? ("authorized" as const) : ("idempotent_noop" as const),
     reason: null,
+    preview,
     resetEntries,
   };
 }
@@ -228,7 +261,7 @@ export function evaluateAutoResetExecution(
 ) {
   const asOf = instant.parse(rawAsOf);
   const schedule = elementResetScheduleSchema.parse(rawSchedule);
-  const preview = previewElementReset(schedule, rawNodeId, rawEntries, scopedStudentIds);
+  const preview = previewElementReset(schedule, rawNodeId, rawEntries, scopedStudentIds, asOf);
 
   if (schedule.mode !== "preauthorized_auto") {
     return { executable: false as const, status: "blocked" as const, reason: "mode_not_preauthorized_auto", preview, resetEntries: [] };
@@ -240,8 +273,14 @@ export function evaluateAutoResetExecution(
   if (preauth.disabled) {
     return { executable: false as const, status: "blocked" as const, reason: "preauthorization_disabled", preview, resetEntries: [] };
   }
+  if (asOf < preauth.authorizedAt) {
+    return { executable: false as const, status: "blocked" as const, reason: "authorization_not_yet_effective", preview, resetEntries: [] };
+  }
   if (asOf < preview.cutoffAt) {
     return { executable: false as const, status: "waiting" as const, reason: "before_cutoff", preview, resetEntries: [] };
+  }
+  if (preview.cutoffAt < preauth.validFrom || preview.cutoffAt > preauth.validUntil) {
+    return { executable: false as const, status: "blocked" as const, reason: "node_outside_preauthorization_window", preview, resetEntries: [] };
   }
   if (asOf < preauth.validFrom || asOf > preauth.validUntil) {
     return { executable: false as const, status: "blocked" as const, reason: "preauthorization_expired", preview, resetEntries: [] };

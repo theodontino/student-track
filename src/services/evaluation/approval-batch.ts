@@ -3,6 +3,7 @@ import { canonicalSha256 } from "@/services/evaluation/canonical-hash";
 
 const id = z.string().trim().min(1);
 const instant = z.int().nonnegative().max(8_640_000_000_000_000);
+const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const approvalActionKinds = [
   "lesson_plan",
@@ -34,6 +35,19 @@ const approvalBatchSchema = z.strictObject({
 const liveItemSchema = approvalItemSchema.extend({
   constraintsValid: z.boolean(),
   constraintReason: z.string().trim().min(1).optional(),
+});
+
+const frozenApprovalItemSchema = approvalItemSchema.extend({
+  itemHash: sha256Hex,
+});
+
+const frozenApprovalBatchSchema = z.strictObject({
+  batchId: id,
+  approvedBy: z.literal("teacher"),
+  teacherId: id.nullable(),
+  approvedAt: instant,
+  batchHash: sha256Hex,
+  items: z.array(frozenApprovalItemSchema).min(1),
 });
 
 function computeItemHash(item: z.output<typeof approvalItemSchema>): string {
@@ -81,10 +95,29 @@ export function freezeApprovalBatch(rawBatch: unknown) {
 export type FrozenApprovalBatch = ReturnType<typeof freezeApprovalBatch>;
 
 export function verifyBatchForExecution(
-  frozenBatch: FrozenApprovalBatch,
+  rawFrozenBatch: FrozenApprovalBatch | unknown,
   rawLiveItems: unknown[],
   executedKeys: Iterable<string> = [],
 ) {
+  const frozenBatch = frozenApprovalBatchSchema.parse(rawFrozenBatch);
+  const frozenIds = new Set<string>();
+  for (const item of frozenBatch.items) {
+    if (frozenIds.has(item.itemId)) throw new Error(`Duplicate frozen approval item: ${item.itemId}`);
+    frozenIds.add(item.itemId);
+    if (computeItemHash(item) !== item.itemHash) {
+      throw new Error(`Tampered frozen approval item: ${item.itemId}`);
+    }
+  }
+  const expectedBatchHash = canonicalSha256({
+    batchId: frozenBatch.batchId,
+    teacherId: frozenBatch.teacherId,
+    approvedAt: frozenBatch.approvedAt,
+    items: frozenBatch.items.map((i) => ({ itemId: i.itemId, itemHash: i.itemHash })),
+  });
+  if (expectedBatchHash !== frozenBatch.batchHash) {
+    throw new Error("Tampered frozen approval batch");
+  }
+
   const liveMap = new Map<string, z.output<typeof liveItemSchema>>();
   for (const raw of rawLiveItems) {
     const parsed = liveItemSchema.parse(raw);

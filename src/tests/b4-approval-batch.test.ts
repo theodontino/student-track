@@ -120,4 +120,52 @@ describe("B4 Frozen teacher approval batch and execution guard", () => {
       }),
     ]);
   });
+
+  it("rejects tampered frozen batch fields/hashes and non-JSON canonical payloads", () => {
+    const frozen = freezeApprovalBatch({
+      batchId: "b-tamper",
+      approvedBy: "teacher",
+      approvedAt,
+      items: [itemA],
+    });
+
+    expect(() =>
+      verifyBatchForExecution(
+        { ...frozen, items: [{ ...frozen.items[0]!, actionKind: "credit_settlement" }] },
+        [{ ...itemA, constraintsValid: true }],
+      ),
+    ).toThrow("Tampered frozen approval item");
+
+    expect(() =>
+      verifyBatchForExecution(
+        { ...frozen, items: [{ ...frozen.items[0]!, scope: { classId: "class-999" } }] },
+        [{ ...itemA, constraintsValid: true }],
+      ),
+    ).toThrow("Tampered frozen approval item");
+
+    expect(() =>
+      verifyBatchForExecution(
+        { ...frozen, batchHash: "0".repeat(64) },
+        [{ ...itemA, constraintsValid: true }],
+      ),
+    ).toThrow("Tampered frozen approval batch");
+
+    expect(() =>
+      freezeApprovalBatch({
+        batchId: "b-nan",
+        approvedBy: "teacher",
+        approvedAt,
+        items: [{ ...itemA, payload: { bad: Number.NaN } }],
+      }),
+    ).toThrow("Non-finite");
+
+    expect(() =>
+      freezeApprovalBatch({
+        batchId: "b-undef",
+        approvedBy: "teacher",
+        approvedAt,
+        items: [{ ...itemA, scope: { optional: undefined } }],
+      }),
+    ).toThrow("Unsupported canonical JSON");
+  });
 });

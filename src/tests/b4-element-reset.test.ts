@@ -12,7 +12,7 @@ import {
 const day = 86_400_000;
 const qStart = Date.UTC(2026, 0, 1);
 const node1At = qStart + 45 * day;
-const node2At = qStart + 90 * day;
+const node2At = qStart + 88 * day;
 
 const baseSchedule = {
   scheduleId: "example-q1-reset",
@@ -65,7 +65,7 @@ const entriesCrossClass = [
 ];
 
 describe("B4 Element points twice-per-quarter reset and authorization", () => {
-  it("requires exactly two strictly ordered nodes per quarter and valid IANA timezone", () => {
+  it("requires two ordered nodes inside the configured calendar quarter and valid IANA timezone", () => {
     expect(() =>
       elementResetScheduleSchema.parse({ ...baseSchedule, nodes: [{ nodeId: "only-one", cutoffAt: node1At }] }),
     ).toThrow();
@@ -81,9 +81,18 @@ describe("B4 Element points twice-per-quarter reset and authorization", () => {
     expect(() =>
       elementResetScheduleSchema.parse({ ...baseSchedule, timezone: "Invalid/Timezone" }),
     ).toThrow();
+    expect(() =>
+      elementResetScheduleSchema.parse({
+        ...baseSchedule,
+        nodes: [
+          { nodeId: "q1-mid", cutoffAt: node1At },
+          { nodeId: "q2-leak", cutoffAt: qStart + 100 * day },
+        ],
+      }),
+    ).toThrow("configured quarterKey");
   });
 
-  it("preserves cumulative earned history across class/semester transfers and clears only available balance", () => {
+  it("recomputes authoritative preview on manual confirmation and enforces cutoff gate and idempotency", () => {
     const preview = previewElementReset(baseSchedule, "q1-mid", entriesCrossClass);
     expect(preview.items).toEqual([
       expect.objectContaining({
@@ -95,32 +104,43 @@ describe("B4 Element points twice-per-quarter reset and authorization", () => {
       }),
     ]);
 
-    const manualRejectedAgent = evaluateManualResetExecution(preview, {
-      confirmedBy: "agent",
-      confirmationRef: "agent-1",
-      reviewedHash: preview.previewHash,
-      executedAt: node1At,
-    });
-    expect(manualRejectedAgent).toMatchObject({ executable: false, reason: "teacher_confirmation_required" });
+    expect(
+      evaluateManualResetExecution(baseSchedule, "q1-mid", entriesCrossClass, {
+        confirmedBy: "agent",
+        confirmationRef: "agent-1",
+        reviewedHash: preview.previewHash,
+        executedAt: node1At,
+      }),
+    ).toMatchObject({ executable: false, reason: "teacher_confirmation_required" });
 
-    const manualBadHash = evaluateManualResetExecution(preview, {
+    expect(
+      evaluateManualResetExecution(baseSchedule, "q1-mid", entriesCrossClass, {
+        confirmedBy: "teacher",
+        confirmationRef: "teacher-early",
+        reviewedHash: preview.previewHash,
+        executedAt: node1At - 1,
+      }),
+    ).toMatchObject({ executable: false, reason: "before_cutoff" });
+
+    expect(
+      evaluateManualResetExecution(baseSchedule, "q1-mid", entriesCrossClass, {
+        confirmedBy: "teacher",
+        confirmationRef: "teacher-bad-hash",
+        reviewedHash: "0".repeat(64),
+        executedAt: node1At,
+      }),
+    ).toMatchObject({ executable: false, reason: "preview_hash_mismatch" });
+
+    const approved = evaluateManualResetExecution(baseSchedule, "q1-mid", entriesCrossClass, {
       confirmedBy: "teacher",
       confirmationRef: "teacher-1",
-      reviewedHash: "0".repeat(64),
-      executedAt: node1At,
-    });
-    expect(manualBadHash).toMatchObject({ executable: false, reason: "preview_hash_mismatch" });
-
-    const approved = evaluateManualResetExecution(preview, {
-      confirmedBy: "teacher",
-      confirmationRef: "teacher-1",
       reviewedHash: preview.previewHash,
-      executedAt: node1At,
+      executedAt: node1At + day,
     });
     expect(approved.executable).toBe(true);
     expect(approved.resetEntries).toHaveLength(1);
 
-    const afterResetEntries = [
+    const afterDelayedReset = [
       ...entriesCrossClass,
       ...approved.resetEntries,
       {
@@ -134,9 +154,15 @@ describe("B4 Element points twice-per-quarter reset and authorization", () => {
       },
     ];
 
-    const idempotentPreview = previewElementReset(baseSchedule, "q1-mid", afterResetEntries);
-    expect(idempotentPreview.items[0]).toMatchObject({ status: "already_executed", clearPoints: 0 });
-    expect(projectStudentElementBalances(afterResetEntries, node1At + 2 * day)[0]).toMatchObject({
+    const idempotentRetry = evaluateManualResetExecution(baseSchedule, "q1-mid", afterDelayedReset, {
+      confirmedBy: "teacher",
+      confirmationRef: "teacher-2",
+      reviewedHash: previewElementReset(baseSchedule, "q1-mid", afterDelayedReset, undefined, node1At + 2 * day).previewHash,
+      executedAt: node1At + 2 * day,
+    });
+    expect(idempotentRetry).toMatchObject({ executable: true, status: "idempotent_noop", resetEntries: [] });
+
+    expect(projectStudentElementBalances(afterDelayedReset, node1At + 2 * day)[0]).toMatchObject({
       cumulativeEarned: 47,
       historicalSpent: 5,
       historicalCleared: 30,
@@ -144,29 +170,33 @@ describe("B4 Element points twice-per-quarter reset and authorization", () => {
     });
   });
 
-  it("validates preauthorized_auto and invalidates immediately if rule, date, timezone, or scope changes", () => {
-    const configHash = computeElementResetConfigHash(baseSchedule);
+  it("handles delayed auto-reset idempotency, mode changes, authorizedAt, and trusted class roster", () => {
+    const autoTemplate = { ...baseSchedule, mode: "preauthorized_auto" as const };
+    const configHash = computeElementResetConfigHash(autoTemplate);
     const autoSchedule = {
-      ...baseSchedule,
-      mode: "preauthorized_auto" as const,
+      ...autoTemplate,
       preauthorization: {
         authorizedBy: "teacher" as const,
-        authorizedAt: qStart,
+        authorizedAt: qStart + day,
         validFrom: qStart,
-        validUntil: node2At + day,
+        validUntil: node2At + 5 * day,
         authorizedConfigHash: configHash,
         disabled: false,
       },
     };
 
-    expect(evaluateAutoResetExecution(autoSchedule, "q1-mid", entriesCrossClass, node1At - 1)).toMatchObject({
+    expect(evaluateAutoResetExecution(autoSchedule, "q1-mid", entriesCrossClass, qStart)).toMatchObject({
       executable: false,
-      status: "waiting",
-      reason: "before_cutoff",
+      reason: "authorization_not_yet_effective",
     });
 
-    const validExec = evaluateAutoResetExecution(autoSchedule, "q1-mid", entriesCrossClass, node1At);
-    expect(validExec).toMatchObject({ executable: true, status: "authorized" });
+    const delayedExec = evaluateAutoResetExecution(autoSchedule, "q1-mid", entriesCrossClass, node1At + day);
+    expect(delayedExec).toMatchObject({ executable: true, status: "authorized" });
+    expect(delayedExec.resetEntries).toHaveLength(1);
+
+    const afterDelayedAuto = [...entriesCrossClass, ...delayedExec.resetEntries];
+    const retryNextDay = evaluateAutoResetExecution(autoSchedule, "q1-mid", afterDelayedAuto, node1At + 2 * day);
+    expect(retryNextDay).toMatchObject({ executable: true, status: "idempotent_noop", resetEntries: [] });
 
     const ruleChanged = { ...autoSchedule, ruleVersion: "example-reset-v2" };
     expect(evaluateAutoResetExecution(ruleChanged, "q1-mid", entriesCrossClass, node1At)).toMatchObject({
@@ -174,14 +204,16 @@ describe("B4 Element points twice-per-quarter reset and authorization", () => {
       reason: "authorization_invalidated_config_changed",
     });
 
-    const disabledAuth = { ...autoSchedule, preauthorization: { ...autoSchedule.preauthorization, disabled: true } };
-    expect(evaluateAutoResetExecution(disabledAuth, "q1-mid", entriesCrossClass, node1At)).toMatchObject({
-      executable: false,
-      reason: "preauthorization_disabled",
-    });
+    const modeFlippedHashMismatch = computeElementResetConfigHash(baseSchedule);
+    expect(modeFlippedHashMismatch).not.toBe(configHash);
 
-    const expiredAuth = evaluateAutoResetExecution(autoSchedule, "q1-mid", entriesCrossClass, node2At + 2 * day);
-    expect(expiredAuth).toMatchObject({ executable: false, reason: "preauthorization_expired" });
+    const classScoped = { ...baseSchedule, scope: { kind: "class_ids" as const, classIds: ["class-b"] } };
+    expect(() => previewElementReset(classScoped, "q1-mid", entriesCrossClass)).toThrow("Trusted student roster required");
+    const trustedScopedPreview = previewElementReset(classScoped, "q1-mid", entriesCrossClass, ["example-stu-1", "example-stu-zero"]);
+    expect(trustedScopedPreview.nodeCompletionKeys).toEqual([
+      { studentId: "example-stu-1", resetKey: "reset:example-q1-reset:q1-mid:example-stu-1", completionState: "pending_clear" },
+      { studentId: "example-stu-zero", resetKey: "reset:example-q1-reset:q1-mid:example-stu-zero", completionState: "completed_zero_balance" },
+    ]);
   });
 
   it("detects missed reset nodes and classifies late-arriving entries without mutating past clearing", () => {

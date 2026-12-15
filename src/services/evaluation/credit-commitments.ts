@@ -60,6 +60,8 @@ export type ProjectedCommitment = {
   deliverableKind: (typeof creditDeliverableKinds)[number];
   recipientKind: "parent" | "student";
   faceValue: number;
+  settlementRuleVersion: string;
+  deliveredAt: number | null;
   effectiveDueAt: number;
   state: "candidate" | "pending" | "partial_delivered" | "overdue" | "fulfilled" | "cancelled";
   overdueNow: boolean;
@@ -86,6 +88,7 @@ export function projectCommitmentObligations(raw: unknown) {
   let pendingCount = 0;
   let pendingFaceValue = 0;
   let overdueDebt = 0;
+  let activeOverdueCount = 0;
   let overdueHistoryCount = 0;
   let fulfilledCount = 0;
   let onTimeFulfilledCount = 0;
@@ -95,6 +98,10 @@ export function projectCommitmentObligations(raw: unknown) {
 
   for (const row of rows) {
     if (row.dueAt < row.promisedAt) throw new Error("Commitment dueAt precedes promisedAt");
+    if (row.delivery && row.delivery.deliveredAt < row.promisedAt)
+      throw new Error("Commitment deliveredAt precedes promisedAt");
+    if (row.cancellation && row.cancellation.cancelledAt < row.promisedAt)
+      throw new Error("Commitment cancelledAt precedes promisedAt");
     if (row.status === "fulfilled") {
       if (row.confirmedBy !== "teacher") throw new Error("Candidate commitment cannot be fulfilled");
       if (!row.delivery || row.delivery.deliveryConfirmedBy !== "teacher")
@@ -104,13 +111,26 @@ export function projectCommitmentObligations(raw: unknown) {
       throw new Error("Cancelled commitment requires teacher cancellation record");
     if (row.promisedAt > input.asOf) continue;
 
+    for (const r of row.renegotiations ?? []) {
+      if (r.dueAt < row.promisedAt) throw new Error("Renegotiated dueAt precedes promisedAt");
+      if (r.recordedAt < row.promisedAt) throw new Error("Renegotiation recordedAt precedes promisedAt");
+      if (row.delivery && r.recordedAt > row.delivery.deliveredAt)
+        throw new Error("Renegotiation recorded after delivery");
+      if (row.cancellation && r.recordedAt > row.cancellation.cancelledAt)
+        throw new Error("Renegotiation recorded after cancellation");
+    }
+
     const validRenegotiations = (row.renegotiations ?? [])
-      .filter((r) => {
-        if (r.dueAt < row.promisedAt) throw new Error("Renegotiated dueAt precedes promisedAt");
-        return r.recordedAt <= input.asOf;
-      })
+      .filter((r) => r.recordedAt <= input.asOf)
       .sort((a, b) => a.recordedAt - b.recordedAt || a.id.localeCompare(b.id));
-    const effectiveDueAt = validRenegotiations.at(-1)?.dueAt ?? row.dueAt;
+
+    let currentDueAt = row.dueAt;
+    let overdueBeforeRenegotiation = false;
+    for (const r of validRenegotiations) {
+      if (r.recordedAt > currentDueAt) overdueBeforeRenegotiation = true;
+      currentDueAt = r.dueAt;
+    }
+    const effectiveDueAt = currentDueAt;
 
     if (row.status === "candidate" || row.confirmedBy === "agent") {
       commitments.push({
@@ -118,6 +138,8 @@ export function projectCommitmentObligations(raw: unknown) {
         deliverableKind: row.deliverableKind,
         recipientKind: row.recipientKind,
         faceValue: row.faceValue,
+        settlementRuleVersion: row.settlementRuleVersion,
+        deliveredAt: null,
         effectiveDueAt,
         state: "candidate",
         overdueNow: false,
@@ -129,13 +151,15 @@ export function projectCommitmentObligations(raw: unknown) {
     }
 
     if (row.status === "cancelled" && row.cancellation && row.cancellation.cancelledAt <= input.asOf) {
-      const overdueEver = effectiveDueAt < row.cancellation.cancelledAt;
+      const overdueEver = overdueBeforeRenegotiation || effectiveDueAt < row.cancellation.cancelledAt;
       if (overdueEver) overdueHistoryCount += 1;
       commitments.push({
         commitmentId: row.id,
         deliverableKind: row.deliverableKind,
         recipientKind: row.recipientKind,
         faceValue: row.faceValue,
+        settlementRuleVersion: row.settlementRuleVersion,
+        deliveredAt: null,
         effectiveDueAt,
         state: "cancelled",
         overdueNow: false,
@@ -147,7 +171,7 @@ export function projectCommitmentObligations(raw: unknown) {
     }
 
     if (row.status === "fulfilled" && row.delivery && row.delivery.deliveredAt <= input.asOf) {
-      const overdueEver = row.delivery.deliveredAt > effectiveDueAt;
+      const overdueEver = overdueBeforeRenegotiation || row.delivery.deliveredAt > effectiveDueAt;
       const remediated = overdueEver;
       fulfilledCount += 1;
       if (overdueEver) {
@@ -161,6 +185,8 @@ export function projectCommitmentObligations(raw: unknown) {
         deliverableKind: row.deliverableKind,
         recipientKind: row.recipientKind,
         faceValue: row.faceValue,
+        settlementRuleVersion: row.settlementRuleVersion,
+        deliveredAt: row.delivery.deliveredAt,
         effectiveDueAt,
         state: "fulfilled",
         overdueNow: false,
@@ -172,28 +198,32 @@ export function projectCommitmentObligations(raw: unknown) {
     }
 
     const overdueNow = input.asOf > effectiveDueAt;
+    const overdueEver = overdueBeforeRenegotiation || overdueNow;
     pendingCount += 1;
     pendingFaceValue = safeAdd(pendingFaceValue, row.faceValue);
     if (overdueNow) {
-      overdueHistoryCount += 1;
+      activeOverdueCount += 1;
       overdueDebt = safeAdd(overdueDebt, row.faceValue);
       overdueIds.push(row.id);
     }
+    if (overdueEver) overdueHistoryCount += 1;
     commitments.push({
       commitmentId: row.id,
       deliverableKind: row.deliverableKind,
       recipientKind: row.recipientKind,
       faceValue: row.faceValue,
+      settlementRuleVersion: row.settlementRuleVersion,
+      deliveredAt: null,
       effectiveDueAt,
       state: overdueNow ? "overdue" : row.status === "partial_delivered" ? "partial_delivered" : "pending",
       overdueNow,
-      overdueEver: overdueNow,
+      overdueEver,
       remediated: false,
       pendingDebt: overdueNow ? row.faceValue : 0,
     });
   }
 
-  const resolvedDenominator = onTimeFulfilledCount + overdueHistoryCount;
+  const resolvedDenominator = fulfilledCount + activeOverdueCount;
   const onTimeRate = resolvedDenominator > 0 ? onTimeFulfilledCount / resolvedDenominator : null;
 
   return {
@@ -222,8 +252,15 @@ export function projectStudentCreditSummary(rawLedger: unknown, rawCommitments: 
   for (const contribution of ledger.contributions) {
     if (contribution.reversalId) continue;
     const commitment = byId.get(contribution.commitmentId);
-    if (commitment && commitment.state !== "fulfilled")
-      throw new Error("Unfulfilled commitment cannot hold active Credit");
+    if (!commitment) throw new Error("Active Credit references missing commitment");
+    if (
+      commitment.state !== "fulfilled" ||
+      commitment.faceValue !== contribution.faceValue ||
+      commitment.deliveredAt !== contribution.deliveredAt ||
+      commitment.settlementRuleVersion !== contribution.settlementRuleVersion
+    ) {
+      throw new Error("Active Credit does not match verified commitment");
+    }
   }
 
   return {
@@ -239,6 +276,8 @@ export type StudentCreditSummary = ReturnType<typeof projectStudentCreditSummary
 export function aggregateHouseholdCreditReadOnly(householdId: string, studentSummaries: StudentCreditSummary[]) {
   const cleanHouseholdId = id.parse(householdId);
   const seen = new Set<string>();
+  const expectedAsOf = studentSummaries[0]?.asOf;
+  const expectedRuleVersion = studentSummaries[0]?.ledger.projectionRuleVersion;
   let totalCurrent = 0;
   let totalHistoricalGranted = 0;
   let totalHistoricalReversed = 0;
@@ -248,6 +287,9 @@ export function aggregateHouseholdCreditReadOnly(householdId: string, studentSum
 
   for (const summary of studentSummaries) {
     if (seen.has(summary.studentId)) throw new Error("Duplicate student in household summary");
+    if (summary.asOf !== expectedAsOf) throw new Error("Mismatched household summary asOf");
+    if (summary.ledger.projectionRuleVersion !== expectedRuleVersion)
+      throw new Error("Mismatched household summary rule version");
     seen.add(summary.studentId);
     totalCurrent += summary.ledger.current;
     totalHistoricalGranted = safeAdd(totalHistoricalGranted, summary.ledger.historicalGranted);

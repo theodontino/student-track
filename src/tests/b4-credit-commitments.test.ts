@@ -182,7 +182,117 @@ describe("B4 Credit commitments, debt and household read-only summary", () => {
         { studentId, asOf: start + 10 * day, commitments: [baseCommitment] },
         experimentalCreditRule,
       ),
-    ).toThrow("Unfulfilled commitment");
+    ).toThrow("Active Credit does not match verified commitment");
+  });
+
+  it("preserves overdue history on late renegotiation, excludes cancelled items from onTimeRate denominator, and guards drift", () => {
+    const lateReneg = {
+      ...baseCommitment,
+      id: "example-late-reneg",
+      renegotiations: [
+        {
+          id: "example-lr1",
+          dueAt: start + 15 * day,
+          confirmedBy: "teacher" as const,
+          confirmationRef: "example-lr-ref",
+          recordedAt: start + 7 * day,
+        },
+      ],
+    };
+    const atDay10 = projectCommitmentObligations({
+      studentId,
+      asOf: start + 10 * day,
+      commitments: [lateReneg],
+    });
+    expect(atDay10).toMatchObject({ overdueDebt: 0, overdueHistoryCount: 1, onTimeRate: null });
+
+    const onTimeDone = {
+      ...baseCommitment,
+      id: "example-done",
+      status: "fulfilled" as const,
+      delivery: {
+        deliveredAt: start + 3 * day,
+        deliveryConfirmedBy: "teacher" as const,
+        deliveryConfirmationRef: "example-done-ref",
+      },
+    };
+    const cancelledAfterOverdue = {
+      ...baseCommitment,
+      id: "example-cancelled-overdue",
+      status: "cancelled" as const,
+      cancellation: {
+        cancelledAt: start + 6 * day,
+        cancelledBy: "teacher" as const,
+        confirmationRef: "example-c-ref",
+      },
+    };
+    const withCancelled = projectCommitmentObligations({
+      studentId,
+      asOf: start + 10 * day,
+      commitments: [onTimeDone, cancelledAfterOverdue],
+    });
+    expect(withCancelled).toMatchObject({
+      overdueDebt: 0,
+      overdueHistoryCount: 1,
+      fulfilledCount: 1,
+      onTimeFulfilledCount: 1,
+      onTimeRate: 1,
+    });
+
+    expect(() =>
+      projectCommitmentObligations({
+        studentId,
+        asOf: start + 10 * day,
+        commitments: [
+          {
+            ...onTimeDone,
+            renegotiations: [
+              {
+                id: "example-after-delivery",
+                dueAt: start + 20 * day,
+                confirmedBy: "teacher",
+                confirmationRef: "example-bad",
+                recordedAt: start + 4 * day,
+              },
+            ],
+          },
+        ],
+      }),
+    ).toThrow("after delivery");
+
+    const baseAward = {
+      id: "example-a1",
+      kind: "award" as const,
+      studentId,
+      commitmentId: onTimeDone.id,
+      points: 5,
+      deliveredAt: start + 3 * day,
+      recordedAt: start + 3 * day,
+      settlementRuleVersion: "example-credit-face-1",
+      confirmationRef: "example-c",
+    };
+
+    expect(() =>
+      projectStudentCreditSummary(
+        { studentId, asOf: start + 10 * day, periodStart: start, entries: [baseAward] },
+        { studentId, asOf: start + 10 * day, commitments: [] },
+        experimentalCreditRule,
+      ),
+    ).toThrow("missing commitment");
+
+    for (const drifted of [
+      { ...baseAward, points: 13 },
+      { ...baseAward, deliveredAt: start + 2 * day },
+      { ...baseAward, settlementRuleVersion: "example-other-rule" },
+    ]) {
+      expect(() =>
+        projectStudentCreditSummary(
+          { studentId, asOf: start + 10 * day, periodStart: start, entries: [drifted] },
+          { studentId, asOf: start + 10 * day, commitments: [onTimeDone] },
+          experimentalCreditRule,
+        ),
+      ).toThrow("does not match verified commitment");
+    }
   });
 
   it("isolates sibling ledgers and computes read-only household totals without merging balances", () => {
@@ -245,5 +355,23 @@ describe("B4 Credit commitments, debt and household read-only summary", () => {
       totalPendingFaceValue: 5,
     });
     expect(() => aggregateHouseholdCreditReadOnly("example-household-1", [summaryA, summaryA])).toThrow("Duplicate student");
+
+    const summaryBDifferentRule = projectStudentCreditSummary(
+      { studentId: "example-s2", asOf, periodStart: start, entries: [] },
+      { studentId: "example-s2", asOf, commitments: [] },
+      { version: "example-credit-2", halfLifeDays: 45 },
+    );
+    expect(() => aggregateHouseholdCreditReadOnly("example-household-1", [summaryA, summaryBDifferentRule])).toThrow(
+      "Mismatched household summary rule version",
+    );
+
+    const summaryBDifferentAsOf = projectStudentCreditSummary(
+      { studentId: "example-s2", asOf: asOf + day, periodStart: start, entries: [] },
+      { studentId: "example-s2", asOf: asOf + day, commitments: [] },
+      experimentalCreditRule,
+    );
+    expect(() => aggregateHouseholdCreditReadOnly("example-household-1", [summaryA, summaryBDifferentAsOf])).toThrow(
+      "Mismatched household summary asOf",
+    );
   });
 });
