@@ -199,6 +199,10 @@ export async function previewB4LessonPrepSlice(rawInput: unknown, authorization:
     }),
   );
 
+  if (!("deliverable" in preview)) {
+    throw new ServiceError("备课预览返回结构异常", 500);
+  }
+
   return {
     targetSessionId: session.id,
     sessionCode: session.code,

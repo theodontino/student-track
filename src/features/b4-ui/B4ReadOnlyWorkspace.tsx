@@ -1,12 +1,20 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { ErrorState, LoadingState, PageHeader, Select } from "@/components/ui";
+import {
+  B4LessonPrepSlice,
+  type LessonPrepSessionOption,
+  type SelectionSnapshotOption,
+} from "@/features/b4-ui/B4LessonPrepSlice";
+import { B4OutlinerPanel, type B4OutlinerEntry } from "@/features/b4-ui/B4OutlinerPanel";
 import { HomeFavoriteGrid } from "@/features/b4-ui/HomeFavoriteGrid";
 import { StudentPopOverview, type StudentPopOverviewProps } from "@/features/b4-ui/StudentPopOverview";
+import type { DashboardData } from "@/features/dashboard/types";
 import { requestJson } from "@/lib/api-client";
 import type { ReportDefinition } from "@/lib/b4-ui/catalog";
-import type { HomeTab } from "@/lib/b4-ui/home-grid";
+import type { HomeTab, OutlinerGroupKey } from "@/lib/b4-ui/home-grid";
 
 type SemesterRow = { id: string; name: string; startDate: string; endDate: string };
 type ClassRow = { id: string; code: string; name: string };
@@ -20,18 +28,28 @@ type PopQueryResponse = {
   definition: ReportDefinition;
   liveMeta: LiveMeta;
 };
+type SavedViewsResponse = { items: Array<{ id: string; title: string; mode: string; reportKind: string }> };
+type PrepSourcesResponse = {
+  sessions: LessonPrepSessionOption[];
+  selectionSnapshots: SelectionSnapshotOption[];
+};
 
 export function B4ReadOnlyWorkspace() {
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
   const [semesterId, setSemesterId] = useState("");
+  const [semestersReady, setSemestersReady] = useState(false);
   const [classes, setClasses] = useState<ClassRow[]>([]);
-  const [loadedSemesterId, setLoadedSemesterId] = useState("");
   const [classId, setClassId] = useState("");
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [studentId, setStudentId] = useState("");
+  const [showOutliner, setShowOutliner] = useState(true);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
 
   const [metricsResult, setMetricsResult] = useState<MetricsQueryResponse | null>(null);
   const [popResult, setPopResult] = useState<PopQueryResponse | null>(null);
+  const [alerts, setAlerts] = useState<DashboardData | null>(null);
+  const [savedLiveViews, setSavedLiveViews] = useState<SavedViewsResponse["items"]>([]);
+  const [prepSources, setPrepSources] = useState<PrepSourcesResponse>({ sessions: [], selectionSnapshots: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -50,6 +68,7 @@ export function B4ReadOnlyWorkspace() {
         setSemesterId(picked);
         if (paramCls) setClassId(paramCls);
         if (paramStu) setStudentId(paramStu);
+        setSemestersReady(true);
         if (!picked) setLoading(false);
       })
       .catch((err) => {
@@ -68,24 +87,28 @@ export function B4ReadOnlyWorkspace() {
     let cancelled = false;
     setLoading(true);
     setError("");
+    setMetricsResult(null);
+    setPopResult(null);
 
     Promise.all([
       requestJson<{ classes: ClassRow[] }>(`/api/semesters/${encodeURIComponent(semesterId)}`),
       requestJson<StudentRow[]>(`/api/students?semesterId=${encodeURIComponent(semesterId)}`),
+      requestJson<DashboardData>(`/api/alerts?semesterId=${encodeURIComponent(semesterId)}`).catch(() => null),
+      requestJson<SavedViewsResponse>("/api/reports/views").catch(() => ({ items: [] })),
     ])
-      .then(([semDetail, stuList]) => {
+      .then(([semDetail, stuList, alertData, viewsData]) => {
         if (cancelled) return;
         const clsList = semDetail.classes ?? [];
         setClasses(clsList);
         setStudents(stuList);
+        setAlerts(alertData);
+        setSavedLiveViews((viewsData.items ?? []).filter((v) => v.mode === "live"));
         const resolvedClassId = clsList.find((c) => c.id === classId)?.id ?? clsList[0]?.id ?? "";
         setClassId(resolvedClassId);
         const matchingStu =
           stuList.find((s) => s.id === studentId && (!resolvedClassId || s.classId === resolvedClassId)) ??
           stuList.find((s) => s.classId === resolvedClassId);
         setStudentId(matchingStu?.id ?? "");
-        setLoadedSemesterId(semesterId);
-        if (!clsList.length) { setMetricsResult(null); setPopResult(null); setLoading(false); }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -105,7 +128,14 @@ export function B4ReadOnlyWorkspace() {
   );
 
   useEffect(() => {
-    if (!semesterId || loadedSemesterId !== semesterId || !classes.length || !activeSemester) return;
+    if (!semestersReady || !semesterId || !activeSemester) return;
+    if (!classes.length) {
+      setMetricsResult(null);
+      setPopResult(null);
+      setPrepSources({ sessions: [], selectionSnapshots: [] });
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError("");
@@ -137,11 +167,16 @@ export function B4ReadOnlyWorkspace() {
           })
         : Promise.resolve(null);
 
-    Promise.all([metricsReq, popReq])
-      .then(([mRes, pRes]) => {
+    const prepSourcesReq = requestJson<PrepSourcesResponse>(
+      `/api/b4/lesson-prep/preview?semesterId=${encodeURIComponent(semesterId)}${classId ? `&classId=${encodeURIComponent(classId)}` : ""}`,
+    ).catch(() => ({ sessions: [], selectionSnapshots: [] }));
+
+    Promise.all([metricsReq, popReq, prepSourcesReq])
+      .then(([mRes, pRes, sourcesRes]) => {
         if (cancelled) return;
         setMetricsResult(mRes);
         setPopResult(pRes);
+        setPrepSources(sourcesRes);
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "加载 Beta 4 只读报表失败");
@@ -153,7 +188,7 @@ export function B4ReadOnlyWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [semesterId, loadedSemesterId, classes, classId, studentId, activeSemester]);
+  }, [semestersReady, semesterId, classes, classId, studentId, activeSemester]);
 
   const { tabs, reportsById, liveMetaByReportId } = useMemo(() => {
     const builtTabs: HomeTab[] = [];
@@ -187,16 +222,77 @@ export function B4ReadOnlyWorkspace() {
     return { tabs: builtTabs, reportsById: rMap, liveMetaByReportId: mMap };
   }, [metricsResult, popResult]);
 
+  const outlinerItems = useMemo<Record<OutlinerGroupKey, readonly B4OutlinerEntry[]>>(() => {
+    const interventionEntries: B4OutlinerEntry[] = (alerts?.studentRisks ?? []).map((risk) => ({
+      id: `risk-${risk.studentId}`,
+      title: `${risk.studentName} · ${risk.signals[0]?.label ?? "待关注"}`,
+      meta: risk.className,
+      manualBlocked: false,
+      overdue: risk.level === "warning",
+      dueAt: null,
+    }));
+
+    const lessonEntries: B4OutlinerEntry[] = prepSources.sessions.slice(0, 8).map((s) => ({
+      id: `ses-${s.id}`,
+      title: s.displayLabel || s.code,
+      meta: s.date,
+      manualBlocked: false,
+      overdue: false,
+      dueAt: Date.parse(s.date) || null,
+    }));
+
+    const reportEntries: B4OutlinerEntry[] = savedLiveViews.map((v) => ({
+      id: `view-${v.id}`,
+      title: v.title,
+      meta: v.reportKind,
+      manualBlocked: false,
+      overdue: false,
+      dueAt: null,
+    }));
+
+    return {
+      agent_tasks: [],
+      teacher_interventions: interventionEntries,
+      service_commitments: [],
+      upcoming_lessons: lessonEntries,
+      fixed_live_reports: reportEntries,
+    };
+  }, [alerts, prepSources.sessions, savedLiveViews]);
+
   const filteredStudents = useMemo(
     () => (classId ? students.filter((s) => s.classId === classId) : students),
     [students, classId],
   );
 
+  const scopedTaskText = `ST scope: semesterId=${semesterId || "none"} classId=${classId || "none"} studentId=${studentId || "none"}`;
+
+  function copyScopedTask() {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(scopedTaskText).catch(() => undefined);
+    }
+    setCopiedPrompt(true);
+  }
+
   return (
-    <div className="mx-auto max-w-6xl space-y-4">
+    <div className="mx-auto max-w-7xl space-y-4">
+      <div
+        data-region="top-resource-alert-bar"
+        className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--color-border)] px-3 py-2 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <span>在读人数：{alerts ? alerts.totalStudents : "未知"}</span>
+          <span>红色警报：{alerts ? alerts.redCount : "未知"}</span>
+          <span>黄色提醒：{alerts ? alerts.yellowCount : "未知"}</span>
+          <span>Agent 算力/费用：未知（本地工作台只读）</span>
+        </div>
+        <button type="button" onClick={() => setShowOutliner((v) => !v)} className="rounded border px-2 py-1">
+          {showOutliner ? "收起右侧简表" : "展开右侧简表"}
+        </button>
+      </div>
+
       <PageHeader
         title="Beta 4 只读数据工作台"
-        description="基于真实数据库与受控目录的实时指标、2×2 固定收藏网格与 POP 纵切（只读，未启用正式写入与清算）"
+        description="基于真实数据库与受控目录的六区域只读总控台（未启用正式评价写入、结算与发送）"
         context={
           <div className="flex flex-wrap gap-2">
             <label className="text-xs font-medium">
@@ -204,18 +300,7 @@ export function B4ReadOnlyWorkspace() {
               <Select
                 aria-label="选择学期"
                 value={semesterId}
-                onChange={(e) => {
-                  setLoading(true);
-                  setError("");
-                  setMetricsResult(null);
-                  setPopResult(null);
-                  setClasses([]);
-                  setStudents([]);
-                  setClassId("");
-                  setStudentId("");
-                  setLoadedSemesterId("");
-                  setSemesterId(e.target.value);
-                }}
+                onChange={(e) => setSemesterId(e.target.value)}
                 className="mt-1"
               >
                 {semesters.map((s) => (
@@ -234,8 +319,6 @@ export function B4ReadOnlyWorkspace() {
                   const nextClass = e.target.value;
                   setClassId(nextClass);
                   const first = students.find((s) => s.classId === nextClass);
-                  setLoading(true);
-                  setPopResult(null);
                   setStudentId(first?.id ?? "");
                 }}
                 className="mt-1"
@@ -252,7 +335,7 @@ export function B4ReadOnlyWorkspace() {
               <Select
                 aria-label="选择学生"
                 value={studentId}
-                onChange={(e) => { setLoading(true); setPopResult(null); setStudentId(e.target.value); }}
+                onChange={(e) => setStudentId(e.target.value)}
                 className="mt-1"
               >
                 {filteredStudents.map((st) => (
@@ -270,18 +353,55 @@ export function B4ReadOnlyWorkspace() {
         <LoadingState label="正在加载 Beta 4 只读指标与 POP 纵切…" />
       ) : error ? (
         <ErrorState message={error} />
-      ) : !classes.length ? (
-        <p className="text-sm">当前学期暂无可用班级。</p>
       ) : (
-        <div className="space-y-6">
-          <HomeFavoriteGrid
-            tabs={tabs}
-            reportsById={reportsById}
-            liveMetaByReportId={liveMetaByReportId}
-          />
-          {popResult?.popProps ? <StudentPopOverview {...popResult.popProps} /> : <p className="text-sm">当前班级暂无可选学生。</p>}
+        <div className={`grid grid-cols-1 gap-4 ${showOutliner ? "lg:grid-cols-4" : ""}`}>
+          <div className={`space-y-6 ${showOutliner ? "lg:col-span-3" : ""}`}>
+            <HomeFavoriteGrid tabs={tabs} reportsById={reportsById} liveMetaByReportId={liveMetaByReportId} />
+            <B4LessonPrepSlice sessions={prepSources.sessions} selectionSnapshots={prepSources.selectionSnapshots} />
+            {popResult?.popProps ? (
+              <StudentPopOverview {...popResult.popProps} />
+            ) : (
+              <p className="rounded border border-[var(--color-border)] p-4 text-sm opacity-75">
+                当前班级暂无可选学生。
+              </p>
+            )}
+          </div>
+          {showOutliner && (
+            <div className="lg:col-span-1">
+              <B4OutlinerPanel itemsByGroup={outlinerItems} />
+            </div>
+          )}
         </div>
       )}
+
+      <footer
+        data-region="bottom-quick-bar"
+        className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--color-border)] px-3 py-2 text-xs"
+      >
+        <div className="flex flex-wrap gap-3">
+          <Link href="/questions" className="underline">
+            题库与矩阵
+          </Link>
+          <Link href="/questions/library" className="underline">
+            题库维护
+          </Link>
+          <Link href="/students" className="underline">
+            学生档案
+          </Link>
+          <Link href="/feedback" className="underline">
+            课后反馈工作台
+          </Link>
+          <Link href="/step-inbox" className="underline">
+            STEP 接收台
+          </Link>
+          <Link href="/system/configuration" className="underline">
+            系统设置
+          </Link>
+        </div>
+        <button type="button" onClick={copyScopedTask} className="rounded border px-2 py-1">
+          {copiedPrompt ? "已复制作用域任务（未发送）" : "复制当前作用域给 Agent"}
+        </button>
+      </footer>
     </div>
   );
 }

@@ -18,6 +18,9 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
   );
 
   await expect(page.getByRole("heading", { name: "Beta 4 只读数据工作台" })).toBeVisible();
+  await expect(page.locator('[data-region="top-resource-alert-bar"]')).toBeVisible();
+  await expect(page.locator('[data-region="outliner"]')).toBeVisible();
+  await expect(page.locator('[data-region="bottom-quick-bar"]')).toBeVisible();
   await expect(page.locator('[data-grid-fixed="2x2"]')).toBeVisible();
   await expect(page.getByText("实时核心教学指标总览")).toBeVisible();
   await expect(page.getByRole("cell", { name: "在读人数" })).toBeVisible();
@@ -28,6 +31,15 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
   await expect(page.getByRole("cell", { name: "课堂观察覆盖率" })).toBeVisible();
   await expect(page.getByRole("cell", { name: "在读人数" })).toHaveCount(0);
   await searchInput.fill("");
+
+  await page.getByRole("button", { name: "预览备课方案（只读）" }).click();
+  await expect(page.locator('[data-testid="b4-lesson-prep-result"]')).toBeVisible();
+  await expect(page.locator('[data-testid="b4-lesson-prep-result"]')).toContainText("巡堂 20 分钟");
+
+  await page.getByRole("button", { name: "收起右侧简表" }).click();
+  await expect(page.locator('[data-region="outliner"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "展开右侧简表" }).click();
+  await expect(page.locator('[data-region="outliner"]')).toBeVisible();
 
   await page.getByRole("tab", { name: "学生 POP 纵切" }).click();
   await expect(page.getByText(`${TEST_FIXTURE.students[0].name} · POP 概览`)).toBeVisible();
