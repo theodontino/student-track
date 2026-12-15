@@ -4,11 +4,11 @@ import { REGISTERED_UI_ACTIONS } from "@/services/b4-ui/report-query-registry";
 export const AGENT_UI_CATALOG_VERSION = "st-b4-v1" as const;
 export const AGENT_UI_COMPONENT_KINDS = [
   "metric_card",
-  "alert_banner",
+  "progress_bar",
+  "trend_sparkline",
   "data_table",
-  "question_preview",
-  "dimension_group",
-  "event_timeline",
+  "question_content",
+  "dimension_grid",
 ] as const;
 
 export type AgentHostSurface = "web_dashboard" | "mcp_apps" | "markdown_chat" | "cli_json";
@@ -74,8 +74,12 @@ export function renderReportDefinitionToMarkdown(rawDefinition: unknown): {
         lines.push(`- **${comp.label}**: ${displayVal}${comp.hint ? ` (${comp.hint})` : ""}`);
         break;
       }
-      case "alert_banner": {
-        lines.push(`> [${comp.tone.toUpperCase()}] ${comp.message}`);
+      case "progress_bar": {
+        lines.push(`- **${comp.label}**: ${comp.current} / ${comp.total ?? "未知"}${comp.stageLabel ? ` (${comp.stageLabel})` : ""}`);
+        break;
+      }
+      case "trend_sparkline": {
+        lines.push(`- **${comp.title}**: ${comp.points.length} 个数据点`);
         break;
       }
       case "data_table": {
@@ -93,13 +97,13 @@ export function renderReportDefinitionToMarkdown(rawDefinition: unknown): {
         lines.push("");
         break;
       }
-      case "question_preview": {
-        lines.push(`- **题目 ${comp.questionId}**: ${comp.stem}`);
+      case "question_content": {
+        lines.push(`- **${comp.title ?? comp.id}**: [受控题干渲染，不含隐式答案泄露]`);
         break;
       }
-      case "dimension_group": {
-        lines.push(`#### ${comp.title}`);
-        for (const item of comp.items) {
+      case "dimension_grid": {
+        lines.push("#### 六维属性概览");
+        for (const item of comp.dimensions) {
           const val =
             item.status === "published" && item.score !== null
               ? `${item.score}`
@@ -110,17 +114,6 @@ export function renderReportDefinitionToMarkdown(rawDefinition: unknown): {
         }
         lines.push("");
         break;
-      }
-      case "event_timeline": {
-        lines.push(`#### ${comp.title}`);
-        for (const ev of comp.events.slice(0, 15)) {
-          lines.push(`- [${ev.occurredLabel}] ${ev.title} (${ev.dimensionLabel})`);
-        }
-        lines.push("");
-        break;
-      }
-      default: {
-        lines.push(`- [组件 ${(comp as { kind: string }).kind}]`);
       }
     }
   }

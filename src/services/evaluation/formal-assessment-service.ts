@@ -253,10 +253,8 @@ export async function approveAssessmentCandidate(
       if (!input.revokePrevious) {
         throw new ServiceError("同维度同事件已存在生效评价，请显式撤销或启用 revokePrevious", 409);
       }
-      const prevRevokeAt =
-        effectiveAt > (currentEffective.effectiveAt ?? 0n)
-          ? effectiveAt
-          : (currentEffective.effectiveAt ?? 0n) + 1n;
+      const prevEff = currentEffective.effectiveAt ?? BigInt(0);
+      const prevRevokeAt = effectiveAt > prevEff ? effectiveAt : prevEff + BigInt(1);
       effectiveAt = prevRevokeAt;
       await tx.eventAssessment.update({
         where: { id: currentEffective.id },
@@ -324,7 +322,7 @@ export async function revokeEffectiveAssessment(
     throw new ServiceError("仅 effective 状态评价可撤销", 409);
   }
   const now = BigInt(input.revokedAtMs ?? Date.now());
-  const revokedAt = now > target.effectiveAt ? now : target.effectiveAt + 1n;
+  const revokedAt = now > target.effectiveAt ? now : target.effectiveAt + BigInt(1);
   return db.eventAssessment.update({
     where: { id: target.id },
     data: {
