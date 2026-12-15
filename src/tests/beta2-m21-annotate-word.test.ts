@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { NextRequest } from "next/server";
+import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GET as getQuestionAnnotations,
@@ -16,14 +17,20 @@ import {
   parseAndValidateAnnotationOutput,
 } from "@/lib/question-bank/annotation-validator";
 import { libraryList } from "@/services/bank-library";
-import { exportSessionShortlistWord } from "@/services/bank-word";
+import {
+  bankWordForTargets,
+  exportSessionShortlistWord,
+} from "@/services/bank-word";
 import { storeQuestionAsset } from "@/services/question-asset-storage";
+import { reviseQuestionVersion } from "@/services/question-capture-service";
 import {
   recordQuestionResponses,
   reorderSessionShortlist,
   replaceShortlistedQuestion,
   shortlistQuestionForSession,
 } from "@/services/question-response-service";
+import { ServiceError } from "@/services/service-error";
+import { studentMediaRoot } from "@/services/student-media-storage";
 import { assertLoopbackUrl, parseAnnotateArgs } from "../../scripts/bank-annotate";
 
 let runtimeRoot = "";
@@ -93,6 +100,9 @@ beforeEach(async () => {
 afterEach(async () => {
   try {
     if (cleanup.questionIds.length > 0) {
+      await prisma.bankIntake.deleteMany({
+        where: { questionId: { in: cleanup.questionIds } },
+      });
       await prisma.studentQuestionResponse.deleteMany({
         where: { questionId: { in: cleanup.questionIds } },
       });
@@ -155,7 +165,7 @@ async function seedQuestion(opts: {
       createdBy: "teacher",
     },
   });
-  await prisma.question.update({
+  const updatedQuestion = await prisma.question.update({
     where: { id: q.id },
     data: { currentVersionId: v.id },
   });
@@ -171,7 +181,7 @@ async function seedQuestion(opts: {
     },
   });
   cleanup.questionIds.push(q.id);
-  return q;
+  return updatedQuestion;
 }
 
 describe("M2.1 annotation validator and local CLI helpers", () => {
@@ -561,5 +571,194 @@ describe("M2.1 annotations HTTP API, library listing, and shortlist dual Word ex
     expect(teacherXml).toContain(`机密解析DELTA-${suffix}`);
     expect(teacherXml).toContain(`机密答案ALPHA-${suffix}`);
     expect(teacherXml).toContain(`机密解析ALPHA-${suffix}`);
+  });
+
+  it("exports shortlist pinnedVersionId even after question is revised to a newer version", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const sem = await prisma.semester.create({
+      data: { name: `pin-sem-${suffix}`, startDate: "2099-01-01", endDate: "2099-12-31" },
+    });
+    cleanup.semesterIds.push(sem.id);
+    const klass = await prisma.class.create({
+      data: { semesterId: sem.id, code: `PIN-${suffix}`, name: "版本锁定测试班" },
+    });
+    const session = await prisma.classSession.create({
+      data: {
+        code: `20990602${suffix.slice(0, 4)}01`,
+        semesterId: sem.id,
+        semesterNumber: 1,
+        lessonNumber: 1,
+        date: "2099-06-02",
+        classId: klass.id,
+      },
+    });
+    const bytes = Buffer.from(`%PDF-1.4 pin-${suffix}`);
+    const asset = await storeQuestionAsset(bytes, "source_material", "application/pdf");
+    const mat = await prisma.sourceMaterial.create({
+      data: {
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        title: `版本锁定测试卷-${suffix}`,
+        sourceKind: "pdf",
+        fileAssetId: asset.id,
+        mimeType: "application/pdf",
+        pageCount: 1,
+      },
+    });
+    cleanup.materialIds.push(mat.id);
+
+    const q = await seedQuestion({
+      materialId: mat.id,
+      questionNo: "1",
+      stemText: `第一版题干A-${suffix}`,
+      answerText: `第一版答案A-${suffix}`,
+      analysisText: `第一版解析A-${suffix}`,
+    });
+    const v1Id = q.currentVersionId!;
+
+    await shortlistQuestionForSession({
+      targetSessionId: session.id,
+      questionId: q.id,
+      pinnedVersionId: v1Id,
+    });
+
+    await reviseQuestionVersion({
+      questionId: q.id,
+      expectedVersionId: v1Id,
+      changeKind: "content_revision",
+      stemText: `第二版题干B-${suffix}`,
+      answerText: `第二版答案B-${suffix}`,
+      analysisText: `第二版解析B-${suffix}`,
+      createdBy: "teacher",
+    });
+
+    const studentXml = readDocxXmlEntry(await exportSessionShortlistWord(session.id, "student"));
+    expect(studentXml).toContain(`第一版题干A-${suffix}`);
+    expect(studentXml).not.toContain(`第二版题干B-${suffix}`);
+    expect(studentXml).not.toContain(`第一版答案A-${suffix}`);
+    expect(studentXml).not.toContain(`第二版答案B-${suffix}`);
+    expect(studentXml).not.toContain(`第一版解析A-${suffix}`);
+    expect(studentXml).not.toContain(`第二版解析B-${suffix}`);
+
+    const teacherXml = readDocxXmlEntry(await exportSessionShortlistWord(session.id, "teacher"));
+    expect(teacherXml).toContain(`第一版题干A-${suffix}`);
+    expect(teacherXml).toContain(`第一版答案A-${suffix}`);
+    expect(teacherXml).toContain(`第一版解析A-${suffix}`);
+    expect(teacherXml).not.toContain(`第二版题干B-${suffix}`);
+    expect(teacherXml).not.toContain(`第二版答案B-${suffix}`);
+    expect(teacherXml).not.toContain(`第二版解析B-${suffix}`);
+  });
+
+  it("fails loudly on missing required diagram file and rejects cross-question versionId", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const sem = await prisma.semester.create({
+      data: { name: `neg-sem-${suffix}`, startDate: "2099-01-01", endDate: "2099-12-31" },
+    });
+    cleanup.semesterIds.push(sem.id);
+    const klass = await prisma.class.create({
+      data: { semesterId: sem.id, code: `NEG-${suffix}`, name: "异常导出测试班" },
+    });
+    const session = await prisma.classSession.create({
+      data: {
+        code: `20990603${suffix.slice(0, 4)}01`,
+        semesterId: sem.id,
+        semesterNumber: 1,
+        lessonNumber: 1,
+        date: "2099-06-03",
+        classId: klass.id,
+      },
+    });
+    const bytes = Buffer.from(`%PDF-1.4 neg-${suffix}`);
+    const asset = await storeQuestionAsset(bytes, "source_material", "application/pdf");
+    const mat = await prisma.sourceMaterial.create({
+      data: {
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        title: `异常测试卷-${suffix}`,
+        sourceKind: "pdf",
+        fileAssetId: asset.id,
+        mimeType: "application/pdf",
+        pageCount: 1,
+      },
+    });
+    cleanup.materialIds.push(mat.id);
+
+    const pngBytes = await sharp({
+      create: { width: 4, height: 4, channels: 3, background: { r: 12, g: 34, b: 56 } },
+    })
+      .png()
+      .toBuffer();
+    const diagram = await storeQuestionAsset(pngBytes, "diagram_crop", "image/png");
+
+    const q1 = await seedQuestion({
+      materialId: mat.id,
+      questionNo: "1",
+      stemText: `带配图题干-${suffix}`,
+      answerText: `答案1-${suffix}`,
+      analysisText: `解析1-${suffix}`,
+    });
+    const q2 = await seedQuestion({
+      materialId: mat.id,
+      questionNo: "2",
+      stemText: `对照题目-${suffix}`,
+      answerText: `答案2-${suffix}`,
+      analysisText: `解析2-${suffix}`,
+    });
+
+    // Reject cross-question versionId before touching assets.
+    await expect(
+      bankWordForTargets({
+        mode: "teacher",
+        targets: [{ questionId: q1.id, versionId: q2.currentVersionId }],
+      }),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: expect.stringContaining("不属于该题目"),
+    });
+
+    const revised = await reviseQuestionVersion({
+      questionId: q1.id,
+      expectedVersionId: q1.currentVersionId!,
+      changeKind: "content_revision",
+      diagramAssetIds: [diagram.id],
+      createdBy: "teacher",
+    });
+
+    // Attach a BankIntake entry with empty imagesJson to ensure student mode does NOT skip required diagrams.
+    await prisma.bankIntake.create({
+      data: {
+        id: `neg-intake-${suffix}`,
+        materialId: mat.id,
+        fingerprint: createHash("sha256").update(`neg-${suffix}`).digest("hex"),
+        questionId: q1.id,
+        originalJson: JSON.stringify({ q_type: "选择" }),
+        imagesJson: "[]",
+        issues: "[]",
+      },
+    });
+
+    await shortlistQuestionForSession({
+      targetSessionId: session.id,
+      questionId: q1.id,
+      pinnedVersionId: revised.version.id,
+    });
+
+    const diagramRow = await prisma.questionAsset.findUniqueOrThrow({
+      where: { id: diagram.id },
+      select: { relativeLocator: true },
+    });
+    await fs.rm(path.join(studentMediaRoot(), diagramRow.relativeLocator));
+
+    for (const exportMode of ["student", "teacher"] as const) {
+      let caught: unknown = null;
+      try {
+        await exportSessionShortlistWord(session.id, exportMode);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ServiceError);
+      expect(caught).toMatchObject({
+        status: 400,
+        message: expect.stringContaining(diagram.id),
+      });
+    }
   });
 });

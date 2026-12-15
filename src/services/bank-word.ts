@@ -2,49 +2,97 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { readQuestionAsset } from "./question-asset-storage";
+import {
+  QuestionAssetFileMissingError,
+  QuestionAssetNotFoundError,
+  readQuestionAsset,
+} from "./question-asset-storage";
 import { getSessionQuestionShortlist } from "./question-response-service";
 import { ServiceError } from "./service-error";
 
-export async function bankWord(payload: unknown) {
-  const { mode, ids } = z
-    .object({
-      mode: z.enum(["teacher", "student"]),
-      ids: z.array(z.string()).min(1).max(100),
-    })
-    .parse(payload);
+const WordTargetSchema = z.object({
+  questionId: z.string(),
+  versionId: z.string().nullable().optional(),
+});
+
+const BankWordTargetsSchema = z.object({
+  mode: z.enum(["teacher", "student"]),
+  targets: z.array(WordTargetSchema).min(1).max(100),
+});
+
+async function loadQuestionImageAsset(assetId: string): Promise<Buffer> {
+  try {
+    const { asset, buffer } = await readQuestionAsset(assetId);
+    if (
+      asset.assetKind === "response_crop" ||
+      !asset.mimeType.startsWith("image/")
+    ) {
+      throw new ServiceError(`缺少或无效的题图资产: ${assetId}`, 400);
+    }
+    return buffer;
+  } catch (error) {
+    if (error instanceof ServiceError) throw error;
+    if (
+      error instanceof QuestionAssetNotFoundError ||
+      error instanceof QuestionAssetFileMissingError
+    ) {
+      throw new ServiceError(`缺少或无效的题图资产: ${assetId}`, 400);
+    }
+    throw error;
+  }
+}
+
+/** Export specific question versions (or each question's current version) to Word. */
+export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
+  const { mode, targets } = BankWordTargetsSchema.parse(payload);
   const items: Record<string, unknown>[] = [];
   let size = 0;
-  for (const questionId of ids) {
+  for (const target of targets) {
+    const { questionId } = target;
     const question = await prisma.question.findUnique({
       where: { id: questionId },
     });
-    if (!question?.currentVersionId) throw new ServiceError("题目不存在", 404);
-    const v = await prisma.questionVersion.findFirstOrThrow({
-      where: { questionId, id: question.currentVersionId },
+    if (!question) throw new ServiceError("题目不存在", 404);
+    const resolvedVersionId = target.versionId ?? question.currentVersionId;
+    if (!resolvedVersionId) throw new ServiceError("题目不存在", 404);
+    const v = await prisma.questionVersion.findFirst({
+      where: { id: resolvedVersionId, questionId },
     });
+    if (!v) {
+      throw new ServiceError("指定的题目版本不存在或不属于该题目", 404);
+    }
     const entry = await prisma.bankIntake.findUnique({ where: { questionId } });
     const raw = JSON.parse(entry?.originalJson || "{}");
     const diagrams: string[] = JSON.parse(v.diagramAssetIdsJson);
+    const diagramSet = new Set(diagrams.filter(Boolean));
+    const orderedAssetIds: string[] = [];
+    const seenAssetIds = new Set<string>();
+    for (const candidateId of [v.originalImageAssetId, ...diagrams]) {
+      if (!candidateId || seenAssetIds.has(candidateId)) continue;
+      seenAssetIds.add(candidateId);
+      orderedAssetIds.push(candidateId);
+    }
     const images: Record<string, string> = Object.create(null);
     const refs: Array<{ id: string; ref: string }> = JSON.parse(
       entry?.imagesJson || "[]",
     );
     let stem = [v.sharedStemText, v.stemText].filter(Boolean).join("\n");
-    for (const id of [v.originalImageAssetId, ...diagrams]) {
-      if (!id) continue;
+    for (const id of orderedAssetIds) {
       const keys = refs.filter((r) => r.id === id).map((r) => r.ref);
+      const isRequiredDiagram = diagramSet.has(id);
       if (!keys.length) {
-        if (mode === "student" && entry) continue;
+        if (
+          id === v.originalImageAssetId &&
+          !isRequiredDiagram &&
+          mode === "student" &&
+          entry
+        ) {
+          continue;
+        }
         keys.push(id);
         stem += "\n![](" + id + ")";
       }
-      const { asset, buffer } = await readQuestionAsset(id);
-      if (
-        asset.assetKind === "response_crop" ||
-        !asset.mimeType.startsWith("image/")
-      )
-        throw new ServiceError("题图无效", 400);
+      const buffer = await loadQuestionImageAsset(id);
       size += buffer.length * keys.length;
       if (size > 40000000) throw new ServiceError("请分批导出", 400);
       for (const key of keys) images[key] = buffer.toString("base64");
@@ -82,6 +130,19 @@ export async function bankWord(payload: unknown) {
   });
 }
 
+export async function bankWord(payload: unknown) {
+  const { mode, ids } = z
+    .object({
+      mode: z.enum(["teacher", "student"]),
+      ids: z.array(z.string()).min(1).max(100),
+    })
+    .parse(payload);
+  return bankWordForTargets({
+    mode,
+    targets: ids.map((id) => ({ questionId: id, versionId: null })),
+  });
+}
+
 const ShortlistWordInputSchema = z.object({
   targetSessionId: z.string().trim().min(1, "课次 ID 不能为空"),
   mode: z.enum(["teacher", "student"]),
@@ -97,8 +158,11 @@ export async function exportSessionShortlistWord(
   if (shortlist.items.length === 0) {
     throw new ServiceError("该课次备选清单为空，无法导出 Word", 400);
   }
-  return bankWord({
+  return bankWordForTargets({
     mode: parsed.mode,
-    ids: shortlist.items.map((entry) => entry.item.questionId),
+    targets: shortlist.items.map((entry) => ({
+      questionId: entry.item.questionId,
+      versionId: entry.item.pinnedVersionId,
+    })),
   });
 }
