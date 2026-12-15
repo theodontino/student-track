@@ -7,8 +7,14 @@
 | `/api/agent/v1` | `GET`, `POST` |
 | `/api/alerts` | `GET` |
 | `/api/attendance` | `GET`, `PUT` |
+| `/api/b4/approvals` | `GET`, `POST` |
+| `/api/b4/assessments` | `DELETE`, `GET`, `POST` |
+| `/api/b4/ledgers` | `GET`, `POST` |
+| `/api/b4/lesson-prep/actions` | `GET`, `POST` |
 | `/api/b4/lesson-prep/preview` | `GET`, `POST` |
 | `/api/b4/reports/query` | `POST` |
+| `/api/b4/ui-protocol` | `GET`, `POST` |
+| `/api/b4/workspace/state` | `GET`, `POST` |
 | `/api/class-groups/[id]/lessons` | `POST` |
 | `/api/class-groups/[id]` | `DELETE`, `PUT` |
 | `/api/classes/[id]/restore` | `POST` |

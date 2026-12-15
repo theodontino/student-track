@@ -13,6 +13,29 @@ erDiagram
     TEXT snapshot
     DATETIME createdAt
   }
+  ApprovalBatch {
+    TEXT id PK
+    TEXT batchType
+    TEXT title
+    TEXT batchHash
+    TEXT frozenItemsJson
+    INTEGER itemCount
+    TEXT status
+    BOOLEAN requiresHumanSend
+    BOOLEAN noSendOnly
+    TEXT createdBy
+    TEXT frozenBy
+    DATETIME frozenAt
+    TEXT approvedBy
+    DATETIME approvedAt
+    TEXT rejectedBy
+    DATETIME rejectedAt
+    TEXT rejectionReason
+    TEXT executionKey UK
+    TEXT executedBy
+    DATETIME executedAt
+    TEXT executionResultJson
+  }
   Attendance {
     TEXT id PK
     TEXT sessionId FK
@@ -135,6 +158,22 @@ erDiagram
     DATETIME confirmedAt
     DATETIME createdAt
   }
+  CreditLedgerEntry {
+    TEXT id PK
+    TEXT studentId FK
+    TEXT commitmentId FK
+    TEXT entryKind
+    INTEGER delta
+    INTEGER faceValue
+    TEXT ruleVersion
+    TEXT idempotencyKey UK
+    TEXT reversalOfId UK,FK
+    DATETIME occurredAt
+    TEXT confirmedBy
+    DATETIME confirmedAt
+    TEXT note
+    TEXT approvalBatchId FK
+  }
   DraftRecord {
     TEXT id PK
     TEXT rawText
@@ -148,6 +187,33 @@ erDiagram
     TEXT communicationId FK
     TEXT handoffPackageId FK
     TEXT intakeRunId
+    DATETIME createdAt
+  }
+  ElementResetExecution {
+    TEXT id PK
+    TEXT quarterKey
+    TEXT nodeId
+    TEXT scopeKey
+    TEXT mode
+    DATETIME cutoffAt
+    DATETIME completedAt
+    TEXT configHash
+    TEXT previewHash
+    TEXT idempotencyKey UK
+    TEXT authorizedBy
+    DATETIME authorizedAt
+    TEXT approvalBatchId FK
+  }
+  ElementResetStudentEntry {
+    TEXT id PK
+    TEXT executionId FK
+    TEXT studentId FK
+    TEXT entryKind
+    INTEGER balanceBefore
+    INTEGER clearedAmount
+    INTEGER balanceAfter
+    TEXT reversalOfId UK,FK
+    TEXT idempotencyKey UK
     DATETIME createdAt
   }
   Event {
@@ -578,6 +644,14 @@ erDiagram
     DATETIME createdAt
     DATETIME updatedAt
   }
+  ScoringRuleActivation {
+    TEXT id PK
+    TEXT scopeKey UK
+    TEXT rulesId FK
+    TEXT activatedBy
+    DATETIME activatedAt
+    TEXT note
+  }
   ScoringRuleVersion {
     TEXT id PK
     TEXT version UK
@@ -876,6 +950,16 @@ erDiagram
     TEXT studentId FK
     TEXT action
     TEXT dueDate
+    TEXT status
+    INTEGER faceValue
+    TEXT ruleVersion
+    DATETIME effectiveDueAt
+    TEXT renegotiationHistoryJson
+    DATETIME deliveredAt
+    DATETIME confirmedAt
+    TEXT confirmedBy
+    DATETIME cancelledAt
+    TEXT cancelReason
     DATETIME createdAt
   }
   TeachingMemory {
@@ -1003,6 +1087,27 @@ erDiagram
     DATETIME createdAt
     DATETIME updatedAt
   }
+  WorkspaceDashboardTile {
+    TEXT id PK
+    TEXT ownerKey
+    INTEGER tabIndex
+    INTEGER slotIndex
+    INTEGER width
+    INTEGER height
+    TEXT title
+    TEXT queryId
+    TEXT scopeParamsJson
+    TEXT savedViewId FK
+    DATETIME createdAt
+    DATETIME updatedAt
+  }
+  WorkspaceOutlinerPreference {
+    TEXT ownerKey PK
+    TEXT prefsJson
+    DATETIME updatedAt
+  }
+  ApprovalBatch o|--o{ CreditLedgerEntry : "approvalBatchId"
+  ApprovalBatch o|--o{ ElementResetExecution : "approvalBatchId"
   Class o|--o{ ClassGroup : "leadClassId"
   Class o|--o{ ClassSession : "classId"
   Class o|--o{ FeedbackPlan : "classId"
@@ -1037,10 +1142,13 @@ erDiagram
   Communication ||--o{ CommunicationRevision : "communicationId"
   Communication ||--o{ TeacherObservationSource : "communicationId"
   CommunicationPreferenceCandidate o|--o| CommunicationPreference : "sourceCandidateId"
+  CreditLedgerEntry o|--o| CreditLedgerEntry : "reversalOfId"
   DraftRecord o|--o{ CommunicationRevision : "draftId"
   DraftRecord o|--o{ DraftRecord : "supersedesDraftId"
   DraftRecord o|--o| SessionRecording : "transcriptDraftId"
   DraftRecord o|--o| StepBridgeTransfer : "draftId"
+  ElementResetExecution ||--o{ ElementResetStudentEntry : "executionId"
+  ElementResetStudentEntry o|--o| ElementResetStudentEntry : "reversalOfId"
   Event o|--o{ EventAssessment : "eventId"
   EventAssessment o|--o{ EventAssessment : "previousRevision"
   EventAssessment o|--o{ EventAssessment : "supersedesId"
@@ -1090,7 +1198,9 @@ erDiagram
   QuestionVersion ||--o{ StudentQuestionResponse : "questionVersionId"
   ReportSelectionSnapshot o|--o{ SavedReportView : "selectionSnapshotId"
   RewardSettlement o|--o{ RewardEntry : "settlementId"
+  SavedReportView o|--o{ WorkspaceDashboardTile : "savedViewId"
   ScoringRuleVersion ||--o{ EventAssessment : "rulesId"
+  ScoringRuleVersion ||--o{ ScoringRuleActivation : "rulesId"
   Semester ||--o{ Class : "semesterId"
   Semester ||--o{ ClassGroup : "semesterId"
   Semester ||--o{ ClassSession : "semesterId"
@@ -1113,6 +1223,8 @@ erDiagram
   Student ||--o{ Attendance : "studentId"
   Student ||--o{ Communication : "studentId"
   Student ||--o{ CommunicationPreferenceCandidate : "studentId"
+  Student ||--o{ CreditLedgerEntry : "studentId"
+  Student ||--o{ ElementResetStudentEntry : "studentId"
   Student ||--o{ Event : "studentId"
   Student ||--o{ EventAssessment : "studentId"
   Student ||--o{ RewardEntry : "studentId"
@@ -1126,6 +1238,7 @@ erDiagram
   Student ||--o| CommunicationPreference : "studentId"
   StudentQuestionResponse o|--o{ EventAssessment : "responseId"
   TeacherObservation ||--o{ TeacherObservationSource : "observationId"
+  TeachingCommitment o|--o{ CreditLedgerEntry : "commitmentId"
   TeachingCommitment ||--o{ CommitmentMilestone : "commitmentId"
   WeComHandoffPackage o|--o{ CommunicationRevision : "handoffPackageId"
   WeComHandoffPackage o|--o{ DraftRecord : "handoffPackageId"
@@ -1147,6 +1260,33 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 复合唯一约束：`jobId + requestKey`、`jobId + revision`。
+
+### ApprovalBatch
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `batchType` | `TEXT` | 是 |  |
+| `title` | `TEXT` | 是 |  |
+| `batchHash` | `TEXT` | 是 |  |
+| `frozenItemsJson` | `TEXT` | 是 |  |
+| `itemCount` | `INTEGER` | 是 |  |
+| `status` | `TEXT` | 是 | default: 'frozen' |
+| `requiresHumanSend` | `BOOLEAN` | 是 | default: false |
+| `noSendOnly` | `BOOLEAN` | 是 | default: false |
+| `createdBy` | `TEXT` | 是 |  |
+| `frozenBy` | `TEXT` | 是 |  |
+| `frozenAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `approvedBy` | `TEXT` | 否 |  |
+| `approvedAt` | `DATETIME` | 否 |  |
+| `rejectedBy` | `TEXT` | 否 |  |
+| `rejectedAt` | `DATETIME` | 否 |  |
+| `rejectionReason` | `TEXT` | 否 |  |
+| `executionKey` | `TEXT` | 否 | unique |
+| `executedBy` | `TEXT` | 否 |  |
+| `executedAt` | `DATETIME` | 否 |  |
+| `executionResultJson` | `TEXT` | 否 |  |
+
 
 ### Attendance
 
@@ -1331,6 +1471,26 @@ erDiagram
 
 复合唯一约束：`communicationId + draftId`。
 
+### CreditLedgerEntry
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 是 | FK |
+| `commitmentId` | `TEXT` | 否 | FK |
+| `entryKind` | `TEXT` | 是 |  |
+| `delta` | `INTEGER` | 是 |  |
+| `faceValue` | `INTEGER` | 否 |  |
+| `ruleVersion` | `TEXT` | 是 |  |
+| `idempotencyKey` | `TEXT` | 是 | unique |
+| `reversalOfId` | `TEXT` | 否 | unique, FK |
+| `occurredAt` | `DATETIME` | 是 |  |
+| `confirmedBy` | `TEXT` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `note` | `TEXT` | 否 |  |
+| `approvalBatchId` | `TEXT` | 否 | FK |
+
+
 ### DraftRecord
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -1347,6 +1507,42 @@ erDiagram
 | `communicationId` | `TEXT` | 否 | FK |
 | `handoffPackageId` | `TEXT` | 否 | FK |
 | `intakeRunId` | `TEXT` | 否 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+
+### ElementResetExecution
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `quarterKey` | `TEXT` | 是 |  |
+| `nodeId` | `TEXT` | 是 |  |
+| `scopeKey` | `TEXT` | 是 |  |
+| `mode` | `TEXT` | 是 |  |
+| `cutoffAt` | `DATETIME` | 是 |  |
+| `completedAt` | `DATETIME` | 是 |  |
+| `configHash` | `TEXT` | 是 |  |
+| `previewHash` | `TEXT` | 是 |  |
+| `idempotencyKey` | `TEXT` | 是 | unique |
+| `authorizedBy` | `TEXT` | 是 |  |
+| `authorizedAt` | `DATETIME` | 是 |  |
+| `approvalBatchId` | `TEXT` | 否 | FK |
+
+复合唯一约束：`quarterKey + nodeId + scopeKey`。
+
+### ElementResetStudentEntry
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `executionId` | `TEXT` | 是 | FK |
+| `studentId` | `TEXT` | 是 | FK |
+| `entryKind` | `TEXT` | 是 |  |
+| `balanceBefore` | `INTEGER` | 是 |  |
+| `clearedAmount` | `INTEGER` | 是 |  |
+| `balanceAfter` | `INTEGER` | 是 |  |
+| `reversalOfId` | `TEXT` | 否 | unique, FK |
+| `idempotencyKey` | `TEXT` | 是 | unique |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 
@@ -1917,6 +2113,18 @@ erDiagram
 | `updatedAt` | `DATETIME` | 是 |  |
 
 
+### ScoringRuleActivation
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `scopeKey` | `TEXT` | 是 | unique |
+| `rulesId` | `TEXT` | 是 | FK |
+| `activatedBy` | `TEXT` | 是 |  |
+| `activatedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `note` | `TEXT` | 否 |  |
+
+
 ### ScoringRuleVersion
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -2309,6 +2517,16 @@ erDiagram
 | `studentId` | `TEXT` | 是 | FK |
 | `action` | `TEXT` | 是 |  |
 | `dueDate` | `TEXT` | 是 |  |
+| `status` | `TEXT` | 是 | default: 'active' |
+| `faceValue` | `INTEGER` | 否 |  |
+| `ruleVersion` | `TEXT` | 否 |  |
+| `effectiveDueAt` | `DATETIME` | 否 |  |
+| `renegotiationHistoryJson` | `TEXT` | 是 | default: '[]' |
+| `deliveredAt` | `DATETIME` | 否 |  |
+| `confirmedAt` | `DATETIME` | 否 |  |
+| `confirmedBy` | `TEXT` | 否 |  |
+| `cancelledAt` | `DATETIME` | 否 |  |
+| `cancelReason` | `TEXT` | 否 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 
@@ -2474,3 +2692,30 @@ erDiagram
 | `updatedAt` | `DATETIME` | 是 |  |
 
 复合唯一约束：`conversationId + messageId`。
+
+### WorkspaceDashboardTile
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `ownerKey` | `TEXT` | 是 | default: 'local_teacher' |
+| `tabIndex` | `INTEGER` | 是 | default: 0 |
+| `slotIndex` | `INTEGER` | 是 |  |
+| `width` | `INTEGER` | 是 | default: 1 |
+| `height` | `INTEGER` | 是 | default: 1 |
+| `title` | `TEXT` | 是 |  |
+| `queryId` | `TEXT` | 是 |  |
+| `scopeParamsJson` | `TEXT` | 是 |  |
+| `savedViewId` | `TEXT` | 否 | FK |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+
+
+### WorkspaceOutlinerPreference
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `ownerKey` | `TEXT` | 是 | PK, default: 'local_teacher' |
+| `prefsJson` | `TEXT` | 是 |  |
+| `updatedAt` | `DATETIME` | 是 |  |
+
