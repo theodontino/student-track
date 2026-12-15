@@ -11,6 +11,7 @@
   "scripts": {
     "bank": "node --import tsx scripts/bank.ts",
     "bank:annotate": "node --import tsx scripts/bank-annotate.ts",
+    "bank:bundle": "node --import tsx scripts/bank-bundle.ts",
     "rewards:review": "node --import tsx scripts/review-rewards.ts",
     "predev": "node --import tsx scripts/purge-expired-recycle-bin.ts",
     "dev": "next dev --hostname 127.0.0.1",

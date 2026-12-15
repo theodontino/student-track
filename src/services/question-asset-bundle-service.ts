@@ -1,0 +1,1478 @@
+import { createHash, randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import type { PrismaClient } from "@/generated/prisma/client";
+import { ServiceError } from "@/services/service-error";
+import { studentMediaRoot } from "@/services/student-media-storage";
+
+export const QUESTION_BANK_BUNDLE_FORMAT = "st.question-bank-bundle.v1" as const;
+
+export type BundlePrivacyMode = "shareable_no_student_data" | "authorized_with_student_data";
+
+const NON_STUDENT_ASSET_KINDS = new Set([
+  "source_material",
+  "page_raster",
+  "question_crop",
+  "diagram_crop",
+]);
+
+const STUDENT_ASSET_KINDS = new Set(["response_crop"]);
+
+const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);
+const isoDateSchema = z.string().min(1);
+
+const ManifestAssetSchema = z.object({
+  assetId: z.string().min(1),
+  assetKind: z.string().min(1),
+  mimeType: z.string().min(1),
+  sizeBytes: z.number().int().nonnegative(),
+  width: z.number().int().positive().nullable(),
+  height: z.number().int().positive().nullable(),
+  sha256: sha256Schema,
+  relativePath: z.string().min(1),
+});
+
+const BundleCountsSchema = z.object({
+  assets: z.number().int().nonnegative(),
+  sourceMaterials: z.number().int().nonnegative(),
+  questions: z.number().int().nonnegative(),
+  questionVersions: z.number().int().nonnegative(),
+  questionSourceAppearances: z.number().int().nonnegative(),
+  questionAnnotations: z.number().int().nonnegative(),
+  questionUsageRecords: z.number().int().nonnegative(),
+  semesters: z.number().int().nonnegative(),
+  classes: z.number().int().nonnegative(),
+  students: z.number().int().nonnegative(),
+  studentClassEnrollments: z.number().int().nonnegative(),
+  classSessions: z.number().int().nonnegative(),
+  studentQuestionResponses: z.number().int().nonnegative(),
+  lessonQuestionShortlistItems: z.number().int().nonnegative(),
+});
+
+const ManifestSchema = z.object({
+  format: z.literal(QUESTION_BANK_BUNDLE_FORMAT),
+  privacyMode: z.enum(["shareable_no_student_data", "authorized_with_student_data"]),
+  exportedAt: isoDateSchema,
+  counts: BundleCountsSchema,
+  assets: z.array(ManifestAssetSchema),
+});
+
+const RecordsSchema = z.object({
+  assets: z.array(z.object({
+    id: z.string().min(1),
+    assetKind: z.string().min(1),
+    mimeType: z.string().min(1),
+    sizeBytes: z.number().int().nonnegative(),
+    width: z.number().int().positive().nullable(),
+    height: z.number().int().positive().nullable(),
+    sha256: sha256Schema,
+    relativeLocator: z.string().min(1),
+    createdAt: isoDateSchema,
+  })),
+  sourceMaterials: z.array(z.object({
+    id: z.string().min(1),
+    sha256: sha256Schema,
+    title: z.string(),
+    sourceKind: z.string().min(1),
+    fileAssetId: z.string().min(1),
+    mimeType: z.string().min(1),
+    pageCount: z.number().int().nullable(),
+    usageScope: z.string(),
+    originNote: z.string().nullable(),
+    pagesJson: z.string(),
+    createdAt: isoDateSchema,
+  })),
+  questions: z.array(z.object({
+    id: z.string().min(1),
+    subject: z.string(),
+    level: z.string(),
+    currentVersionId: z.string().nullable(),
+    parentQuestionId: z.string().nullable(),
+    analysisStatus: z.string(),
+    createdAt: isoDateSchema,
+    updatedAt: isoDateSchema,
+  })),
+  questionVersions: z.array(z.object({
+    id: z.string().min(1),
+    questionId: z.string().min(1),
+    versionNumber: z.number().int().min(1),
+    changeKind: z.string(),
+    sharedStemText: z.string().nullable(),
+    stemText: z.string(),
+    optionsJson: z.string(),
+    answerText: z.string().nullable(),
+    analysisText: z.string().nullable(),
+    analysisStatus: z.string(),
+    originalImageAssetId: z.string().nullable(),
+    diagramAssetIdsJson: z.string(),
+    createdBy: z.string(),
+    changeNote: z.string().nullable(),
+    createdAt: isoDateSchema,
+  })),
+  questionSourceAppearances: z.array(z.object({
+    id: z.string().min(1),
+    materialId: z.string().min(1),
+    questionId: z.string().min(1),
+    locatorFingerprint: z.string(),
+    questionNo: z.string(),
+    sectionTitle: z.string().nullable(),
+    pageStart: z.number().int().nullable(),
+    pageEnd: z.number().int().nullable(),
+    hasCrossPage: z.boolean(),
+    hasSharedStem: z.boolean(),
+    regionsJson: z.string(),
+    maxScore: z.number().nullable(),
+    createdAt: isoDateSchema,
+  })),
+  questionAnnotations: z.array(z.object({
+    id: z.string().min(1),
+    questionId: z.string().min(1),
+    dimension: z.string(),
+    tag: z.string(),
+    description: z.string().nullable(),
+    evidence: z.string().nullable(),
+    targetPart: z.string().nullable(),
+    source: z.string(),
+    supersedesId: z.string().nullable(),
+    isActive: z.boolean(),
+    createdAt: isoDateSchema,
+  })),
+  questionUsageRecords: z.array(z.object({
+    id: z.string().min(1),
+    questionId: z.string().min(1),
+    questionVersionId: z.string().nullable(),
+    sessionId: z.string().nullable(),
+    usageKind: z.string(),
+    occurredAt: z.string(),
+    createdAt: isoDateSchema,
+  })),
+  semesters: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string(),
+    startDate: z.string(),
+    endDate: z.string(),
+    createdAt: isoDateSchema,
+    deletedAt: isoDateSchema.nullable(),
+    nextSchoolLessonNumber: z.number().int(),
+  })),
+  classes: z.array(z.object({
+    id: z.string().min(1),
+    semesterId: z.string().min(1),
+    code: z.string(),
+    name: z.string().nullable(),
+    deletedAt: isoDateSchema.nullable(),
+    nextLessonNumber: z.number().int(),
+  })),
+  students: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string(),
+    studentId: z.string().min(1),
+    gender: z.string(),
+    createdAt: isoDateSchema,
+    updatedAt: isoDateSchema,
+  })),
+  studentClassEnrollments: z.array(z.object({
+    id: z.string().min(1),
+    studentId: z.string().min(1),
+    semesterId: z.string().min(1),
+    classId: z.string().min(1),
+    rosterStatus: z.enum(["ACTIVE", "INACTIVE"]),
+    statusEffectiveAt: isoDateSchema,
+    createdAt: isoDateSchema,
+    updatedAt: isoDateSchema,
+  })),
+  classSessions: z.array(z.object({
+    id: z.string().min(1),
+    code: z.string(),
+    semesterId: z.string().min(1),
+    semesterNumber: z.number().int(),
+    type: z.enum(["REGULAR", "CHECKPOINT"]),
+    lessonNumber: z.number().int().nullable(),
+    displayLabel: z.string().nullable(),
+    disabledMetrics: z.string(),
+    metricDescriptors: z.string(),
+    date: z.string(),
+    classId: z.string().nullable(),
+    createdAt: isoDateSchema,
+  })),
+  studentQuestionResponses: z.array(z.object({
+    id: z.string().min(1),
+    requestHash: z.string().nullable(),
+    idempotencyKey: z.string().min(1),
+    questionId: z.string().min(1),
+    questionVersionId: z.string().min(1),
+    sourceAppearanceId: z.string().nullable(),
+    studentId: z.string().min(1),
+    classId: z.string().nullable(),
+    sessionId: z.string().nullable(),
+    occurredAt: z.string(),
+    submissionStatus: z.string(),
+    assistLevel: z.string(),
+    outcome: z.string(),
+    classification: z.string(),
+    initialAnswerText: z.string().nullable(),
+    initialImageAssetId: z.string().nullable(),
+    initialLocatorJson: z.string().nullable(),
+    promptsJson: z.string(),
+    revisedAnswerText: z.string().nullable(),
+    revisedImageAssetId: z.string().nullable(),
+    score: z.number().nullable(),
+    maxScore: z.number().nullable(),
+    aiDiagnosisJson: z.string().nullable(),
+    teacherComment: z.string().nullable(),
+    createdAt: isoDateSchema,
+    updatedAt: isoDateSchema,
+  })),
+  lessonQuestionShortlistItems: z.array(z.object({
+    id: z.string().min(1),
+    targetSessionId: z.string().min(1),
+    questionId: z.string().min(1),
+    pinnedVersionId: z.string().nullable(),
+    status: z.string(),
+    sortOrder: z.number().int(),
+    selectionReason: z.string().nullable(),
+    selectionSourceRef: z.string().nullable(),
+    createdAt: isoDateSchema,
+    updatedAt: isoDateSchema,
+  })),
+});
+
+export type QuestionBankBundleManifest = z.infer<typeof ManifestSchema>;
+export type QuestionBankBundleRecords = z.infer<typeof RecordsSchema>;
+export type QuestionBankBundleCounts = z.infer<typeof BundleCountsSchema>;
+
+export interface MissingBundleFile {
+  assetId: string;
+  relativePath: string;
+  expectedSha256: string;
+  actualSha256?: string;
+  reason: "invalid_path" | "missing" | "sha256_mismatch";
+}
+
+export class QuestionBankBundleVerificationError extends Error {
+  readonly missingFiles: MissingBundleFile[];
+
+  constructor(missingFiles: MissingBundleFile[]) {
+    const summary = missingFiles
+      .map((item) => `${item.assetId} (${item.relativePath}: ${item.reason})`)
+      .join("; ");
+    super(`Question bank bundle verification failed (${missingFiles.length} file issue(s)): ${summary}`);
+    this.name = "QuestionBankBundleVerificationError";
+    this.missingFiles = missingFiles;
+  }
+}
+
+export interface ExportBundleInput {
+  targetDir: string;
+  questionIds?: string[];
+  includeStudentData?: boolean;
+  authorizedStudentIds?: string[];
+  includeShortlistSessionIds?: string[];
+  prismaClient?: PrismaClient;
+  mediaRoot?: string;
+}
+
+export interface ExportBundleResult {
+  targetDir: string;
+  manifest: QuestionBankBundleManifest;
+}
+
+export interface VerifyBundleResult {
+  ok: boolean;
+  format: typeof QUESTION_BANK_BUNDLE_FORMAT;
+  privacyMode: BundlePrivacyMode;
+  counts: QuestionBankBundleCounts;
+  missingFiles: MissingBundleFile[];
+}
+
+export interface RestoreBundleInput {
+  bundleDir: string;
+  mediaRoot?: string;
+  prismaClient?: PrismaClient;
+}
+
+export interface RestoreBundleResult {
+  bundleDir: string;
+  mediaRoot: string;
+  privacyMode: BundlePrivacyMode;
+  counts: QuestionBankBundleCounts;
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+async function resolvePrismaClient(explicit?: PrismaClient): Promise<PrismaClient> {
+  if (explicit) return explicit;
+  const mod = await import("@/lib/prisma");
+  return mod.prisma;
+}
+
+function normalizeIdList(ids?: string[]): string[] {
+  return Array.from(new Set((ids ?? []).map((id) => id.trim()).filter(Boolean)));
+}
+
+function resolveMediaAssetPath(mediaRoot: string, relativeLocator: string): string {
+  if (
+    !relativeLocator.startsWith("question-assets/")
+    || relativeLocator.includes("..")
+    || relativeLocator.includes("\\")
+    || path.posix.isAbsolute(relativeLocator)
+  ) {
+    throw new ServiceError(`Invalid question asset locator: ${relativeLocator}`, 400);
+  }
+  const root = path.resolve(mediaRoot);
+  const destination = path.resolve(root, ...relativeLocator.split("/"));
+  const rel = path.relative(root, destination);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new ServiceError(`Question asset path escapes media root: ${relativeLocator}`, 400);
+  }
+  return destination;
+}
+
+function resolveSafeBundleAssetPath(bundleDir: string, relativePath: string): string | null {
+  if (
+    !relativePath
+    || !relativePath.startsWith("assets/")
+    || relativePath.includes("..")
+    || relativePath.includes("\\")
+    || path.posix.isAbsolute(relativePath)
+    || path.isAbsolute(relativePath)
+  ) {
+    return null;
+  }
+  const subPath = relativePath.slice("assets/".length);
+  if (!subPath) return null;
+  const assetsRoot = path.resolve(bundleDir, "assets");
+  const destination = path.resolve(assetsRoot, ...subPath.split("/"));
+  const rel = path.relative(assetsRoot, destination);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return null;
+  }
+  return destination;
+}
+
+async function writeFileAtomic(destination: string, bytes: Uint8Array, expectedSha256: string): Promise<void> {
+  await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+  try {
+    const existing = await fs.readFile(destination);
+    if (sha256Hex(existing) === expectedSha256) {
+      return;
+    }
+    throw new Error(`Asset hash collision on disk at ${destination}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+
+  const tempPath = `${destination}.tmp-${randomUUID()}`;
+  const handle = await fs.open(tempPath, "wx", 0o600);
+  try {
+    await handle.writeFile(bytes);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  try {
+    await fs.rename(tempPath, destination);
+  } catch (error) {
+    await fs.rm(tempPath, { force: true });
+    throw error;
+  }
+}
+
+function parseDiagramAssetIds(diagramAssetIdsJson: string): string[] {
+  try {
+    const parsed = JSON.parse(diagramAssetIdsJson || "[]");
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function extractMaterialAssetIds(material: { fileAssetId: string; pagesJson: string }): string[] {
+  const ids = [material.fileAssetId];
+  try {
+    const parsed = JSON.parse(material.pagesJson || "{}") as {
+      pageRasterAssetIds?: unknown;
+      embeddedImageAssetMap?: unknown;
+    };
+    if (Array.isArray(parsed.pageRasterAssetIds)) {
+      for (const id of parsed.pageRasterAssetIds) {
+        if (typeof id === "string" && id) ids.push(id);
+      }
+    }
+    if (parsed.embeddedImageAssetMap && typeof parsed.embeddedImageAssetMap === "object" && !Array.isArray(parsed.embeddedImageAssetMap)) {
+      for (const id of Object.values(parsed.embeddedImageAssetMap as Record<string, unknown>)) {
+        if (typeof id === "string" && id) ids.push(id);
+      }
+    }
+  } catch {
+    // ignore malformed pagesJson
+  }
+  return ids;
+}
+
+function remapMaterialPagesJson(pagesJson: string, assetIdMap: Map<string, string>): string {
+  try {
+    const parsed = JSON.parse(pagesJson || "{}") as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return pagesJson;
+    if (Array.isArray(parsed.pageRasterAssetIds)) {
+      parsed.pageRasterAssetIds = parsed.pageRasterAssetIds.map((id) =>
+        typeof id === "string" ? (assetIdMap.get(id) ?? id) : id,
+      );
+    }
+    if (parsed.embeddedImageAssetMap && typeof parsed.embeddedImageAssetMap === "object" && !Array.isArray(parsed.embeddedImageAssetMap)) {
+      const nextMap: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(parsed.embeddedImageAssetMap as Record<string, unknown>)) {
+        nextMap[k] = typeof v === "string" ? (assetIdMap.get(v) ?? v) : v;
+      }
+      parsed.embeddedImageAssetMap = nextMap;
+    }
+    return JSON.stringify(parsed);
+  } catch {
+    return pagesJson;
+  }
+}
+
+function toBundleAssetRelativePath(relativeLocator: string): string {
+  const subPath = relativeLocator.startsWith("question-assets/")
+    ? relativeLocator.slice("question-assets/".length)
+    : relativeLocator;
+  return path.posix.join("assets", subPath);
+}
+
+export async function exportQuestionBankBundle(input: ExportBundleInput): Promise<ExportBundleResult> {
+  const db = await resolvePrismaClient(input.prismaClient);
+  const mediaRoot = path.resolve(input.mediaRoot ?? studentMediaRoot());
+  const targetDir = path.resolve(input.targetDir);
+  const includeStudentData = Boolean(input.includeStudentData);
+  const authorizedStudentIds = normalizeIdList(input.authorizedStudentIds);
+  const shortlistSessionIds = normalizeIdList(input.includeShortlistSessionIds);
+  const requestedQuestionIds = normalizeIdList(input.questionIds);
+
+  if (!includeStudentData && shortlistSessionIds.length > 0) {
+    throw new ServiceError("includeShortlistSessionIds requires includeStudentData: true with authorizedStudentIds", 400);
+  }
+  if (includeStudentData && authorizedStudentIds.length === 0) {
+    throw new ServiceError("Authorized export (includeStudentData: true) requires non-empty authorizedStudentIds", 400);
+  }
+
+  let questionRows = await db.question.findMany({
+    where: requestedQuestionIds.length > 0 ? { id: { in: requestedQuestionIds } } : undefined,
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+
+  if (requestedQuestionIds.length > 0 && questionRows.length > 0) {
+    const seen = new Set(questionRows.map((q) => q.id));
+    let pendingParentIds = questionRows
+      .map((q) => q.parentQuestionId)
+      .filter((id): id is string => Boolean(id && !seen.has(id)));
+    while (pendingParentIds.length > 0) {
+      const parents = await db.question.findMany({ where: { id: { in: pendingParentIds } } });
+      pendingParentIds = [];
+      for (const p of parents) {
+        if (!seen.has(p.id)) {
+          seen.add(p.id);
+          questionRows.push(p);
+          if (p.parentQuestionId && !seen.has(p.parentQuestionId)) {
+            pendingParentIds.push(p.parentQuestionId);
+          }
+        }
+      }
+    }
+    questionRows = questionRows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
+  }
+
+  const exportedQuestionIds = questionRows.map((q) => q.id);
+
+  const [versions, appearances, annotations, rawUsageRecords] = exportedQuestionIds.length > 0
+    ? await Promise.all([
+      db.questionVersion.findMany({ where: { questionId: { in: exportedQuestionIds } }, orderBy: [{ questionId: "asc" }, { versionNumber: "asc" }] }),
+      db.questionSourceAppearance.findMany({ where: { questionId: { in: exportedQuestionIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+      db.questionAnnotation.findMany({ where: { questionId: { in: exportedQuestionIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+      db.questionUsageRecord.findMany({ where: { questionId: { in: exportedQuestionIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+    ])
+    : [[], [], [], []];
+
+  const referencedMaterialIds = Array.from(new Set(appearances.map((a) => a.materialId)));
+  const sourceMaterials = requestedQuestionIds.length > 0
+    ? (referencedMaterialIds.length > 0
+      ? await db.sourceMaterial.findMany({ where: { id: { in: referencedMaterialIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
+      : [])
+    : await db.sourceMaterial.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+
+  const questionAssetIds = new Set<string>();
+  for (const m of sourceMaterials) {
+    for (const assetId of extractMaterialAssetIds(m)) questionAssetIds.add(assetId);
+  }
+  for (const v of versions) {
+    if (v.originalImageAssetId) questionAssetIds.add(v.originalImageAssetId);
+    for (const assetId of parseDiagramAssetIds(v.diagramAssetIdsJson)) questionAssetIds.add(assetId);
+  }
+
+  let semesters: QuestionBankBundleRecords["semesters"] = [];
+  let classes: QuestionBankBundleRecords["classes"] = [];
+  let students: QuestionBankBundleRecords["students"] = [];
+  let studentClassEnrollments: QuestionBankBundleRecords["studentClassEnrollments"] = [];
+  let classSessions: QuestionBankBundleRecords["classSessions"] = [];
+  let studentQuestionResponses: QuestionBankBundleRecords["studentQuestionResponses"] = [];
+  let lessonQuestionShortlistItems: QuestionBankBundleRecords["lessonQuestionShortlistItems"] = [];
+  const responseAssetIds = new Set<string>();
+  const exportedSessionIds = new Set<string>();
+
+  if (includeStudentData) {
+    const [authStudents, authResponses, shortlistRows] = await Promise.all([
+      db.student.findMany({
+        where: { id: { in: authorizedStudentIds } },
+        select: { id: true, name: true, studentId: true, gender: true, createdAt: true, updatedAt: true },
+        orderBy: [{ id: "asc" }],
+      }),
+      exportedQuestionIds.length > 0
+        ? db.studentQuestionResponse.findMany({
+          where: { studentId: { in: authorizedStudentIds }, questionId: { in: exportedQuestionIds } },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        })
+        : Promise.resolve([]),
+      shortlistSessionIds.length > 0 && exportedQuestionIds.length > 0
+        ? db.lessonQuestionShortlistItem.findMany({
+          where: { targetSessionId: { in: shortlistSessionIds }, questionId: { in: exportedQuestionIds }, status: "shortlisted" },
+          orderBy: [{ targetSessionId: "asc" }, { sortOrder: "asc" }, { id: "asc" }],
+        })
+        : Promise.resolve([]),
+    ]);
+
+    students = authStudents.map((s) => ({
+      id: s.id,
+      name: s.name,
+      studentId: s.studentId,
+      gender: s.gender,
+      createdAt: s.createdAt.toISOString(),
+      updatedAt: s.updatedAt.toISOString(),
+    }));
+    const foundStudentIds = new Set(students.map((s) => s.id));
+    studentQuestionResponses = authResponses
+      .filter((r) => foundStudentIds.has(r.studentId))
+      .map((r) => {
+        if (r.initialImageAssetId) responseAssetIds.add(r.initialImageAssetId);
+        if (r.revisedImageAssetId) responseAssetIds.add(r.revisedImageAssetId);
+        if (r.sessionId) exportedSessionIds.add(r.sessionId);
+        return {
+          id: r.id,
+          requestHash: r.requestHash,
+          idempotencyKey: r.idempotencyKey,
+          questionId: r.questionId,
+          questionVersionId: r.questionVersionId,
+          sourceAppearanceId: r.sourceAppearanceId,
+          studentId: r.studentId,
+          classId: r.classId,
+          sessionId: r.sessionId,
+          occurredAt: r.occurredAt,
+          submissionStatus: r.submissionStatus,
+          assistLevel: r.assistLevel,
+          outcome: r.outcome,
+          classification: r.classification,
+          initialAnswerText: r.initialAnswerText,
+          initialImageAssetId: r.initialImageAssetId,
+          initialLocatorJson: r.initialLocatorJson,
+          promptsJson: r.promptsJson,
+          revisedAnswerText: r.revisedAnswerText,
+          revisedImageAssetId: r.revisedImageAssetId,
+          score: r.score,
+          maxScore: r.maxScore,
+          aiDiagnosisJson: r.aiDiagnosisJson,
+          teacherComment: r.teacherComment,
+          createdAt: r.createdAt.toISOString(),
+          updatedAt: r.updatedAt.toISOString(),
+        };
+      });
+
+    lessonQuestionShortlistItems = shortlistRows.map((item) => {
+      exportedSessionIds.add(item.targetSessionId);
+      return {
+        id: item.id,
+        targetSessionId: item.targetSessionId,
+        questionId: item.questionId,
+        pinnedVersionId: item.pinnedVersionId,
+        status: item.status,
+        sortOrder: item.sortOrder,
+        selectionReason: item.selectionReason,
+        selectionSourceRef: item.selectionSourceRef,
+        createdAt: item.createdAt.toISOString(),
+        updatedAt: item.updatedAt.toISOString(),
+      };
+    });
+
+    const sessionIdList = Array.from(exportedSessionIds);
+    const sessionRows = sessionIdList.length > 0
+      ? await db.classSession.findMany({ where: { id: { in: sessionIdList } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
+      : [];
+    classSessions = sessionRows.map((s) => ({
+      id: s.id,
+      code: s.code,
+      semesterId: s.semesterId,
+      semesterNumber: s.semesterNumber,
+      type: s.type,
+      lessonNumber: s.lessonNumber,
+      displayLabel: s.displayLabel,
+      disabledMetrics: s.disabledMetrics,
+      metricDescriptors: s.metricDescriptors,
+      date: s.date,
+      classId: s.classId,
+      createdAt: s.createdAt.toISOString(),
+    }));
+
+    const classIdSet = new Set<string>();
+    for (const r of studentQuestionResponses) if (r.classId) classIdSet.add(r.classId);
+    for (const s of classSessions) if (s.classId) classIdSet.add(s.classId);
+    const classRows = classIdSet.size > 0
+      ? await db.class.findMany({ where: { id: { in: Array.from(classIdSet) } }, orderBy: [{ id: "asc" }] })
+      : [];
+    classes = classRows.map((c) => ({
+      id: c.id,
+      semesterId: c.semesterId,
+      code: c.code,
+      name: c.name,
+      deletedAt: c.deletedAt ? c.deletedAt.toISOString() : null,
+      nextLessonNumber: c.nextLessonNumber,
+    }));
+
+    const semesterIdSet = new Set<string>();
+    for (const c of classes) semesterIdSet.add(c.semesterId);
+    for (const s of classSessions) semesterIdSet.add(s.semesterId);
+    const semesterRows = semesterIdSet.size > 0
+      ? await db.semester.findMany({ where: { id: { in: Array.from(semesterIdSet) } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
+      : [];
+    semesters = semesterRows.map((sem) => ({
+      id: sem.id,
+      name: sem.name,
+      startDate: sem.startDate,
+      endDate: sem.endDate,
+      createdAt: sem.createdAt.toISOString(),
+      deletedAt: sem.deletedAt ? sem.deletedAt.toISOString() : null,
+      nextSchoolLessonNumber: sem.nextSchoolLessonNumber,
+    }));
+
+    if (students.length > 0 && classes.length > 0 && semesters.length > 0) {
+      const enrollmentRows = await db.studentClassEnrollment.findMany({
+        where: {
+          studentId: { in: students.map((s) => s.id) },
+          classId: { in: classes.map((c) => c.id) },
+          semesterId: { in: semesters.map((s) => s.id) },
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+      studentClassEnrollments = enrollmentRows.map((e) => ({
+        id: e.id,
+        studentId: e.studentId,
+        semesterId: e.semesterId,
+        classId: e.classId,
+        rosterStatus: e.rosterStatus,
+        statusEffectiveAt: e.statusEffectiveAt.toISOString(),
+        createdAt: e.createdAt.toISOString(),
+        updatedAt: e.updatedAt.toISOString(),
+      }));
+    }
+  }
+
+  const allAssetIds = Array.from(new Set([...questionAssetIds, ...responseAssetIds]));
+  const assetRows = allAssetIds.length > 0
+    ? await db.questionAsset.findMany({ where: { id: { in: allAssetIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
+    : [];
+  const assetRowById = new Map(assetRows.map((row) => [row.id, row]));
+
+  for (const id of allAssetIds) {
+    const asset = assetRowById.get(id);
+    if (!asset) {
+      throw new ServiceError(`Referenced QuestionAsset not found: ${id}`, 404);
+    }
+    if (questionAssetIds.has(id) && (STUDENT_ASSET_KINDS.has(asset.assetKind) || !NON_STUDENT_ASSET_KINDS.has(asset.assetKind))) {
+      throw new ServiceError(`Refusing to export non-question asset (${asset.id}, kind=${asset.assetKind}) as question/material asset`, 400);
+    }
+    if (!includeStudentData && (STUDENT_ASSET_KINDS.has(asset.assetKind) || !NON_STUDENT_ASSET_KINDS.has(asset.assetKind))) {
+      throw new ServiceError(`Refusing to export student asset (${asset.id}, kind=${asset.assetKind}) in shareable bundle`, 400);
+    }
+  }
+
+  const assetPayloads: Array<{ row: (typeof assetRows)[number]; relativePath: string; bytes: Buffer }> = [];
+  for (const asset of assetRows) {
+    const srcPath = resolveMediaAssetPath(mediaRoot, asset.relativeLocator);
+    let bytes: Buffer;
+    try {
+      bytes = await fs.readFile(srcPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new ServiceError(`Source QuestionAsset file missing on disk: ${asset.id} (${asset.relativeLocator})`, 404);
+      }
+      throw error;
+    }
+    const actualSha256 = sha256Hex(bytes);
+    if (actualSha256 !== asset.sha256) {
+      throw new ServiceError(`Source QuestionAsset SHA-256 mismatch for ${asset.id}: expected ${asset.sha256}, got ${actualSha256}`, 409);
+    }
+    assetPayloads.push({
+      row: asset,
+      relativePath: toBundleAssetRelativePath(asset.relativeLocator),
+      bytes,
+    });
+  }
+
+  await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  for (const payload of assetPayloads) {
+    const destPath = resolveSafeBundleAssetPath(targetDir, payload.relativePath);
+    if (!destPath) {
+      throw new ServiceError(`Invalid bundle asset relativePath: ${payload.relativePath}`, 400);
+    }
+    await writeFileAtomic(destPath, payload.bytes, payload.row.sha256);
+  }
+
+  const questionUsageRecords: QuestionBankBundleRecords["questionUsageRecords"] = rawUsageRecords.map((u) => ({
+    id: u.id,
+    questionId: u.questionId,
+    questionVersionId: u.questionVersionId,
+    sessionId: includeStudentData && u.sessionId && exportedSessionIds.has(u.sessionId) ? u.sessionId : null,
+    usageKind: u.usageKind,
+    occurredAt: u.occurredAt,
+    createdAt: u.createdAt.toISOString(),
+  }));
+
+  const records: QuestionBankBundleRecords = {
+    assets: assetRows.map((a) => ({
+      id: a.id,
+      assetKind: a.assetKind,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+      width: a.width,
+      height: a.height,
+      sha256: a.sha256,
+      relativeLocator: a.relativeLocator,
+      createdAt: a.createdAt.toISOString(),
+    })),
+    sourceMaterials: sourceMaterials.map((m) => ({
+      id: m.id,
+      sha256: m.sha256,
+      title: m.title,
+      sourceKind: m.sourceKind,
+      fileAssetId: m.fileAssetId,
+      mimeType: m.mimeType,
+      pageCount: m.pageCount,
+      usageScope: m.usageScope,
+      originNote: m.originNote,
+      pagesJson: m.pagesJson,
+      createdAt: m.createdAt.toISOString(),
+    })),
+    questions: questionRows.map((q) => ({
+      id: q.id,
+      subject: q.subject,
+      level: q.level,
+      currentVersionId: q.currentVersionId,
+      parentQuestionId: q.parentQuestionId,
+      analysisStatus: q.analysisStatus,
+      createdAt: q.createdAt.toISOString(),
+      updatedAt: q.updatedAt.toISOString(),
+    })),
+    questionVersions: versions.map((v) => ({
+      id: v.id,
+      questionId: v.questionId,
+      versionNumber: v.versionNumber,
+      changeKind: v.changeKind,
+      sharedStemText: v.sharedStemText,
+      stemText: v.stemText,
+      optionsJson: v.optionsJson,
+      answerText: v.answerText,
+      analysisText: v.analysisText,
+      analysisStatus: v.analysisStatus,
+      originalImageAssetId: v.originalImageAssetId,
+      diagramAssetIdsJson: v.diagramAssetIdsJson,
+      createdBy: v.createdBy,
+      changeNote: v.changeNote,
+      createdAt: v.createdAt.toISOString(),
+    })),
+    questionSourceAppearances: appearances.map((a) => ({
+      id: a.id,
+      materialId: a.materialId,
+      questionId: a.questionId,
+      locatorFingerprint: a.locatorFingerprint,
+      questionNo: a.questionNo,
+      sectionTitle: a.sectionTitle,
+      pageStart: a.pageStart,
+      pageEnd: a.pageEnd,
+      hasCrossPage: a.hasCrossPage,
+      hasSharedStem: a.hasSharedStem,
+      regionsJson: a.regionsJson,
+      maxScore: a.maxScore,
+      createdAt: a.createdAt.toISOString(),
+    })),
+    questionAnnotations: annotations.map((a) => ({
+      id: a.id,
+      questionId: a.questionId,
+      dimension: a.dimension,
+      tag: a.tag,
+      description: a.description,
+      evidence: a.evidence,
+      targetPart: a.targetPart,
+      source: a.source,
+      supersedesId: a.supersedesId,
+      isActive: a.isActive,
+      createdAt: a.createdAt.toISOString(),
+    })),
+    questionUsageRecords,
+    semesters,
+    classes,
+    students,
+    studentClassEnrollments,
+    classSessions,
+    studentQuestionResponses,
+    lessonQuestionShortlistItems,
+  };
+
+  const privacyMode: BundlePrivacyMode = includeStudentData
+    ? "authorized_with_student_data"
+    : "shareable_no_student_data";
+
+  const counts: QuestionBankBundleCounts = {
+    assets: records.assets.length,
+    sourceMaterials: records.sourceMaterials.length,
+    questions: records.questions.length,
+    questionVersions: records.questionVersions.length,
+    questionSourceAppearances: records.questionSourceAppearances.length,
+    questionAnnotations: records.questionAnnotations.length,
+    questionUsageRecords: records.questionUsageRecords.length,
+    semesters: records.semesters.length,
+    classes: records.classes.length,
+    students: records.students.length,
+    studentClassEnrollments: records.studentClassEnrollments.length,
+    classSessions: records.classSessions.length,
+    studentQuestionResponses: records.studentQuestionResponses.length,
+    lessonQuestionShortlistItems: records.lessonQuestionShortlistItems.length,
+  };
+
+  const manifest: QuestionBankBundleManifest = {
+    format: QUESTION_BANK_BUNDLE_FORMAT,
+    privacyMode,
+    exportedAt: new Date().toISOString(),
+    counts,
+    assets: assetPayloads.map(({ row, relativePath }) => ({
+      assetId: row.id,
+      assetKind: row.assetKind,
+      mimeType: row.mimeType,
+      sizeBytes: row.sizeBytes,
+      width: row.width,
+      height: row.height,
+      sha256: row.sha256,
+      relativePath,
+    })),
+  };
+
+  await fs.writeFile(path.join(targetDir, "records.json"), JSON.stringify(records, null, 2), { mode: 0o600 });
+  await fs.writeFile(path.join(targetDir, "manifest.json"), JSON.stringify(manifest, null, 2), { mode: 0o600 });
+
+  return { targetDir, manifest };
+}
+
+async function loadAndVerifyBundle(bundleDir: string): Promise<{
+  verification: VerifyBundleResult;
+  manifest: QuestionBankBundleManifest;
+  records: QuestionBankBundleRecords;
+}> {
+  const resolvedDir = path.resolve(bundleDir);
+  const manifestRaw = await fs.readFile(path.join(resolvedDir, "manifest.json"), "utf8").catch(() => {
+    throw new ServiceError(`Bundle manifest.json not found in ${resolvedDir}`, 404);
+  });
+  const recordsRaw = await fs.readFile(path.join(resolvedDir, "records.json"), "utf8").catch(() => {
+    throw new ServiceError(`Bundle records.json not found in ${resolvedDir}`, 404);
+  });
+
+  const manifest = ManifestSchema.parse(JSON.parse(manifestRaw));
+  const records = RecordsSchema.parse(JSON.parse(recordsRaw));
+
+  if (manifest.privacyMode === "shareable_no_student_data") {
+    if (
+      records.students.length > 0
+      || records.studentQuestionResponses.length > 0
+      || records.lessonQuestionShortlistItems.length > 0
+      || records.assets.some((a) => STUDENT_ASSET_KINDS.has(a.assetKind))
+      || manifest.assets.some((a) => STUDENT_ASSET_KINDS.has(a.assetKind))
+    ) {
+      throw new ServiceError("Privacy violation: shareable_no_student_data bundle contains student records or response assets", 400);
+    }
+  }
+
+  const missingFiles: MissingBundleFile[] = [];
+  const manifestAssetIds = new Set(manifest.assets.map((a) => a.assetId));
+  for (const recAsset of records.assets) {
+    if (!manifestAssetIds.has(recAsset.id)) {
+      missingFiles.push({
+        assetId: recAsset.id,
+        relativePath: toBundleAssetRelativePath(recAsset.relativeLocator),
+        expectedSha256: recAsset.sha256,
+        reason: "missing",
+      });
+    }
+  }
+
+  const assetsRoot = path.resolve(resolvedDir, "assets");
+  let realAssetsRoot: string | null = null;
+  try {
+    realAssetsRoot = await fs.realpath(assetsRoot);
+  } catch {
+    realAssetsRoot = null;
+  }
+
+  for (const entry of manifest.assets) {
+    const candidate = resolveSafeBundleAssetPath(resolvedDir, entry.relativePath);
+    if (!candidate) {
+      missingFiles.push({
+        assetId: entry.assetId,
+        relativePath: entry.relativePath,
+        expectedSha256: entry.sha256,
+        reason: "invalid_path",
+      });
+      continue;
+    }
+
+    try {
+      const stat = await fs.lstat(candidate);
+      if (stat.isSymbolicLink()) {
+        if (!realAssetsRoot) {
+          missingFiles.push({
+            assetId: entry.assetId,
+            relativePath: entry.relativePath,
+            expectedSha256: entry.sha256,
+            reason: "invalid_path",
+          });
+          continue;
+        }
+        const realFile = await fs.realpath(candidate);
+        const rel = path.relative(realAssetsRoot, realFile);
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+          missingFiles.push({
+            assetId: entry.assetId,
+            relativePath: entry.relativePath,
+            expectedSha256: entry.sha256,
+            reason: "invalid_path",
+          });
+          continue;
+        }
+      }
+      const bytes = await fs.readFile(candidate);
+      const actualSha256 = sha256Hex(bytes);
+      if (actualSha256 !== entry.sha256) {
+        missingFiles.push({
+          assetId: entry.assetId,
+          relativePath: entry.relativePath,
+          expectedSha256: entry.sha256,
+          actualSha256,
+          reason: "sha256_mismatch",
+        });
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      missingFiles.push({
+        assetId: entry.assetId,
+        relativePath: entry.relativePath,
+        expectedSha256: entry.sha256,
+        reason: code === "ENOENT" || code === "ENOTDIR" ? "missing" : "invalid_path",
+      });
+    }
+  }
+
+  const verification: VerifyBundleResult = {
+    ok: missingFiles.length === 0,
+    format: manifest.format,
+    privacyMode: manifest.privacyMode,
+    counts: manifest.counts,
+    missingFiles,
+  };
+
+  return { verification, manifest, records };
+}
+
+export async function verifyQuestionBankBundle(bundleDir: string): Promise<VerifyBundleResult> {
+  const { verification } = await loadAndVerifyBundle(bundleDir);
+  return verification;
+}
+
+function sortTopologically<T extends { id: string }>(
+  items: T[],
+  getParentId: (item: T) => string | null | undefined,
+  cycleMessage: string,
+): T[] {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const ordered: T[] = [];
+  const placed = new Set<string>();
+  let remaining = [...items];
+
+  while (remaining.length > 0) {
+    let progressed = false;
+    const deferred: T[] = [];
+    for (const item of remaining) {
+      const parentId = getParentId(item);
+      if (!parentId || placed.has(parentId) || !byId.has(parentId)) {
+        // Mark placed immediately so subsequent siblings in the same pass preserve original order.
+        placed.add(item.id);
+        ordered.push(item);
+        progressed = true;
+      } else {
+        deferred.push(item);
+      }
+    }
+    if (!progressed) {
+      throw new ServiceError(cycleMessage, 400);
+    }
+    remaining = deferred;
+  }
+  return ordered;
+}
+
+function sortQuestionsTopologically(
+  questions: QuestionBankBundleRecords["questions"],
+): QuestionBankBundleRecords["questions"] {
+  return sortTopologically(
+    questions,
+    (q) => q.parentQuestionId,
+    "Cycle detected in Question.parentQuestionId lineage",
+  );
+}
+
+function sortAnnotationsTopologically(
+  annotations: QuestionBankBundleRecords["questionAnnotations"],
+): QuestionBankBundleRecords["questionAnnotations"] {
+  return sortTopologically(
+    annotations,
+    (a) => a.supersedesId,
+    "Cycle detected in QuestionAnnotation.supersedesId chain",
+  );
+}
+
+export async function restoreQuestionBankBundle(input: RestoreBundleInput): Promise<RestoreBundleResult> {
+  const bundleDir = path.resolve(input.bundleDir);
+  const { verification, manifest, records } = await loadAndVerifyBundle(bundleDir);
+  if (!verification.ok) {
+    throw new QuestionBankBundleVerificationError(verification.missingFiles);
+  }
+
+  const mediaRoot = path.resolve(input.mediaRoot ?? studentMediaRoot());
+  const db = await resolvePrismaClient(input.prismaClient);
+  const destRelativeLocatorByAssetId = new Map<string, string>();
+
+  for (const entry of manifest.assets) {
+    const srcPath = resolveSafeBundleAssetPath(bundleDir, entry.relativePath);
+    if (!srcPath) {
+      throw new QuestionBankBundleVerificationError([{
+        assetId: entry.assetId,
+        relativePath: entry.relativePath,
+        expectedSha256: entry.sha256,
+        reason: "invalid_path",
+      }]);
+    }
+    const bytes = await fs.readFile(srcPath);
+    const subPath = entry.relativePath.slice("assets/".length);
+    const relativeLocator = path.posix.join("question-assets", subPath);
+    const destPath = resolveMediaAssetPath(mediaRoot, relativeLocator);
+    await writeFileAtomic(destPath, bytes, entry.sha256);
+    destRelativeLocatorByAssetId.set(entry.assetId, relativeLocator);
+  }
+
+  await db.$transaction(async (tx) => {
+    const assetIdMap = new Map<string, string>();
+    for (const a of records.assets) {
+      const existing = await tx.questionAsset.findFirst({
+        where: { OR: [{ id: a.id }, { sha256: a.sha256 }] },
+      });
+      if (existing) {
+        assetIdMap.set(a.id, existing.id);
+      } else {
+        await tx.questionAsset.create({
+          data: {
+            id: a.id,
+            assetKind: a.assetKind,
+            mimeType: a.mimeType,
+            sizeBytes: a.sizeBytes,
+            width: a.width,
+            height: a.height,
+            sha256: a.sha256,
+            relativeLocator: destRelativeLocatorByAssetId.get(a.id) ?? a.relativeLocator,
+            createdAt: new Date(a.createdAt),
+          },
+        });
+        assetIdMap.set(a.id, a.id);
+      }
+    }
+
+    const materialIdMap = new Map<string, string>();
+    for (const m of records.sourceMaterials) {
+      const existing = await tx.sourceMaterial.findFirst({
+        where: { OR: [{ id: m.id }, { sha256: m.sha256 }] },
+      });
+      if (existing) {
+        materialIdMap.set(m.id, existing.id);
+      } else {
+        await tx.sourceMaterial.create({
+          data: {
+            id: m.id,
+            sha256: m.sha256,
+            title: m.title,
+            sourceKind: m.sourceKind,
+            fileAssetId: assetIdMap.get(m.fileAssetId) ?? m.fileAssetId,
+            mimeType: m.mimeType,
+            pageCount: m.pageCount,
+            usageScope: m.usageScope,
+            originNote: m.originNote,
+            pagesJson: remapMaterialPagesJson(m.pagesJson, assetIdMap),
+            createdAt: new Date(m.createdAt),
+          },
+        });
+        materialIdMap.set(m.id, m.id);
+      }
+    }
+
+    const orderedQuestions = sortQuestionsTopologically(records.questions);
+    const questionIdMap = new Map<string, string>();
+    for (const q of orderedQuestions) {
+      const existing = await tx.question.findUnique({ where: { id: q.id } });
+      if (!existing) {
+        await tx.question.create({
+          data: {
+            id: q.id,
+            subject: q.subject,
+            level: q.level,
+            currentVersionId: null,
+            parentQuestionId: q.parentQuestionId ? (questionIdMap.get(q.parentQuestionId) ?? q.parentQuestionId) : null,
+            analysisStatus: q.analysisStatus,
+            createdAt: new Date(q.createdAt),
+            updatedAt: new Date(q.updatedAt),
+          },
+        });
+      }
+      questionIdMap.set(q.id, q.id);
+    }
+
+    const versionIdMap = new Map<string, string>();
+    for (const v of records.questionVersions) {
+      const mappedQuestionId = questionIdMap.get(v.questionId) ?? v.questionId;
+      const existing = await tx.questionVersion.findFirst({
+        where: { OR: [{ id: v.id }, { questionId: mappedQuestionId, versionNumber: v.versionNumber }] },
+      });
+      if (existing) {
+        versionIdMap.set(v.id, existing.id);
+      } else {
+        const remappedDiagrams = parseDiagramAssetIds(v.diagramAssetIdsJson).map(
+          (id) => assetIdMap.get(id) ?? id,
+        );
+        await tx.questionVersion.create({
+          data: {
+            id: v.id,
+            questionId: mappedQuestionId,
+            versionNumber: v.versionNumber,
+            changeKind: v.changeKind,
+            sharedStemText: v.sharedStemText,
+            stemText: v.stemText,
+            optionsJson: v.optionsJson,
+            answerText: v.answerText,
+            analysisText: v.analysisText,
+            analysisStatus: v.analysisStatus,
+            originalImageAssetId: v.originalImageAssetId
+              ? (assetIdMap.get(v.originalImageAssetId) ?? v.originalImageAssetId)
+              : null,
+            diagramAssetIdsJson: JSON.stringify(remappedDiagrams),
+            createdBy: v.createdBy,
+            changeNote: v.changeNote,
+            createdAt: new Date(v.createdAt),
+          },
+        });
+        versionIdMap.set(v.id, v.id);
+      }
+    }
+
+    for (const q of orderedQuestions) {
+      if (!q.currentVersionId) continue;
+      const mappedQuestionId = questionIdMap.get(q.id) ?? q.id;
+      const mappedVersionId = versionIdMap.get(q.currentVersionId) ?? q.currentVersionId;
+      await tx.question.update({
+        where: { id: mappedQuestionId },
+        data: { currentVersionId: mappedVersionId },
+      });
+    }
+
+    const appearanceIdMap = new Map<string, string>();
+    for (const app of records.questionSourceAppearances) {
+      const mappedMaterialId = materialIdMap.get(app.materialId) ?? app.materialId;
+      const mappedQuestionId = questionIdMap.get(app.questionId) ?? app.questionId;
+      const existing = await tx.questionSourceAppearance.findFirst({
+        where: {
+          OR: [
+            { id: app.id },
+            { materialId: mappedMaterialId, locatorFingerprint: app.locatorFingerprint },
+          ],
+        },
+      });
+      if (existing) {
+        appearanceIdMap.set(app.id, existing.id);
+      } else {
+        await tx.questionSourceAppearance.create({
+          data: {
+            id: app.id,
+            materialId: mappedMaterialId,
+            questionId: mappedQuestionId,
+            locatorFingerprint: app.locatorFingerprint,
+            questionNo: app.questionNo,
+            sectionTitle: app.sectionTitle,
+            pageStart: app.pageStart,
+            pageEnd: app.pageEnd,
+            hasCrossPage: app.hasCrossPage,
+            hasSharedStem: app.hasSharedStem,
+            regionsJson: app.regionsJson,
+            maxScore: app.maxScore,
+            createdAt: new Date(app.createdAt),
+          },
+        });
+        appearanceIdMap.set(app.id, app.id);
+      }
+    }
+
+    const orderedAnnotations = sortAnnotationsTopologically(records.questionAnnotations);
+    const annotationIdMap = new Map<string, string>();
+    for (const ann of orderedAnnotations) {
+      const existing = await tx.questionAnnotation.findUnique({ where: { id: ann.id } });
+      if (!existing) {
+        await tx.questionAnnotation.create({
+          data: {
+            id: ann.id,
+            questionId: questionIdMap.get(ann.questionId) ?? ann.questionId,
+            dimension: ann.dimension,
+            tag: ann.tag,
+            description: ann.description,
+            evidence: ann.evidence,
+            targetPart: ann.targetPart,
+            source: ann.source,
+            supersedesId: ann.supersedesId ? (annotationIdMap.get(ann.supersedesId) ?? ann.supersedesId) : null,
+            isActive: ann.isActive,
+            createdAt: new Date(ann.createdAt),
+          },
+        });
+      }
+      annotationIdMap.set(ann.id, ann.id);
+    }
+
+    const sessionIdMap = new Map<string, string>();
+    const classIdMap = new Map<string, string>();
+    const studentIdMap = new Map<string, string>();
+
+    if (manifest.privacyMode === "authorized_with_student_data") {
+      const semesterIdMap = new Map<string, string>();
+      for (const sem of records.semesters) {
+        const existing = await tx.semester.findUnique({ where: { id: sem.id } });
+        if (!existing) {
+          await tx.semester.create({
+            data: {
+              id: sem.id,
+              name: sem.name,
+              startDate: sem.startDate,
+              endDate: sem.endDate,
+              createdAt: new Date(sem.createdAt),
+              deletedAt: sem.deletedAt ? new Date(sem.deletedAt) : null,
+              nextSchoolLessonNumber: sem.nextSchoolLessonNumber,
+            },
+          });
+        }
+        semesterIdMap.set(sem.id, sem.id);
+      }
+
+      for (const cls of records.classes) {
+        const mappedSemesterId = semesterIdMap.get(cls.semesterId) ?? cls.semesterId;
+        const existing = await tx.class.findFirst({
+          where: { OR: [{ id: cls.id }, { semesterId: mappedSemesterId, code: cls.code }] },
+        });
+        if (existing) {
+          classIdMap.set(cls.id, existing.id);
+        } else {
+          await tx.class.create({
+            data: {
+              id: cls.id,
+              semesterId: mappedSemesterId,
+              code: cls.code,
+              name: cls.name,
+              deletedAt: cls.deletedAt ? new Date(cls.deletedAt) : null,
+              nextLessonNumber: cls.nextLessonNumber,
+            },
+          });
+          classIdMap.set(cls.id, cls.id);
+        }
+      }
+
+      for (const stu of records.students) {
+        const existing = await tx.student.findFirst({
+          where: { OR: [{ id: stu.id }, { studentId: stu.studentId }] },
+        });
+        if (existing) {
+          studentIdMap.set(stu.id, existing.id);
+        } else {
+          await tx.student.create({
+            data: {
+              id: stu.id,
+              name: stu.name,
+              studentId: stu.studentId,
+              gender: stu.gender,
+              createdAt: new Date(stu.createdAt),
+              updatedAt: new Date(stu.updatedAt),
+            },
+          });
+          studentIdMap.set(stu.id, stu.id);
+        }
+      }
+
+      for (const enr of records.studentClassEnrollments) {
+        const mappedStudentId = studentIdMap.get(enr.studentId) ?? enr.studentId;
+        const mappedSemesterId = semesterIdMap.get(enr.semesterId) ?? enr.semesterId;
+        const mappedClassId = classIdMap.get(enr.classId) ?? enr.classId;
+        const existing = await tx.studentClassEnrollment.findFirst({
+          where: { OR: [{ id: enr.id }, { studentId: mappedStudentId, semesterId: mappedSemesterId }] },
+        });
+        if (!existing) {
+          await tx.studentClassEnrollment.create({
+            data: {
+              id: enr.id,
+              studentId: mappedStudentId,
+              semesterId: mappedSemesterId,
+              classId: mappedClassId,
+              rosterStatus: enr.rosterStatus,
+              statusEffectiveAt: new Date(enr.statusEffectiveAt),
+              createdAt: new Date(enr.createdAt),
+              updatedAt: new Date(enr.updatedAt),
+            },
+          });
+        }
+      }
+
+      for (const sess of records.classSessions) {
+        const mappedSemesterId = semesterIdMap.get(sess.semesterId) ?? sess.semesterId;
+        const mappedClassId = sess.classId ? (classIdMap.get(sess.classId) ?? sess.classId) : null;
+        const existing = await tx.classSession.findFirst({
+          where: { OR: [{ id: sess.id }, { code: sess.code }] },
+        });
+        if (existing) {
+          sessionIdMap.set(sess.id, existing.id);
+        } else {
+          await tx.classSession.create({
+            data: {
+              id: sess.id,
+              code: sess.code,
+              semesterId: mappedSemesterId,
+              semesterNumber: sess.semesterNumber,
+              type: sess.type,
+              lessonNumber: sess.lessonNumber,
+              displayLabel: sess.displayLabel,
+              disabledMetrics: sess.disabledMetrics,
+              metricDescriptors: sess.metricDescriptors,
+              date: sess.date,
+              classId: mappedClassId,
+              createdAt: new Date(sess.createdAt),
+            },
+          });
+          sessionIdMap.set(sess.id, sess.id);
+        }
+      }
+    }
+
+    for (const usage of records.questionUsageRecords) {
+      const existing = await tx.questionUsageRecord.findUnique({ where: { id: usage.id } });
+      if (!existing) {
+        await tx.questionUsageRecord.create({
+          data: {
+            id: usage.id,
+            questionId: questionIdMap.get(usage.questionId) ?? usage.questionId,
+            questionVersionId: usage.questionVersionId
+              ? (versionIdMap.get(usage.questionVersionId) ?? usage.questionVersionId)
+              : null,
+            sessionId: usage.sessionId ? (sessionIdMap.get(usage.sessionId) ?? null) : null,
+            usageKind: usage.usageKind,
+            occurredAt: usage.occurredAt,
+            createdAt: new Date(usage.createdAt),
+          },
+        });
+      }
+    }
+
+    if (manifest.privacyMode === "authorized_with_student_data") {
+      for (const resp of records.studentQuestionResponses) {
+        const existing = await tx.studentQuestionResponse.findFirst({
+          where: { OR: [{ id: resp.id }, { idempotencyKey: resp.idempotencyKey }] },
+        });
+        if (!existing) {
+          await tx.studentQuestionResponse.create({
+            data: {
+              id: resp.id,
+              requestHash: resp.requestHash,
+              idempotencyKey: resp.idempotencyKey,
+              questionId: questionIdMap.get(resp.questionId) ?? resp.questionId,
+              questionVersionId: versionIdMap.get(resp.questionVersionId) ?? resp.questionVersionId,
+              sourceAppearanceId: resp.sourceAppearanceId
+                ? (appearanceIdMap.get(resp.sourceAppearanceId) ?? resp.sourceAppearanceId)
+                : null,
+              studentId: studentIdMap.get(resp.studentId) ?? resp.studentId,
+              classId: resp.classId ? (classIdMap.get(resp.classId) ?? resp.classId) : null,
+              sessionId: resp.sessionId ? (sessionIdMap.get(resp.sessionId) ?? resp.sessionId) : null,
+              occurredAt: resp.occurredAt,
+              submissionStatus: resp.submissionStatus,
+              assistLevel: resp.assistLevel,
+              outcome: resp.outcome,
+              classification: resp.classification,
+              initialAnswerText: resp.initialAnswerText,
+              initialImageAssetId: resp.initialImageAssetId
+                ? (assetIdMap.get(resp.initialImageAssetId) ?? resp.initialImageAssetId)
+                : null,
+              initialLocatorJson: resp.initialLocatorJson,
+              promptsJson: resp.promptsJson,
+              revisedAnswerText: resp.revisedAnswerText,
+              revisedImageAssetId: resp.revisedImageAssetId
+                ? (assetIdMap.get(resp.revisedImageAssetId) ?? resp.revisedImageAssetId)
+                : null,
+              score: resp.score,
+              maxScore: resp.maxScore,
+              aiDiagnosisJson: resp.aiDiagnosisJson,
+              teacherComment: resp.teacherComment,
+              createdAt: new Date(resp.createdAt),
+              updatedAt: new Date(resp.updatedAt),
+            },
+          });
+        }
+      }
+
+      for (const item of records.lessonQuestionShortlistItems) {
+        const mappedSessionId = sessionIdMap.get(item.targetSessionId) ?? item.targetSessionId;
+        const mappedQuestionId = questionIdMap.get(item.questionId) ?? item.questionId;
+        const existing = await tx.lessonQuestionShortlistItem.findFirst({
+          where: { OR: [{ id: item.id }, { targetSessionId: mappedSessionId, questionId: mappedQuestionId }] },
+        });
+        if (!existing) {
+          await tx.lessonQuestionShortlistItem.create({
+            data: {
+              id: item.id,
+              targetSessionId: mappedSessionId,
+              questionId: mappedQuestionId,
+              pinnedVersionId: item.pinnedVersionId
+                ? (versionIdMap.get(item.pinnedVersionId) ?? item.pinnedVersionId)
+                : null,
+              status: item.status,
+              sortOrder: item.sortOrder,
+              selectionReason: item.selectionReason,
+              selectionSourceRef: item.selectionSourceRef,
+              createdAt: new Date(item.createdAt),
+              updatedAt: new Date(item.updatedAt),
+            },
+          });
+        }
+      }
+    }
+  }, { timeout: 60_000 });
+
+  return {
+    bundleDir,
+    mediaRoot,
+    privacyMode: manifest.privacyMode,
+    counts: manifest.counts,
+  };
+}

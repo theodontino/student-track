@@ -561,6 +561,16 @@ npm run -s bank shortlist-word student shortlist.docx "$SESSION_ID"
 
 本地候选标签预标注可使用 `npm run -s bank:annotate -- [--limit 20] [--question-id ID] [--only-unannotated] [--rubric PATH] [--apply]`。默认仅预览不写库；指定 `--apply` 时会先在数据库旁 `archives/before-annotate/` 创建通过 `integrity_check` 校验的 SQLite 备份，再仅写入 `source: "ai"` 候选标注（不覆盖教师已确认标注）。该命令仅连接本机 CLI 或回环地址模型服务，不调用远程 API。
 
+题库资产包导出、校验与空白库恢复可使用 `npm run -s bank:bundle`：
+
+```sh
+npm run -s bank:bundle -- export /path/to/bundle-dir [--question-ids id1,id2]
+npm run -s bank:bundle -- verify /path/to/bundle-dir
+DATABASE_URL=file:/path/to/empty.db STUDENT_TRACK_MEDIA_ROOT=/path/to/student-media npm run -s bank:bundle -- restore /path/to/bundle-dir
+```
+
+`export` 默认生成去学生身份的可分享包（`shareable_no_student_data`，剔除学生档案、作答、课次选集、用量 `sessionId` 及 `response_crop`）；`verify` 逐文件核对 `manifest.json` 路径边界与 SHA-256 校验和；`restore` 先执行完整校验，发现缺失或损坏文件时直接列出 `assetId` 与 `relativePath` 并拒绝写库，校验通过后幂等恢复媒体与数据库记录。
+
 首次整库合并时，在前述 --apply 命令后加 --merge 可保留未拆题材料及原始题目记录。仅在首次迁移阶段使用，不用它同步人工修订。另有 Sprint 0 数据时，先运行 node --import tsx scripts/bank-sprint.ts "$SOURCE_ROOT" 预览，核对后追加 --apply。仅导入已启用且原卷已在 ST 中的记录。
 
 ## 旧版 MathType 公式恢复
