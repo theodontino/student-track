@@ -401,6 +401,7 @@ export function B4ReadOnlyWorkspace() {
   );
 
   const resources=workspaceState?.resources;
+  const activeCard=metricsResult?.definition.components.find(c=>c.id==="mc-active_students");
   const presentation=workspaceState?.presentation;
   const flags=[
     ...(alerts?.studentRisks??[]).map(r=>({key:JSON.stringify([semesterId,r.studentId,r.level,r.lastActivityAt,r.signals.map(s=>s.type)]),title:r.studentName+" · "+r.signals.map(s=>s.label).join(" / "),evidence:r.signals.map(s=>s.evidence).join("；"),href:"/students/"+encodeURIComponent(r.studentId)})),
@@ -422,7 +423,7 @@ export function B4ReadOnlyWorkspace() {
         className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--color-border)] px-3 py-2 text-xs"
       >
         <div className="flex flex-wrap items-center gap-3">
-          <span>在读人数：{alerts ? alerts.totalStudents : "未知"}</span>
+          <span>在读人数：{!loading && activeCard?.kind==="metric_card" ? activeCard.value : "未知"}</span>
           <span>红色警报：{alerts ? alerts.redCount : "未知"}</span>
           <span>黄色提醒：{alerts ? alerts.yellowCount : "未知"}</span>
           <span>Agent 算力/费用：未知（外部宿主未回传）</span>
@@ -502,7 +503,7 @@ export function B4ReadOnlyWorkspace() {
         }
       />
 
-      <nav aria-label="教学业务导航" className="sticky top-0 z-10 flex gap-2 overflow-x-auto rounded border bg-[var(--color-bg,#fff)] p-2 text-xs whitespace-nowrap">
+      <nav aria-label="教学业务导航" className="sticky top-0 z-10 flex gap-2 overflow-x-auto rounded border bg-[var(--color-surface)] p-2 text-xs whitespace-nowrap">
         {[["学生档案","#rc-profile"],["班级与课堂","#b5-class-overview"],["教学政策","#rc-policy"],["备课","#rc-prep"],["题库","/questions/library"],["服务与承诺","#b5-commitments"],["客户关系","#rc-relationship"],["续班经营","#b5-renewal"],["反馈审核","#rc-feedback"],["审批","#b5-approvals"],["设置","/system/configuration"]].map(([label,url])=><Link key={url} className="rounded border px-2 py-1" href={url}>{label}</Link>)}
       </nav>
       {loading ? (

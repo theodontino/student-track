@@ -17,7 +17,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
     `/b4-workspace?semesterId=${TEST_FIXTURE.semester.id}&classId=${TEST_FIXTURE.class.id}&studentId=${TEST_FIXTURE.students[0].id}`,
   );
 
-  await expect(page.getByRole("heading", { name: "教学工作台" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "教学工作台", exact: true })).toBeVisible();
   await expect(page.locator('[data-region="top-resource-alert-bar"]')).toBeVisible();
   await expect(page.locator('[data-region="outliner"]')).toBeVisible();
   await expect(page.locator('[data-region="bottom-quick-bar"]')).toBeVisible();
@@ -25,7 +25,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
   await expect(page.getByText("实时核心教学指标总览")).toBeVisible();
   await expect(page.getByRole("cell", { name: "在读人数" })).toBeVisible();
 
-  await page.getByRole("button", { name: "指标" }).click();
+  await page.getByRole("button", { name: "指标", exact: true }).click();
   const searchInput = page.getByLabel("筛选指标口径与缺失规则");
   await searchInput.fill("课堂观察");
   await expect(page.getByRole("cell", { name: "课堂观察覆盖率" })).toBeVisible();

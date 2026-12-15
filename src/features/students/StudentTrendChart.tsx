@@ -90,7 +90,7 @@ export function StudentTrendChart({
       </header>
       {trendData.length > 0 ? (
         <ResponsiveContainer width="100%" height={compact ? 190 : 280}>
-          <LineChart data={trendData}>
+          <LineChart data={trendData} accessibilityLayer>
             <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
             <XAxis dataKey="date" fontSize={11} padding={{ left: 10, right: 10 }} />
             <YAxis domain={[0, 5]} tickCount={6} fontSize={11} padding={{ top: 8, bottom: 8 }} />
@@ -118,7 +118,7 @@ export function StudentTrendChart({
             <Line type="monotone" connectNulls={false} dataKey="精神&纪律" name="普通课 · 精神&纪律" stroke="var(--chart-b)" strokeWidth={2} dot={{ r: 3 }} />
             <Line type="monotone" connectNulls={false} dataKey="课后任务" name="普通课 · 课后任务" stroke="var(--chart-c)" strokeWidth={2} dot={{ r: 3 }} />
             <Line type="monotone" connectNulls={false} dataKey="考勤" name="普通课 · 考勤" stroke="var(--chart-d)" strokeWidth={2} dot={{ r: 3 }} strokeDasharray="5 5" />
-            <Line dataKey="检查点A" name="检查点 · A" stroke="var(--chart-a)" strokeWidth={0} connectNulls={false} dot={{ r: 5, className: "student-checkpoint-dot", fill: "var(--chart-a)" }} activeDot={{ r: 6 }} legendType="circle" />
+            <Line dataKey="检查点A" isAnimationActive={false} name="检查点 · A" stroke="var(--chart-a)" strokeWidth={0} connectNulls={false} dot={{ r: 5, className: "student-checkpoint-dot", fill: "var(--chart-a)" }} activeDot={{ r: 6 }} legendType="circle" />
           </LineChart>
         </ResponsiveContainer>
       ) : <div className="student-chart-empty">本学期暂无课次评价</div>}

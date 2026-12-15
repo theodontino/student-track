@@ -182,7 +182,7 @@ async function runMetricsOverview(
       params: {
         semesterId: params.semesterId,
         classIds: metricResults[0]!.scope.classIds,
-        ...(params.studentIds !== undefined && metricResults[0]!.scope.studentIds !== undefined ? { studentIds: metricResults[0]!.scope.studentIds } : {}),
+        ...(metricResults[0]!.scope.studentIds !== undefined ? { studentIds: metricResults[0]!.scope.studentIds } : {}),
         ...(params.asOf !== undefined ? { asOf: params.asOf } : {}),
       },
       asOf: asOfMs,
