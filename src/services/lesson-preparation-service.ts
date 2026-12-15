@@ -6,6 +6,18 @@ import { resolveReportSelectionSnapshot } from "@/services/question-matrix-servi
 import { ServiceError } from "@/services/service-error";
 import { getStudentProfileMemory } from "@/services/student-profile-analytics-service";
 
+function isOlderThanDays(
+  occurredAt: string | null | undefined,
+  referenceDate: string,
+  days: number,
+): boolean {
+  if (!occurredAt) return true;
+  const refMs = Date.parse(referenceDate.slice(0, 10));
+  const recMs = Date.parse(occurredAt.slice(0, 10));
+  if (Number.isNaN(refMs) || Number.isNaN(recMs)) return true;
+  return refMs - recMs > days * 86_400_000;
+}
+
 // A proposal never mutates the roster, gradebook, teaching memory or shortlist.
 export async function prepareLesson(input: LessonInput, planning = false) {
   const { targetSessionId, focusTags, targetCount, minutes } = input;
@@ -388,6 +400,13 @@ export async function prepareLesson(input: LessonInput, planning = false) {
             records.length > 0 &&
             latestRecord.classification === "independent_correct" &&
             !sameLatestDateCounterEvidence;
+          const independentCount = records.filter(
+            (rec) => rec.classification === "independent_correct",
+          ).length;
+          const singleOrStale =
+            independentCount < 2 ||
+            !latestRecord ||
+            isOlderThanDays(latestRecord.occurredAt, session.date, 30);
           return {
             studentId,
             mastered,
@@ -395,6 +414,8 @@ export async function prepareLesson(input: LessonInput, planning = false) {
             latestOccurredAt: latestRecord?.occurredAt ?? null,
             sameLatestDateCounterEvidence,
             responseCount: records.length,
+            independentCount,
+            singleOrStale,
           };
         });
         const allMastered = students.every((s) => s.mastered);

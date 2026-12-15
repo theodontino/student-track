@@ -271,6 +271,313 @@ it("plans two classes, locks and revises slots, exports pinned versions, then co
   }
 });
 
+it("fails closed with 409 slotConflicts on both plan_lesson save and exportLesson when locked slot pinned-version verification breaks", async () => {
+  const prefix = "test-p12-reverify-" + randomUUID();
+  const semester = await prisma.semester.create({
+    data: { name: prefix, startDate: "2099-01-01", endDate: "2099-12-31" },
+  });
+  const semesterId = semester.id;
+  const students: string[] = [];
+  const sessions: string[] = [];
+  const questions: string[] = [];
+  const run = async (o: object) =>
+    (await runAgentOperation(AgentOperationSchema.parse(o))).resource;
+  const plan = async (o: object) =>
+    (await run(o)) as Awaited<ReturnType<typeof planLesson>>;
+  try {
+    const cls = await prisma.class.create({
+      data: { semesterId, code: prefix, name: "锁定复核测试班" },
+    });
+    const student = await prisma.student.create({
+      data: { studentId: prefix + "-s1", name: "赵六", gender: "女" },
+    });
+    students.push(student.id);
+    await prisma.studentClassEnrollment.create({
+      data: {
+        semesterId,
+        classId: cls.id,
+        studentId: student.id,
+        rosterStatus: "ACTIVE",
+      },
+    });
+    const session1 = await prisma.classSession.create({
+      data: {
+        semesterId,
+        classId: cls.id,
+        code: prefix + "-s1",
+        lessonNumber: 1,
+        semesterNumber: 1,
+        date: "2099-05-01",
+      },
+    });
+    const session2 = await prisma.classSession.create({
+      data: {
+        semesterId,
+        classId: cls.id,
+        code: prefix + "-s2",
+        lessonNumber: 2,
+        semesterNumber: 2,
+        date: "2099-05-08",
+      },
+    });
+    sessions.push(session1.id, session2.id);
+
+    // Case 1: checked_none locked slot later receives checked_with_prerequisites + out-of-scope prerequisite "电化学"
+    const q1 = prefix + "-q1";
+    const q1v1 = q1 + "-v1";
+    const tag1 = prefix + "-tag1";
+    await prisma.question.create({
+      data: {
+        id: q1,
+        currentVersionId: q1v1,
+        versions: {
+          create: {
+            id: q1v1,
+            versionNumber: 1,
+            changeKind: "initial_capture",
+            createdBy: "teacher",
+            stemText: "锁定复核题1",
+            answerText: "答案1",
+          },
+        },
+        annotations: {
+          create: [
+            {
+              source: "teacher",
+              dimension: "capability",
+              tag: tag1,
+              questionVersionId: q1v1,
+            },
+            {
+              source: "teacher",
+              dimension: "prerequisite_check",
+              tag: "checked_none",
+              questionVersionId: q1v1,
+            },
+          ],
+        },
+      },
+    });
+    questions.push(q1);
+
+    await plan({
+      operation: "plan_lesson",
+      targetSessionId: session1.id,
+      action: "save",
+      revision: 0,
+      requestKey: prefix + "-c1-init",
+      brief: {
+        focusTags: [tag1],
+        semesterGoal: "同步课锁定复核1",
+        coveredPrerequisites: ["化合价"],
+        targetCount: 1,
+        minutes: 30,
+      },
+    });
+    await plan({
+      operation: "plan_lesson",
+      targetSessionId: session1.id,
+      action: "save",
+      revision: 1,
+      requestKey: prefix + "-c1-lock",
+      edits: [{ number: 1, lock: "module" }],
+    });
+
+    await prisma.questionAnnotation.updateMany({
+      where: {
+        questionId: q1,
+        questionVersionId: q1v1,
+        dimension: "prerequisite_check",
+      },
+      data: { isActive: false },
+    });
+    await prisma.questionAnnotation.createMany({
+      data: [
+        {
+          questionId: q1,
+          questionVersionId: q1v1,
+          source: "teacher",
+          dimension: "prerequisite_check",
+          tag: "checked_with_prerequisites",
+          isActive: true,
+        },
+        {
+          questionId: q1,
+          questionVersionId: q1v1,
+          source: "teacher",
+          dimension: "prerequisite_knowledge",
+          tag: "电化学",
+          isActive: true,
+        },
+      ],
+    });
+
+    await expect(
+      plan({
+        operation: "plan_lesson",
+        targetSessionId: session1.id,
+        action: "save",
+        revision: 2,
+        requestKey: prefix + "-c1-fail",
+        walkMinutes: 5,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      details: {
+        slotConflicts: [
+          expect.objectContaining({
+            number: 1,
+            questionId: q1,
+            versionId: q1v1,
+            reason: "beyond_covered_prerequisites",
+          }),
+        ],
+      },
+    });
+    await expect(exportLesson(session1.id, "teacher", 2)).rejects.toMatchObject({
+      status: 409,
+      details: {
+        slotConflicts: [
+          expect.objectContaining({
+            number: 1,
+            questionId: q1,
+            versionId: q1v1,
+            reason: "beyond_covered_prerequisites",
+          }),
+        ],
+      },
+    });
+
+    // Case 2: locked slot later has its prerequisite_check annotation deactivated
+    const q2 = prefix + "-q2";
+    const q2v1 = q2 + "-v1";
+    const tag2 = prefix + "-tag2";
+    await prisma.question.create({
+      data: {
+        id: q2,
+        currentVersionId: q2v1,
+        versions: {
+          create: {
+            id: q2v1,
+            versionNumber: 1,
+            changeKind: "initial_capture",
+            createdBy: "teacher",
+            stemText: "锁定复核题2",
+            answerText: "答案2",
+          },
+        },
+        annotations: {
+          create: [
+            {
+              source: "teacher",
+              dimension: "capability",
+              tag: tag2,
+              questionVersionId: q2v1,
+            },
+            {
+              source: "teacher",
+              dimension: "prerequisite_check",
+              tag: "checked_with_prerequisites",
+              questionVersionId: q2v1,
+            },
+            {
+              source: "teacher",
+              dimension: "prerequisite_knowledge",
+              tag: "化合价",
+              questionVersionId: q2v1,
+            },
+          ],
+        },
+      },
+    });
+    questions.push(q2);
+
+    await plan({
+      operation: "plan_lesson",
+      targetSessionId: session2.id,
+      action: "save",
+      revision: 0,
+      requestKey: prefix + "-c2-init",
+      brief: {
+        focusTags: [tag2],
+        semesterGoal: "同步课锁定复核2",
+        coveredPrerequisites: ["化合价"],
+        targetCount: 1,
+        minutes: 30,
+      },
+    });
+    await plan({
+      operation: "plan_lesson",
+      targetSessionId: session2.id,
+      action: "save",
+      revision: 1,
+      requestKey: prefix + "-c2-lock",
+      edits: [{ number: 1, lock: "question" }],
+    });
+
+    await prisma.questionAnnotation.updateMany({
+      where: {
+        questionId: q2,
+        questionVersionId: q2v1,
+        dimension: "prerequisite_check",
+      },
+      data: { isActive: false },
+    });
+
+    await expect(
+      plan({
+        operation: "plan_lesson",
+        targetSessionId: session2.id,
+        action: "save",
+        revision: 2,
+        requestKey: prefix + "-c2-fail",
+        walkMinutes: 5,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      details: {
+        slotConflicts: [
+          expect.objectContaining({
+            number: 1,
+            questionId: q2,
+            versionId: q2v1,
+            reason: "missing_prerequisite_check",
+          }),
+        ],
+      },
+    });
+    await expect(exportLesson(session2.id, "student", 2)).rejects.toMatchObject({
+      status: 409,
+      details: {
+        slotConflicts: [
+          expect.objectContaining({
+            number: 1,
+            questionId: q2,
+            versionId: q2v1,
+            reason: "missing_prerequisite_check",
+          }),
+        ],
+      },
+    });
+  } finally {
+    await prisma.agentCheckpoint.deleteMany({
+      where: {
+        jobId: {
+          in: sessions.flatMap((s) => ["lesson:" + s, "lesson-review:" + s]),
+        },
+      },
+    });
+    await prisma.questionUsageRecord.deleteMany({
+      where: { sessionId: { in: sessions } },
+    });
+    await prisma.question.deleteMany({ where: { id: { in: questions } } });
+    await prisma.student.deleteMany({ where: { id: { in: students } } });
+    await prisma.classSession.deleteMany({ where: { semesterId } });
+    await prisma.class.deleteMany({ where: { semesterId } });
+    await prisma.semester.delete({ where: { id: semesterId } });
+  }
+});
+
 it("enforces sync prerequisite confirmation, preserves locked slots across question revisions, and recovers origin/entryOptions/backupCandidates", async () => {
   const prefix = "test-p12p2-" + randomUUID();
   const semester = await prisma.semester.create({
@@ -631,6 +938,9 @@ it("enforces sync prerequisite confirmation, preserves locked slots across quest
       ]),
     );
     expect(savedWithOrigin.lesson.backupCandidates).toHaveLength(1);
+    expect(savedWithOrigin.lesson.backupCandidatesSource).toBe(
+      "recomputed_from_current_pool",
+    );
     expect(savedWithOrigin.lesson.backupCandidates[0]).toMatchObject({
       questionId: expect.any(String),
       versionId: expect.stringContaining("-v1"),
@@ -764,6 +1074,313 @@ it("enforces sync prerequisite confirmation, preserves locked slots across quest
     });
     await prisma.studentQuestionResponse.deleteMany({
       where: { questionId: { in: questions } },
+    });
+    await prisma.questionUsageRecord.deleteMany({
+      where: { sessionId: { in: sessions } },
+    });
+    await prisma.question.deleteMany({ where: { id: { in: questions } } });
+    await prisma.student.deleteMany({ where: { id: { in: students } } });
+    await prisma.classSession.deleteMany({ where: { semesterId } });
+    await prisma.class.deleteMany({ where: { semesterId } });
+    await prisma.semester.delete({ where: { id: semesterId } });
+  }
+});
+
+it("fails closed with 409 slotConflicts on both plan_lesson save and exportLesson when locked slot pinned-version verification breaks", async () => {
+  const prefix = "test-p12-reverify-" + randomUUID();
+  const semester = await prisma.semester.create({
+    data: { name: prefix, startDate: "2099-01-01", endDate: "2099-12-31" },
+  });
+  const semesterId = semester.id;
+  const students: string[] = [];
+  const sessions: string[] = [];
+  const questions: string[] = [];
+  const run = async (o: object) =>
+    (await runAgentOperation(AgentOperationSchema.parse(o))).resource;
+  const plan = async (o: object) =>
+    (await run(o)) as Awaited<ReturnType<typeof planLesson>>;
+  try {
+    const cls = await prisma.class.create({
+      data: { semesterId, code: prefix, name: "锁定复核测试班" },
+    });
+    const student = await prisma.student.create({
+      data: { studentId: prefix + "-s1", name: "赵六", gender: "女" },
+    });
+    students.push(student.id);
+    await prisma.studentClassEnrollment.create({
+      data: {
+        semesterId,
+        classId: cls.id,
+        studentId: student.id,
+        rosterStatus: "ACTIVE",
+      },
+    });
+    const session1 = await prisma.classSession.create({
+      data: {
+        semesterId,
+        classId: cls.id,
+        code: prefix + "-s1",
+        lessonNumber: 1,
+        semesterNumber: 1,
+        date: "2099-05-01",
+      },
+    });
+    const session2 = await prisma.classSession.create({
+      data: {
+        semesterId,
+        classId: cls.id,
+        code: prefix + "-s2",
+        lessonNumber: 2,
+        semesterNumber: 2,
+        date: "2099-05-08",
+      },
+    });
+    sessions.push(session1.id, session2.id);
+
+    // Case 1: checked_none locked slot later receives checked_with_prerequisites + out-of-scope prerequisite "电化学"
+    const q1 = prefix + "-q1";
+    const q1v1 = q1 + "-v1";
+    const tag1 = prefix + "-tag1";
+    await prisma.question.create({
+      data: {
+        id: q1,
+        currentVersionId: q1v1,
+        versions: {
+          create: {
+            id: q1v1,
+            versionNumber: 1,
+            changeKind: "initial_capture",
+            createdBy: "teacher",
+            stemText: "锁定复核题1",
+            answerText: "答案1",
+          },
+        },
+        annotations: {
+          create: [
+            {
+              source: "teacher",
+              dimension: "capability",
+              tag: tag1,
+              questionVersionId: q1v1,
+            },
+            {
+              source: "teacher",
+              dimension: "prerequisite_check",
+              tag: "checked_none",
+              questionVersionId: q1v1,
+            },
+          ],
+        },
+      },
+    });
+    questions.push(q1);
+
+    await plan({
+      operation: "plan_lesson",
+      targetSessionId: session1.id,
+      action: "save",
+      revision: 0,
+      requestKey: prefix + "-c1-init",
+      brief: {
+        focusTags: [tag1],
+        semesterGoal: "同步课锁定复核1",
+        coveredPrerequisites: ["化合价"],
+        targetCount: 1,
+        minutes: 30,
+      },
+    });
+    await plan({
+      operation: "plan_lesson",
+      targetSessionId: session1.id,
+      action: "save",
+      revision: 1,
+      requestKey: prefix + "-c1-lock",
+      edits: [{ number: 1, lock: "module" }],
+    });
+
+    await prisma.questionAnnotation.updateMany({
+      where: {
+        questionId: q1,
+        questionVersionId: q1v1,
+        dimension: "prerequisite_check",
+      },
+      data: { isActive: false },
+    });
+    await prisma.questionAnnotation.createMany({
+      data: [
+        {
+          questionId: q1,
+          questionVersionId: q1v1,
+          source: "teacher",
+          dimension: "prerequisite_check",
+          tag: "checked_with_prerequisites",
+          isActive: true,
+        },
+        {
+          questionId: q1,
+          questionVersionId: q1v1,
+          source: "teacher",
+          dimension: "prerequisite_knowledge",
+          tag: "电化学",
+          isActive: true,
+        },
+      ],
+    });
+
+    await expect(
+      plan({
+        operation: "plan_lesson",
+        targetSessionId: session1.id,
+        action: "save",
+        revision: 2,
+        requestKey: prefix + "-c1-fail",
+        walkMinutes: 5,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      details: {
+        slotConflicts: [
+          expect.objectContaining({
+            number: 1,
+            questionId: q1,
+            versionId: q1v1,
+            reason: "beyond_covered_prerequisites",
+          }),
+        ],
+      },
+    });
+    await expect(exportLesson(session1.id, "teacher", 2)).rejects.toMatchObject({
+      status: 409,
+      details: {
+        slotConflicts: [
+          expect.objectContaining({
+            number: 1,
+            questionId: q1,
+            versionId: q1v1,
+            reason: "beyond_covered_prerequisites",
+          }),
+        ],
+      },
+    });
+
+    // Case 2: locked slot later has its prerequisite_check annotation deactivated
+    const q2 = prefix + "-q2";
+    const q2v1 = q2 + "-v1";
+    const tag2 = prefix + "-tag2";
+    await prisma.question.create({
+      data: {
+        id: q2,
+        currentVersionId: q2v1,
+        versions: {
+          create: {
+            id: q2v1,
+            versionNumber: 1,
+            changeKind: "initial_capture",
+            createdBy: "teacher",
+            stemText: "锁定复核题2",
+            answerText: "答案2",
+          },
+        },
+        annotations: {
+          create: [
+            {
+              source: "teacher",
+              dimension: "capability",
+              tag: tag2,
+              questionVersionId: q2v1,
+            },
+            {
+              source: "teacher",
+              dimension: "prerequisite_check",
+              tag: "checked_with_prerequisites",
+              questionVersionId: q2v1,
+            },
+            {
+              source: "teacher",
+              dimension: "prerequisite_knowledge",
+              tag: "化合价",
+              questionVersionId: q2v1,
+            },
+          ],
+        },
+      },
+    });
+    questions.push(q2);
+
+    await plan({
+      operation: "plan_lesson",
+      targetSessionId: session2.id,
+      action: "save",
+      revision: 0,
+      requestKey: prefix + "-c2-init",
+      brief: {
+        focusTags: [tag2],
+        semesterGoal: "同步课锁定复核2",
+        coveredPrerequisites: ["化合价"],
+        targetCount: 1,
+        minutes: 30,
+      },
+    });
+    await plan({
+      operation: "plan_lesson",
+      targetSessionId: session2.id,
+      action: "save",
+      revision: 1,
+      requestKey: prefix + "-c2-lock",
+      edits: [{ number: 1, lock: "question" }],
+    });
+
+    await prisma.questionAnnotation.updateMany({
+      where: {
+        questionId: q2,
+        questionVersionId: q2v1,
+        dimension: "prerequisite_check",
+      },
+      data: { isActive: false },
+    });
+
+    await expect(
+      plan({
+        operation: "plan_lesson",
+        targetSessionId: session2.id,
+        action: "save",
+        revision: 2,
+        requestKey: prefix + "-c2-fail",
+        walkMinutes: 5,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      details: {
+        slotConflicts: [
+          expect.objectContaining({
+            number: 1,
+            questionId: q2,
+            versionId: q2v1,
+            reason: "missing_prerequisite_check",
+          }),
+        ],
+      },
+    });
+    await expect(exportLesson(session2.id, "student", 2)).rejects.toMatchObject({
+      status: 409,
+      details: {
+        slotConflicts: [
+          expect.objectContaining({
+            number: 1,
+            questionId: q2,
+            versionId: q2v1,
+            reason: "missing_prerequisite_check",
+          }),
+        ],
+      },
+    });
+  } finally {
+    await prisma.agentCheckpoint.deleteMany({
+      where: {
+        jobId: {
+          in: sessions.flatMap((s) => ["lesson:" + s, "lesson-review:" + s]),
+        },
+      },
     });
     await prisma.questionUsageRecord.deleteMany({
       where: { sessionId: { in: sessions } },

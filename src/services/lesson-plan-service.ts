@@ -2,8 +2,20 @@ import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { PlanInput } from "@/lib/contracts/lesson-plan";
 import type { LessonInput } from "@/lib/contracts/lesson-preparation";
+import {
+  AnnotationSourceSchema,
+  QuestionAnalysisStatusSchema,
+  QuestionChangeKindSchema,
+  QuestionCreatedBySchema,
+  type QuestionAnnotationDto,
+  type QuestionVersionDto,
+} from "@/lib/contracts/question-bank";
 import { ApiError } from "@/lib/api-errors";
 import { prisma } from "@/lib/prisma";
+import {
+  evaluatePrerequisiteVerification,
+  type SemanticAssetInfo,
+} from "@/lib/question-bank/semantic-ir";
 import { prepareLesson } from "./lesson-preparation-service";
 import { bankWordForTargets } from "./bank-word";
 
@@ -63,13 +75,330 @@ type Lesson = {
   origin: OriginSummary;
   entryOptions: EntryOption[];
   backupCandidates: BackupCandidate[];
+  backupCandidatesSource: "recomputed_from_current_pool";
   staleSlots: StaleSlot[];
 };
-const PREREQUISITE_DIMENSIONS = new Set([
-  "prerequisite",
-  "prerequisite_knowledge",
-  "前置知识",
-]);
+function safeParseStringArray(value: string): string[] {
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+type PinnedSlotInput = Pick<Activity, "questionId" | "versionId"> & {
+  number?: number;
+};
+
+type PinnedVersionRow = {
+  id: string;
+  questionId: string;
+  versionNumber: number;
+  changeKind: string;
+  sharedStemText: string | null;
+  stemText: string;
+  optionsJson: string;
+  answerText: string | null;
+  analysisText: string | null;
+  analysisStatus: string;
+  originalImageAssetId: string | null;
+  diagramAssetIdsJson: string;
+  createdBy: string;
+  changeNote: string | null;
+  createdAt: Date;
+  question: {
+    id: string;
+    currentVersionId: string | null;
+    appearances: Array<{ materialId: string }>;
+    annotations: Array<{
+      id: string;
+      questionId: string;
+      questionVersionId: string | null;
+      dimension: string;
+      tag: string;
+      source: string;
+      targetPart: string | null;
+      description: string | null;
+      evidence: string | null;
+      supersedesId: string | null;
+      isActive: boolean;
+      createdAt: Date;
+    }>;
+  };
+};
+
+/** Re-verify every slot's pinned (questionId, versionId) independently of the 200-item candidate pool. */
+export async function verifyPinnedLessonActivities(
+  activities: PinnedSlotInput[],
+  brief: LessonInput,
+) {
+  if (!activities.length) {
+    return {
+      slotConflicts: [] as SlotConflict[],
+      verifiedPrerequisitesByKey: new Map<string, string[]>(),
+      versionMap: new Map<string, PinnedVersionRow>(),
+    };
+  }
+  const uniquePairs = [
+    ...new Map(
+      activities.map((a) => [
+        `${a.questionId}:${a.versionId}`,
+        { id: a.versionId, questionId: a.questionId },
+      ]),
+    ).values(),
+  ];
+  const versions = await prisma.questionVersion.findMany({
+    where: { OR: uniquePairs },
+    select: {
+      id: true,
+      questionId: true,
+      versionNumber: true,
+      changeKind: true,
+      sharedStemText: true,
+      stemText: true,
+      optionsJson: true,
+      answerText: true,
+      analysisText: true,
+      analysisStatus: true,
+      originalImageAssetId: true,
+      diagramAssetIdsJson: true,
+      createdBy: true,
+      changeNote: true,
+      createdAt: true,
+      question: {
+        select: {
+          id: true,
+          currentVersionId: true,
+          appearances: { select: { materialId: true } },
+          annotations: {
+            where: { isActive: true },
+            select: {
+              id: true,
+              questionId: true,
+              questionVersionId: true,
+              dimension: true,
+              tag: true,
+              source: true,
+              targetPart: true,
+              description: true,
+              evidence: true,
+              supersedesId: true,
+              isActive: true,
+              createdAt: true,
+            },
+          },
+        },
+      },
+    },
+  });
+  const versionMap = new Map(
+    versions.map((v) => [`${v.questionId}:${v.id}`, v]),
+  );
+  const versionDtoMap = new Map<string, QuestionVersionDto>();
+  const allAssetIdSet = new Set<string>();
+  for (const v of versions) {
+    const diagramAssetIds = safeParseStringArray(v.diagramAssetIdsJson);
+    if (v.originalImageAssetId) allAssetIdSet.add(v.originalImageAssetId);
+    for (const assetId of diagramAssetIds) {
+      if (assetId) allAssetIdSet.add(assetId);
+    }
+    versionDtoMap.set(`${v.questionId}:${v.id}`, {
+      id: v.id,
+      questionId: v.questionId,
+      versionNumber: v.versionNumber,
+      changeKind: QuestionChangeKindSchema.parse(v.changeKind),
+      sharedStemText: v.sharedStemText,
+      stemText: v.stemText,
+      options: safeParseStringArray(v.optionsJson),
+      answerText: v.answerText,
+      analysisText: v.analysisText,
+      analysisStatus: QuestionAnalysisStatusSchema.parse(v.analysisStatus),
+      originalImageAssetId: v.originalImageAssetId,
+      diagramAssetIds,
+      createdBy: QuestionCreatedBySchema.parse(v.createdBy),
+      changeNote: v.changeNote,
+      createdAt: v.createdAt.toISOString(),
+    });
+  }
+  const allAssetIds = [...allAssetIdSet];
+  const [assetRows, derivRows] = allAssetIds.length
+    ? await Promise.all([
+        prisma.questionAsset.findMany({
+          where: { id: { in: allAssetIds } },
+          select: {
+            id: true,
+            assetKind: true,
+            mimeType: true,
+            width: true,
+            height: true,
+            derivedFromAssetId: true,
+          },
+        }),
+        prisma.questionAsset.findMany({
+          where: {
+            derivedFromAssetId: { in: allAssetIds },
+            assetKind: "display_derivative",
+          },
+          select: {
+            id: true,
+            derivedFromAssetId: true,
+          },
+        }),
+      ])
+    : [[], []];
+  const derivBySourceId = new Map<string, string>();
+  for (const d of derivRows) {
+    if (d.derivedFromAssetId) {
+      derivBySourceId.set(d.derivedFromAssetId, d.id);
+    }
+  }
+  const semanticAssetById = new Map<string, SemanticAssetInfo>();
+  for (const row of assetRows) {
+    const derivId = derivBySourceId.get(row.id) ?? null;
+    semanticAssetById.set(row.id, {
+      id: row.id,
+      assetKind: row.assetKind,
+      mimeType: row.mimeType,
+      width: row.width,
+      height: row.height,
+      derivedFromAssetId: row.derivedFromAssetId,
+      displayDerivativeAssetId: derivId,
+      displayDerivativeReady: Boolean(derivId),
+    });
+  }
+  const materialSet = brief?.materialIds?.length
+    ? new Set(brief.materialIds)
+    : null;
+  const excludedKnowledgeTags = brief?.excludedKnowledgeTags ?? [];
+  const verificationMode = brief?.verificationMode ?? "teacher_only";
+  const allowedSet =
+    brief?.coveredPrerequisites !== undefined
+      ? new Set(brief.coveredPrerequisites)
+      : null;
+  const personalSets =
+    brief?.progressByStudent !== undefined
+      ? brief.progressByStudent.map((p) => new Set(p.coveredPrerequisites))
+      : null;
+  const slotConflicts: SlotConflict[] = [];
+  const verifiedPrerequisitesByKey = new Map<string, string[]>();
+  for (let idx = 0; idx < activities.length; idx += 1) {
+    const a = activities[idx]!;
+    const number = a.number ?? idx + 1;
+    const key = `${a.questionId}:${a.versionId}`;
+    const dbVer = versionMap.get(key);
+    const versionDto = versionDtoMap.get(key);
+    if (!dbVer || !versionDto) {
+      slotConflicts.push({
+        number,
+        questionId: a.questionId,
+        versionId: a.versionId,
+        reason: "version_missing",
+      });
+      continue;
+    }
+    if (
+      materialSet &&
+      !dbVer.question.appearances.some((app) => materialSet.has(app.materialId))
+    ) {
+      slotConflicts.push({
+        number,
+        questionId: a.questionId,
+        versionId: a.versionId,
+        reason: "outside_material_scope",
+      });
+      continue;
+    }
+    if (
+      hasExcludedTag(
+        dbVer.question.annotations,
+        a.versionId,
+        excludedKnowledgeTags,
+      )
+    ) {
+      slotConflicts.push({
+        number,
+        questionId: a.questionId,
+        versionId: a.versionId,
+        reason: "excluded_knowledge_tag",
+      });
+      continue;
+    }
+    const annotationDtos: QuestionAnnotationDto[] =
+      dbVer.question.annotations.map((ann) => ({
+        id: ann.id,
+        questionId: ann.questionId,
+        questionVersionId: ann.questionVersionId ?? null,
+        dimension: ann.dimension,
+        tag: ann.tag,
+        description: ann.description,
+        evidence: ann.evidence,
+        targetPart: ann.targetPart,
+        source: AnnotationSourceSchema.parse(ann.source),
+        supersedesId: ann.supersedesId,
+        isActive: ann.isActive,
+        createdAt: ann.createdAt.toISOString(),
+      }));
+    const assetIds = [
+      ...new Set([
+        ...versionDto.diagramAssetIds,
+        ...(versionDto.originalImageAssetId
+          ? [versionDto.originalImageAssetId]
+          : []),
+      ]),
+    ];
+    const assets = assetIds
+      .map((id) => semanticAssetById.get(id))
+      .filter((asset): asset is SemanticAssetInfo => Boolean(asset));
+    const verification = evaluatePrerequisiteVerification({
+      currentVersion: versionDto,
+      annotations: annotationDtos,
+      assets,
+      verificationMode,
+    });
+    if (!verification.eligible) {
+      slotConflicts.push({
+        number,
+        questionId: a.questionId,
+        versionId: a.versionId,
+        reason: verification.reason ?? "verification_failed",
+      });
+      continue;
+    }
+    const prereqTags = verification.verifiedPrerequisites.map((p) => p.tag);
+    if (allowedSet && prereqTags.some((tag) => !allowedSet.has(tag))) {
+      slotConflicts.push({
+        number,
+        questionId: a.questionId,
+        versionId: a.versionId,
+        reason: "beyond_covered_prerequisites",
+      });
+      continue;
+    }
+    if (
+      personalSets &&
+      prereqTags.some((tag) =>
+        personalSets.some((covered) => !covered.has(tag)),
+      )
+    ) {
+      slotConflicts.push({
+        number,
+        questionId: a.questionId,
+        versionId: a.versionId,
+        reason: "beyond_student_progress",
+      });
+      continue;
+    }
+    verifiedPrerequisitesByKey.set(key, prereqTags);
+  }
+  return {
+    slotConflicts,
+    verifiedPrerequisitesByKey,
+    versionMap,
+  };
+}
 function normalizeTag(value: string) {
   return value.trim().normalize("NFKC").toLowerCase();
 }
@@ -168,7 +497,16 @@ async function findPriorSave(
   if (!prior) return null;
   const snapshot = JSON.parse(prior.snapshot);
   if (snapshot.hash !== hash) conflict("请求键已用于不同版本或内容");
-  return present(snapshot.lesson, prior.revision, true, true);
+  return present(
+    {
+      ...snapshot.lesson,
+      backupCandidatesSource:
+        snapshot.lesson.backupCandidatesSource ?? "recomputed_from_current_pool",
+    },
+    prior.revision,
+    true,
+    true,
+  );
 }
 
 export async function planLesson(input: PlanInput) {
@@ -202,7 +540,15 @@ export async function planLesson(input: PlanInput) {
   if (action === "read") {
     if (!latest || !prev)
       throw new ApiError("未找到此课次教案", 404, "not_found");
-    return present(prev, latest.revision, true);
+    return present(
+      {
+        ...prev,
+        backupCandidatesSource:
+          prev.backupCandidatesSource ?? "recomputed_from_current_pool",
+      },
+      latest.revision,
+      true,
+    );
   }
   if (action === "save") {
     if (!requestKey || revision === undefined)
@@ -240,6 +586,8 @@ export async function planLesson(input: PlanInput) {
         origin: prev.origin ?? draft.origin,
         entryOptions: prev.entryOptions ?? [],
         backupCandidates: prev.backupCandidates ?? [],
+        backupCandidatesSource:
+          prev.backupCandidatesSource ?? "recomputed_from_current_pool",
         staleSlots: prev.staleSlots ?? [],
       }
     : {
@@ -257,6 +605,7 @@ export async function planLesson(input: PlanInput) {
         origin: draft.origin,
         entryOptions: [],
         backupCandidates: [],
+        backupCandidatesSource: "recomputed_from_current_pool",
         staleSlots: [],
         activities: proposal.activities.map((a) => ({
           role: a.role,
@@ -368,40 +717,14 @@ export async function planLesson(input: PlanInput) {
       lesson.activities.length
   )
     invalid("每节课最多 30 道，不能重复选题");
-  const retainedActivities = lesson.activities.filter(
-    (a) => !changedActivities.has(a),
+  const retainedSlots = lesson.activities.flatMap((a, idx) =>
+    changedActivities.has(a)
+      ? []
+      : [{ questionId: a.questionId, versionId: a.versionId, number: idx + 1 }],
   );
-  const retainedVersions = retainedActivities.length
-    ? await prisma.questionVersion.findMany({
-        where: {
-          OR: retainedActivities.map((a) => ({
-            id: a.versionId,
-            questionId: a.questionId,
-          })),
-        },
-        select: {
-          id: true,
-          questionId: true,
-          question: {
-            select: {
-              currentVersionId: true,
-              annotations: {
-                where: { isActive: true },
-                select: {
-                  id: true,
-                  tag: true,
-                  dimension: true,
-                  source: true,
-                  questionVersionId: true,
-                },
-              },
-            },
-          },
-        },
-      })
-    : [];
-  const retainedVersionMap = new Map(
-    retainedVersions.map((v) => [`${v.questionId}:${v.id}`, v]),
+  const pinnedCheck = await verifyPinnedLessonActivities(retainedSlots, brief);
+  const pinnedConflictByNumber = new Map(
+    pinnedCheck.slotConflicts.map((c) => [c.number, c]),
   );
   const slotConflicts: SlotConflict[] = [];
   const staleSlots: StaleSlot[] = [];
@@ -421,33 +744,14 @@ export async function planLesson(input: PlanInput) {
       }
       return;
     }
-    const dbVer = retainedVersionMap.get(`${a.questionId}:${a.versionId}`);
-    if (!dbVer) {
-      slotConflicts.push({
-        number,
-        questionId: a.questionId,
-        versionId: a.versionId,
-        reason: "version_missing",
-      });
+    const pinnedConflict = pinnedConflictByNumber.get(number);
+    if (pinnedConflict) {
+      slotConflicts.push(pinnedConflict);
       return;
     }
-    if (
-      hasExcludedTag(
-        dbVer.question.annotations,
-        a.versionId,
-        brief.excludedKnowledgeTags,
-      )
-    ) {
-      slotConflicts.push({
-        number,
-        questionId: a.questionId,
-        versionId: a.versionId,
-        reason: "excluded_knowledge_tag",
-      });
-      return;
-    }
+    const dbVer = pinnedCheck.versionMap.get(`${a.questionId}:${a.versionId}`);
     if (!poolItem) {
-      const currentVersionId = dbVer.question.currentVersionId ?? a.versionId;
+      const currentVersionId = dbVer?.question.currentVersionId ?? a.versionId;
       const reason =
         currentVersionId !== a.versionId
           ? "question_revised"
@@ -483,14 +787,17 @@ export async function planLesson(input: PlanInput) {
       if (!changedActivities.has(a) && prevAnnotationIds[a.questionId]) {
         return [a.questionId, prevAnnotationIds[a.questionId]];
       }
-      const poolItem = pool.find((q) => q.questionId === a.questionId);
+      const poolItem = pool.find(
+        (q) =>
+          q.questionId === a.questionId && q.currentVersionId === a.versionId,
+      );
       if (poolItem) {
         return [
           a.questionId,
           poolItem.matchEvidence.map((m) => m.id).sort(),
         ];
       }
-      const dbVer = retainedVersionMap.get(`${a.questionId}:${a.versionId}`);
+      const dbVer = pinnedCheck.versionMap.get(`${a.questionId}:${a.versionId}`);
       const ids = dbVer
         ? dbVer.question.annotations
             .filter(
@@ -512,21 +819,18 @@ export async function planLesson(input: PlanInput) {
   const requiredPrerequisites = [
     ...new Set(
       lesson.activities.flatMap((a) => {
-        const poolItem = pool.find((q) => q.questionId === a.questionId) as
-          | { prerequisites?: string[] }
-          | undefined;
-        if (poolItem?.prerequisites) return poolItem.prerequisites;
-        const dbVer = retainedVersionMap.get(`${a.questionId}:${a.versionId}`);
-        if (!dbVer) return [];
-        return dbVer.question.annotations
-          .filter(
-            (ann) =>
-              (!ann.questionVersionId || ann.questionVersionId === a.versionId) &&
-              (brief.verificationMode === "any_active" ||
-                ann.source === "teacher") &&
-              PREREQUISITE_DIMENSIONS.has(normalizeTag(ann.dimension)),
-          )
-          .map((ann) => ann.tag);
+        if (!changedActivities.has(a)) {
+          return (
+            pinnedCheck.verifiedPrerequisitesByKey.get(
+              `${a.questionId}:${a.versionId}`,
+            ) ?? []
+          );
+        }
+        const poolItem = pool.find(
+          (q) =>
+            q.questionId === a.questionId && q.currentVersionId === a.versionId,
+        ) as { prerequisites?: string[] } | undefined;
+        return poolItem?.prerequisites ?? [];
       }),
     ),
   ];
@@ -562,6 +866,7 @@ export async function planLesson(input: PlanInput) {
         ? "第2题独立通过或需要同目标快速替补时启用"
         : "课堂节奏偏快、原题超纲或需要补充迁移练习时启用",
   }));
+  lesson.backupCandidatesSource = "recomputed_from_current_pool";
   lesson.entryOptions =
     lesson.activities.length >= 3 && lesson.activities[1].lock !== "module"
       ? proposal.entryOptions.map((option) => ({
@@ -684,61 +989,54 @@ export async function exportLesson(
     revision,
   });
   const brief = lesson.brief;
+  const pinnedCheck = await verifyPinnedLessonActivities(
+    lesson.activities,
+    brief,
+  );
+  if (pinnedCheck.slotConflicts.length > 0) {
+    conflict(
+      `第 ${pinnedCheck.slotConflicts.map((c) => c.number).join("、")} 题槽位版本或先备核查已失效，不能导出交付打印件`,
+      ["重新规划或替换冲突槽位后再导出", "核对题目先备核查与图意标注"],
+      {
+        deliverable: false,
+        slotConflicts: pinnedCheck.slotConflicts,
+      },
+    );
+  }
   const explicitPrerequisiteScope = Boolean(
     brief?.coveredPrerequisites !== undefined ||
       brief?.progressByStudent !== undefined,
   );
   const isSync = (brief?.lessonMode ?? "sync") === "sync";
-  if (isSync && !explicitPrerequisiteScope) {
-    const verificationMode = brief?.verificationMode ?? "teacher_only";
-    const annotations = lesson.activities.length
-      ? await prisma.questionAnnotation.findMany({
-          where: {
-            questionId: { in: lesson.activities.map((a) => a.questionId) },
-            isActive: true,
-            ...(verificationMode === "teacher_only"
-              ? { source: "teacher" }
-              : {}),
-          },
-          select: {
-            questionId: true,
-            questionVersionId: true,
-            dimension: true,
-            tag: true,
-          },
-        })
-      : [];
-    const unconfirmedPrerequisites = [
-      ...new Set(
-        lesson.activities.flatMap((a) =>
-          annotations
-            .filter(
-              (ann) =>
-                ann.questionId === a.questionId &&
-                (!ann.questionVersionId ||
-                  ann.questionVersionId === a.versionId) &&
-                PREREQUISITE_DIMENSIONS.has(normalizeTag(ann.dimension)),
-            )
-            .map((ann) => ann.tag),
-        ),
+  const requiredPrerequisites = [
+    ...new Set(
+      lesson.activities.flatMap(
+        (a) =>
+          pinnedCheck.verifiedPrerequisitesByKey.get(
+            `${a.questionId}:${a.versionId}`,
+          ) ?? [],
       ),
-    ];
-    if (
-      lesson.issues?.includes("prerequisite_scope_unconfirmed") ||
-      unconfirmedPrerequisites.length > 0
-    ) {
-      conflict(
-        "同步授课教案尚未确认已学前置知识范围，不能导出交付打印件",
-        [
-          "补充 coveredPrerequisites 或 progressByStudent 重新规划保存",
-          "改用 lessonMode: \"preview\" 保存后导出",
-        ],
-        {
-          deliverable: false,
-          unconfirmedPrerequisites,
-        },
-      );
-    }
+    ),
+  ];
+  const unconfirmedSync =
+    isSync && !explicitPrerequisiteScope && requiredPrerequisites.length > 0;
+  if (
+    unconfirmedSync ||
+    (isSync &&
+      !explicitPrerequisiteScope &&
+      lesson.issues?.includes("prerequisite_scope_unconfirmed"))
+  ) {
+    conflict(
+      "同步授课教案尚未确认已学前置知识范围，不能导出交付打印件",
+      [
+        "补充 coveredPrerequisites 或 progressByStudent 重新规划保存",
+        "改用 lessonMode: \"preview\" 保存后导出",
+      ],
+      {
+        deliverable: false,
+        unconfirmedPrerequisites: requiredPrerequisites,
+      },
+    );
   }
   return bankWordForTargets({
     mode,
