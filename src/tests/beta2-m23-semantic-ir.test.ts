@@ -25,6 +25,8 @@ import {
 } from "@/services/question-asset-storage";
 import {
   addQuestionAnnotation,
+  batchAnnotateQuestions,
+  confirmQuestionAnnotation,
   reviseQuestionVersion,
 } from "@/services/question-capture-service";
 import {
@@ -199,13 +201,16 @@ async function seedChemistryQuestion(opts: {
   options?: string[];
   answerText?: string | null;
   analysisText?: string | null;
+  analysisStatus?: "complete" | "pending_supplement";
+  originalImageAssetId?: string | null;
   diagramAssetIds?: string[];
   pageStart?: number;
   pageEnd?: number;
   hasCrossPage?: boolean;
 }) {
+  const analysisStatus = opts.analysisStatus ?? "complete";
   const q = await prisma.question.create({
-    data: { subject: "chemistry", level: "L2", analysisStatus: "complete" },
+    data: { subject: "chemistry", level: "L2", analysisStatus },
   });
   const v = await prisma.questionVersion.create({
     data: {
@@ -217,6 +222,8 @@ async function seedChemistryQuestion(opts: {
       optionsJson: JSON.stringify(opts.options ?? []),
       answerText: opts.answerText ?? "B",
       analysisText: opts.analysisText ?? "合成解析",
+      analysisStatus,
+      originalImageAssetId: opts.originalImageAssetId ?? null,
       diagramAssetIdsJson: JSON.stringify(opts.diagramAssetIds ?? []),
       createdBy: "teacher",
     },
@@ -791,10 +798,10 @@ describe("M2.3 semantic IR, BMP display derivative, 3-tier prerequisite check, a
     const red2 = Math.round((1 - m2.estTokens / m3.estTokens) * 1000) / 10;
 
     console.log(
-      `[M2.3 Token Benchmark] L3_raw=${m3.chars}chars/${m3.bytes}B/~${m3.estTokens}tok | `
-      + `L2=${m2.chars}chars/${m2.bytes}B/~${m2.estTokens}tok (-${red2}%) | `
-      + `L1=${m1.chars}chars/${m1.bytes}B/~${m1.estTokens}tok (-${red1}%) | `
-      + `L0=${m0.chars}chars/${m0.bytes}B/~${m0.estTokens}tok (-${red0}%)`,
+      `[M2.3 Size Benchmark] L3_raw=${m3.chars}chars/${m3.bytes}B/estimatedTokens(~chars/3.5, not tokenizer-measured)=${m3.estTokens} | `
+      + `L2=${m2.chars}chars/${m2.bytes}B/estimatedTokens(~chars/3.5)=${m2.estTokens} (-${red2}%) | `
+      + `L1=${m1.chars}chars/${m1.bytes}B/estimatedTokens(~chars/3.5)=${m1.estTokens} (-${red1}%) | `
+      + `L0=${m0.chars}chars/${m0.bytes}B/estimatedTokens(~chars/3.5)=${m0.estTokens} (-${red0}%)`,
     );
 
     expect(red0).toBeGreaterThanOrEqual(85);
@@ -815,9 +822,175 @@ describe("M2.3 semantic IR, BMP display derivative, 3-tier prerequisite check, a
     const qm3 = measure(queryL3.resource);
     const qRed1 = Math.round((1 - qm1.estTokens / qm3.estTokens) * 1000) / 10;
     console.log(
-      `[M2.3 Query Benchmark] L3_raw=${qm3.chars}chars/~${qm3.estTokens}tok | L1=${qm1.chars}chars/~${qm1.estTokens}tok (-${qRed1}%)`,
+      `[M2.3 Query Benchmark] L3_raw=${qm3.chars}chars/${qm3.bytes}B/estimatedTokens(~chars/3.5, not tokenizer-measured)=${qm3.estTokens} | `
+      + `L1=${qm1.chars}chars/${qm1.bytes}B/estimatedTokens(~chars/3.5)=${qm1.estTokens} (-${qRed1}%)`,
     );
     expect(qRed1).toBeGreaterThanOrEqual(75);
+  });
+
+  it("closes P1-1 bypasses: strict flags, empty diagram desc, dangling assets, image-based prompts, conflicts, and teacher_only mix", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const mat = await seedChemistryMaterial("P1-1反例核验卷", suffix);
+    const diagValid = await storeQuestionAsset(makeValidBmpBuffer(6, 6), "diagram_crop", "image/bmp");
+    const diagEmptyDesc = await storeQuestionAsset(makeValidBmpBuffer(6, 6), "diagram_crop", "image/bmp");
+    const diagDecorative = await storeQuestionAsset(makeValidBmpBuffer(6, 6), "diagram_crop", "image/bmp");
+    const origImgPrompt = await storeQuestionAsset(makeValidBmpBuffer(8, 8), "question_crop", "image/bmp");
+    const origImgVerified = await storeQuestionAsset(makeValidBmpBuffer(8, 8), "question_crop", "image/bmp");
+    const origImgProvenance = await storeQuestionAsset(makeValidBmpBuffer(8, 8), "question_crop", "image/bmp");
+    cleanup.assetIds.push(diagValid.id, diagEmptyDesc.id, diagDecorative.id, origImgPrompt.id, origImgVerified.id, origImgProvenance.id);
+
+    // 1) Bypass attempts must reject with 400
+    await expect(
+      queryQuestions({ excludedKnowledgeTags: ["电化学"], requireVerifiedPrerequisites: false }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      queryQuestions({ verificationMode: "teacher_only", requireVerifiedPrerequisites: false }),
+    ).rejects.toMatchObject({ status: 400 });
+
+    // 2) verified_diagram with whitespace description -> unverified; decorative_diagram without description -> eligible
+    const qEmptyDesc = await seedChemistryQuestion({
+      materialId: mat.id, questionNo: "1", stemText: "空白图注题", diagramAssetIds: [diagEmptyDesc.id],
+    });
+    await addQuestionAnnotation({ questionId: qEmptyDesc.q.id, dimension: "image_semantics", tag: "verified_diagram", targetPart: diagEmptyDesc.id, description: "   ", source: "teacher" });
+    await addQuestionAnnotation({ questionId: qEmptyDesc.q.id, dimension: "prerequisite_check", tag: "checked_none", source: "teacher" });
+
+    const qDecorative = await seedChemistryQuestion({
+      materialId: mat.id, questionNo: "2", stemText: "纯装饰插图题", diagramAssetIds: [diagDecorative.id],
+    });
+    await addQuestionAnnotation({ questionId: qDecorative.q.id, dimension: "image_semantics", tag: "decorative_diagram", targetPart: diagDecorative.id, source: "teacher" });
+    await addQuestionAnnotation({ questionId: qDecorative.q.id, dimension: "prerequisite_check", tag: "checked_none", source: "teacher" });
+
+    // 3) Dangling diagramAssetId -> missing_diagram_asset (not fabricated image/png)
+    const qDangling = await seedChemistryQuestion({
+      materialId: mat.id, questionNo: "3", stemText: "缺失图资产题", diagramAssetIds: ["missing-asset-id-999"],
+    });
+    await addQuestionAnnotation({ questionId: qDangling.q.id, dimension: "prerequisite_check", tag: "checked_none", source: "teacher" });
+
+    // 4) Image-based prompt (originalImageAssetId + [IMAGE] / empty stem) without verification -> blocked; verified -> eligible; ordinary provenance crop -> not blocked
+    const qImgUnverified = await seedChemistryQuestion({
+      materialId: mat.id, questionNo: "4", stemText: "[IMAGE]", analysisStatus: "pending_supplement", originalImageAssetId: origImgPrompt.id,
+    });
+    await addQuestionAnnotation({ questionId: qImgUnverified.q.id, dimension: "prerequisite_check", tag: "checked_none", source: "teacher" });
+
+    const qImgVerified = await seedChemistryQuestion({
+      materialId: mat.id, questionNo: "5", stemText: "[原图]", analysisStatus: "pending_supplement", originalImageAssetId: origImgVerified.id,
+    });
+    await addQuestionAnnotation({ questionId: qImgVerified.q.id, dimension: "image_semantics", tag: "verified_diagram", targetPart: "original_image", description: "图像题：电解池阳极产物判断", source: "teacher" });
+    await addQuestionAnnotation({ questionId: qImgVerified.q.id, dimension: "prerequisite_check", tag: "checked_none", source: "teacher" });
+
+    const qProvenance = await seedChemistryQuestion({
+      materialId: mat.id, questionNo: "6", stemText: "已知 $Na_2CO_3$ 溶液显碱性，写出水解离子方程式。", originalImageAssetId: origImgProvenance.id,
+    });
+    await addQuestionAnnotation({ questionId: qProvenance.q.id, dimension: "prerequisite_check", tag: "checked_none", source: "teacher" });
+
+    // 5) checked_none + active prerequisite_knowledge -> prerequisite_check_conflict
+    const qConflict = await seedChemistryQuestion({ materialId: mat.id, questionNo: "7", stemText: "核查冲突题" });
+    await addQuestionAnnotation({ questionId: qConflict.q.id, dimension: "prerequisite_knowledge", tag: "盐类水解", source: "teacher" });
+    await addQuestionAnnotation({ questionId: qConflict.q.id, dimension: "prerequisite_check", tag: "checked_none", source: "teacher" });
+
+    // 6) Legacy unversioned prerequisite_knowledge (questionVersionId: null) does NOT satisfy checked_with_prerequisites
+    const qLegacyPrereq = await seedChemistryQuestion({ materialId: mat.id, questionNo: "8", stemText: "历史无版本前置标签题" });
+    await addQuestionAnnotation({ questionId: qLegacyPrereq.q.id, questionVersionId: null, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "teacher" });
+    await addQuestionAnnotation({ questionId: qLegacyPrereq.q.id, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" });
+
+    // 7) Teacher check + unconfirmed AI prerequisite_knowledge -> ai_checked (rejected under teacher_only)
+    const qMixedAiPrereq = await seedChemistryQuestion({ materialId: mat.id, questionNo: "9", stemText: "教师核查混入AI前置标签", diagramAssetIds: [diagValid.id] });
+    await addQuestionAnnotation({ questionId: qMixedAiPrereq.q.id, dimension: "image_semantics", tag: "verified_diagram", targetPart: diagValid.id, description: "滴定管装置", source: "teacher" });
+    const batchAiPrereq = await batchAnnotateQuestions([{ questionId: qMixedAiPrereq.q.id, dimension: "prerequisite_knowledge", tag: "酸碱中和滴定" }]);
+    expect(batchAiPrereq.receipts[0]?.status).toBe("created");
+    const createdAiAnn = await prisma.questionAnnotation.findUniqueOrThrow({ where: { id: batchAiPrereq.receipts[0]!.annotationId! } });
+    expect(createdAiAnn.questionVersionId).toBe(qMixedAiPrereq.v.id);
+    await addQuestionAnnotation({ questionId: qMixedAiPrereq.q.id, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" });
+
+    // teacher_only WITHOUT excludedKnowledgeTags or requireVerifiedPrerequisites still enforces strict verification
+    const teacherOnlyRes = await queryQuestions({
+      materialIds: [mat.id],
+      verificationMode: "teacher_only",
+    });
+    expect(teacherOnlyRes.items.map((i) => i.questionId).sort()).toEqual(
+      [qDecorative.q.id, qImgVerified.q.id, qProvenance.q.id].sort(),
+    );
+    const unverifiedMap = new Map(teacherOnlyRes.unverifiedQuestions.map((u) => [u.questionId, u]));
+    expect(unverifiedMap.get(qEmptyDesc.q.id)?.reason).toBe("unverified_critical_diagram");
+    expect(unverifiedMap.get(qDangling.q.id)?.reason).toBe("missing_diagram_asset");
+    expect(unverifiedMap.get(qImgUnverified.q.id)?.reason).toBe("unverified_critical_diagram");
+    expect(unverifiedMap.get(qConflict.q.id)?.reason).toBe("prerequisite_check_conflict");
+    expect(unverifiedMap.get(qConflict.q.id)?.contentGaps).toContain("prerequisite_check_conflict");
+    expect(unverifiedMap.get(qLegacyPrereq.q.id)?.reason).toBe("missing_prerequisite_knowledge");
+    expect(unverifiedMap.get(qMixedAiPrereq.q.id)?.reason).toBe("missing_teacher_verification");
+
+    // Under any_active, qMixedAiPrereq is ai_checked with explicit note; after teacher confirm it promotes to teacher_verified
+    const anyRes = await queryQuestions({
+      materialIds: [mat.id],
+      requireVerifiedPrerequisites: true,
+      verificationMode: "any_active",
+    });
+    const mixedItem = anyRes.items.find((i) => i.questionId === qMixedAiPrereq.q.id)!;
+    expect(mixedItem.selectionEvidence.verificationTier).toBe("ai_checked");
+    expect(mixedItem.selectionEvidence.verificationBasis?.note).toContain("存在未由教师确认的 AI 前置知识标签");
+
+    const confirmedPrereq = await confirmQuestionAnnotation({ annotationId: createdAiAnn.id });
+    expect(confirmedPrereq.annotation.questionVersionId).toBe(qMixedAiPrereq.v.id);
+    const teacherOnlyAfterConfirm = await queryQuestions({
+      materialIds: [mat.id],
+      verificationMode: "teacher_only",
+    });
+    expect(teacherOnlyAfterConfirm.items.some((i) => i.questionId === qMixedAiPrereq.q.id)).toBe(true);
+  });
+
+  it("enforces P2 single-copy compact query payload, capped unverifiedQuestions, and agent L1 default", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const mat = await seedChemistryMaterial("P2紧凑载荷与截断卷", suffix);
+    const longStem = "长题干测试".repeat(35);
+
+    const { q: qVerified } = await seedChemistryQuestion({
+      materialId: mat.id, questionNo: "1", stemText: "已知过氧化钠与水反应，判断产物。",
+    });
+    await addQuestionAnnotation({ questionId: qVerified.id, dimension: "capability", tag: "反应分析", source: "teacher" });
+    await addQuestionAnnotation({ questionId: qVerified.id, dimension: "prerequisite_knowledge", tag: "过氧化钠性质", source: "teacher" });
+    await addQuestionAnnotation({ questionId: qVerified.id, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" });
+
+    for (let i = 0; i < 6; i += 1) {
+      const { q } = await seedChemistryQuestion({
+        materialId: mat.id, questionNo: `U${i + 1}`, stemText: `未核验题${i + 1}-${longStem}`,
+      });
+      await addQuestionAnnotation({ questionId: q.id, dimension: "capability", tag: "反应分析", source: "teacher" });
+    }
+
+    const compactRes = await queryQuestions({
+      materialIds: [mat.id],
+      requiredTags: ["反应分析"],
+      requireVerifiedPrerequisites: true,
+      limit: 3,
+      detailLevel: "L1",
+    });
+    expect(Object.keys(compactRes)).not.toContain("questions");
+    expect(Object.keys(compactRes)).not.toContain("compactItems");
+    expect(compactRes.items).toHaveLength(1);
+    expect(compactRes.items[0]?.selectionEvidence).toMatchObject({
+      matchedTags: ["反应分析"],
+      verificationTier: "teacher_verified",
+      usageCount: 0,
+    });
+    expect((compactRes.items[0]?.selectionEvidence as { verifiedPrerequisites: unknown[] }).verifiedPrerequisites).toHaveLength(1);
+    expect(compactRes.unverifiedQuestions).toHaveLength(3);
+    expect(compactRes.unverifiedTotal).toBe(6);
+    expect(compactRes.unverifiedTruncated).toBe(true);
+    expect(compactRes.unverifiedQuestions[0]!.stemPreview!.length).toBeLessThanOrEqual(120);
+    expect(compactRes.unverifiedQuestions[0]).not.toHaveProperty("appearances");
+    expect(compactRes.unverifiedQuestions[0]).not.toHaveProperty("annotations");
+
+    // Agent query_questions without response filters defaults to L1
+    const agentDefault = await runAgentOperation(AgentOperationSchema.parse({
+      operation: "query_questions",
+      materialIds: [mat.id],
+      requiredTags: ["反应分析"],
+      requireVerifiedPrerequisites: true,
+    }));
+    const agentDefaultPayload = agentDefault.resource as { detailLevel?: string; questions?: unknown; items: unknown[] };
+    expect(agentDefaultPayload.detailLevel).toBe("L1");
+    expect(agentDefaultPayload.questions).toBeUndefined();
+    expect(agentDefaultPayload.items).toHaveLength(1);
   });
 });
 

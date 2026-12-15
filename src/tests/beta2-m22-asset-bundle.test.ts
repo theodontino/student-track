@@ -249,6 +249,7 @@ async function seedM22RichWorkspace() {
   const aiAnn = await prisma.questionAnnotation.create({
     data: {
       questionId: parentQ.id,
+      questionVersionId: parentV1.id,
       dimension: "prerequisite_knowledge",
       tag: "化合价初判",
       source: "ai",
@@ -258,6 +259,7 @@ async function seedM22RichWorkspace() {
   const teacherAnn = await prisma.questionAnnotation.create({
     data: {
       questionId: parentQ.id,
+      questionVersionId: parentV1.id,
       dimension: "prerequisite_knowledge",
       tag: "价态推导",
       evidence: "价态推导",

@@ -907,6 +907,7 @@ export async function reviseQuestionVersion(
 const VERSION_BOUND_ANNOTATION_DIMENSIONS = new Set([
   "prerequisite_check",
   "image_semantics",
+  "prerequisite_knowledge",
 ]);
 
 export interface AddQuestionAnnotationInput {

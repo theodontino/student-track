@@ -926,13 +926,22 @@ export interface QueryQuestionsFullResult {
   excludedSummary: QueryQuestionsExcludedSummary;
 }
 
+export interface CompactUnverifiedQuestionItem {
+  questionId: string;
+  currentVersionId: string | null;
+  reason: PrerequisiteVerificationReason;
+  contentGaps: ContentGapCode[];
+  missingDimensions: string[];
+  stemPreview: string | null;
+}
+
 export interface QueryQuestionsCompactResult {
   total: number;
   detailLevel: "L0" | "L1" | "L2";
   items: Array<Record<string, unknown>>;
-  questions: Array<Record<string, unknown>>;
-  compactItems: Array<Record<string, unknown>>;
-  unverifiedQuestions: UnverifiedQuestionItem[];
+  unverifiedQuestions: CompactUnverifiedQuestionItem[];
+  unverifiedTotal: number;
+  unverifiedTruncated: boolean;
   shortfall: QueryQuestionsShortfall | null;
   excludedSummary: QueryQuestionsExcludedSummary;
 }
@@ -965,8 +974,17 @@ export async function queryQuestions(
   const materialIds = normalizeFilterStrings(filters.materialIds);
   const requiredTags = normalizeFilterStrings(filters.requiredTags);
   const excludedKnowledgeTags = normalizeFilterStrings(filters.excludedKnowledgeTags);
-  const requireVerifiedPrerequisites = filters.requireVerifiedPrerequisites
-    ?? Boolean(excludedKnowledgeTags && excludedKnowledgeTags.length > 0);
+  if (excludedKnowledgeTags && excludedKnowledgeTags.length > 0 && filters.requireVerifiedPrerequisites === false) {
+    throw new ServiceError("指定排除前置知识标签时不能关闭完整性核验 (requireVerifiedPrerequisites=false)", 400);
+  }
+  if (filters.verificationMode === "teacher_only" && filters.requireVerifiedPrerequisites === false) {
+    throw new ServiceError("teacher_only 模式不能关闭完整性核验 (requireVerifiedPrerequisites=false)", 400);
+  }
+  const requireVerifiedPrerequisites = Boolean(
+    filters.requireVerifiedPrerequisites
+    || (excludedKnowledgeTags && excludedKnowledgeTags.length > 0)
+    || filters.verificationMode === "teacher_only",
+  );
   const verificationMode: PrerequisiteVerificationMode = filters.verificationMode ?? "any_active";
   const searchNeedle = filters.searchText?.trim().normalize("NFKC").toLowerCase() ?? "";
 
@@ -1116,20 +1134,23 @@ export async function queryQuestions(
     })
     : questions;
 
-  const allDiagramIds = Array.from(
+  const allAssetIds = Array.from(
     new Set(
       textFilteredQuestions.flatMap((q) => {
         const cv = q.currentVersionId
           ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
           : q.versions.at(-1) ?? null;
-        return cv ? safeParseJson<string[]>(cv.diagramAssetIdsJson, []) : [];
+        if (!cv) return [];
+        const ids = safeParseJson<string[]>(cv.diagramAssetIdsJson, []);
+        if (cv.originalImageAssetId) ids.push(cv.originalImageAssetId);
+        return ids;
       }),
     ),
   );
-  const [diagramAssetRows, derivAssetRows] = allDiagramIds.length > 0
+  const [diagramAssetRows, derivAssetRows] = allAssetIds.length > 0
     ? await Promise.all([
       prisma.questionAsset.findMany({
-        where: { id: { in: allDiagramIds } },
+        where: { id: { in: allAssetIds } },
         select: {
           id: true,
           assetKind: true,
@@ -1140,7 +1161,7 @@ export async function queryQuestions(
         },
       }),
       prisma.questionAsset.findMany({
-        where: { derivedFromAssetId: { in: allDiagramIds }, assetKind: "display_derivative" },
+        where: { derivedFromAssetId: { in: allAssetIds }, assetKind: "display_derivative" },
         select: {
           id: true,
           assetKind: true,
@@ -1225,7 +1246,13 @@ export async function queryQuestions(
       continue;
     }
 
-    const questionAssets = (currentDto?.diagramAssetIds ?? [])
+    const questionAssetIds = Array.from(
+      new Set([
+        ...(currentDto?.diagramAssetIds ?? []),
+        ...(currentDto?.originalImageAssetId ? [currentDto.originalImageAssetId] : []),
+      ]),
+    );
+    const questionAssets = questionAssetIds
       .map((id) => semanticAssetById.get(id))
       .filter((a): a is SemanticAssetInfo => Boolean(a));
     const evalResult = evaluatePrerequisiteVerification({
@@ -1235,7 +1262,11 @@ export async function queryQuestions(
       verificationMode,
     });
     const hasBlockingContentGap = evalResult.contentGaps.some((g) =>
-      g === "unresolved_formula" || g === "unverified_critical_diagram" || g === "unreadable_diagram",
+      g === "unresolved_formula"
+      || g === "missing_diagram_asset"
+      || g === "unverified_critical_diagram"
+      || g === "unreadable_diagram"
+      || g === "prerequisite_check_conflict",
     );
 
     if (requireVerifiedPrerequisites && !evalResult.eligible) {
@@ -1306,7 +1337,7 @@ export async function queryQuestions(
     : null;
 
   if (filters.detailLevel === "L0" || filters.detailLevel === "L1" || filters.detailLevel === "L2") {
-    const compactItems = paged.map(({ row: q, matchedTags, verification, questionAssets }) => {
+    const compactItems = paged.map(({ row: q, matchedTags, verifiedPrerequisites, verification, questionAssets }) => {
       const currentRow = q.currentVersionId
         ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
         : q.versions.at(-1) ?? null;
@@ -1325,6 +1356,7 @@ export async function queryQuestions(
         assets: questionAssets,
         responses: scopeResponses,
         verification,
+        verifiedPrerequisites,
         matchedTags,
         usageCount: q._count.usageRecords,
         includeAnswerAnalysis: filters.includeAnswerAnalysis,
@@ -1333,13 +1365,31 @@ export async function queryQuestions(
       });
     });
 
+    const unverifiedCap = Math.min(50, Math.max(1, filters.limit ?? 20));
+    const compactUnverified: CompactUnverifiedQuestionItem[] = unverifiedQuestions
+      .slice(0, unverifiedCap)
+      .map((u) => {
+        const rawStem = u.stemText?.replace(/\s+/g, " ").trim() ?? null;
+        const stemPreview = rawStem
+          ? (rawStem.length <= 120 ? rawStem : `${rawStem.slice(0, 117)}...`)
+          : null;
+        return {
+          questionId: u.questionId,
+          currentVersionId: u.currentVersionId,
+          reason: u.reason,
+          contentGaps: u.contentGaps,
+          missingDimensions: u.missingDimensions,
+          stemPreview,
+        };
+      });
+
     return {
       total: qualifiedQuestions.length,
       detailLevel: filters.detailLevel,
       items: compactItems,
-      questions: compactItems,
-      compactItems,
-      unverifiedQuestions,
+      unverifiedQuestions: compactUnverified,
+      unverifiedTotal: unverifiedQuestions.length,
+      unverifiedTruncated: unverifiedQuestions.length > compactUnverified.length,
       shortfall,
       excludedSummary,
     };

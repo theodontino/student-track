@@ -135,15 +135,15 @@ describe("M2.1 hard-exclusion search, annotation lifecycle, and shortlist orderi
           { questionId: q.id, dimension: "capability", tag: "陌生情境信息提取", source: "teacher" },
           { questionId: q.id, dimension: "capability", tag: "价态推导", source: "teacher" },
         ]),
-        { questionId: q1.id, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "ai" },
+        { questionId: q1.id, questionVersionId: q1.currentVersionId, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "ai" },
         { questionId: q1.id, questionVersionId: q1.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "ai" },
-        { questionId: q2.id, dimension: "prerequisite_knowledge", tag: "离子反应", source: "teacher" },
+        { questionId: q2.id, questionVersionId: q2.currentVersionId, dimension: "prerequisite_knowledge", tag: "离子反应", source: "teacher" },
         { questionId: q2.id, questionVersionId: q2.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" },
-        { questionId: qUsed.id, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "teacher" },
+        { questionId: qUsed.id, questionVersionId: qUsed.currentVersionId, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "teacher" },
         { questionId: qUsed.id, questionVersionId: qUsed.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" },
-        { questionId: qElectro.id, dimension: "prerequisite_knowledge", tag: "电化学", source: "teacher" },
+        { questionId: qElectro.id, questionVersionId: qElectro.currentVersionId, dimension: "prerequisite_knowledge", tag: "电化学", source: "teacher" },
         { questionId: qElectro.id, questionVersionId: qElectro.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" },
-        { questionId: qOutside.id, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "teacher" },
+        { questionId: qOutside.id, questionVersionId: qOutside.currentVersionId, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "teacher" },
         { questionId: qOutside.id, questionVersionId: qOutside.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" },
       ],
     });
@@ -175,16 +175,20 @@ describe("M2.1 hard-exclusion search, annotation lifecycle, and shortlist orderi
     expect(res.state).toBe("completed");
     const payload = res.resource as {
       total: number;
-      questions: Array<{ questionId: string; selectionEvidence: { matchedTags: string[]; verifiedPrerequisites: unknown[] } }>;
+      detailLevel?: string;
+      questions?: unknown;
+      items: Array<{ questionId: string; selectionEvidence: { matchedTags: string[]; verifiedPrerequisites: unknown[] } }>;
       unverifiedQuestions: Array<{ questionId: string; reason: string }>;
       shortfall: { requested: number; matched: number; gap: number; reason: string } | null;
       excludedSummary: { byUsage: number; byKnowledgeExclusion: number; outsideMaterials: number; unverified: number };
     };
 
+    expect(payload.detailLevel).toBe("L1");
+    expect(payload.questions).toBeUndefined();
     expect(payload.total).toBe(2);
-    expect(payload.questions.map((q) => q.questionId).sort()).toEqual([q1.id, q2.id].sort());
-    expect(payload.questions[0]!.selectionEvidence.matchedTags).toEqual(["陌生情境", "信息提取", "价态推导"]);
-    expect(payload.questions[0]!.selectionEvidence.verifiedPrerequisites.length).toBeGreaterThan(0);
+    expect(payload.items.map((q) => q.questionId).sort()).toEqual([q1.id, q2.id].sort());
+    expect(payload.items[0]!.selectionEvidence.matchedTags).toEqual(["陌生情境", "信息提取", "价态推导"]);
+    expect(payload.items[0]!.selectionEvidence.verifiedPrerequisites.length).toBeGreaterThan(0);
     expect(payload.unverifiedQuestions).toHaveLength(1);
     expect(payload.unverifiedQuestions[0]).toMatchObject({
       questionId: qUnverified.id,
@@ -208,7 +212,7 @@ describe("M2.1 hard-exclusion search, annotation lifecycle, and shortlist orderi
       verificationMode: "teacher_only",
     }));
     const teacherOnlyPayload = teacherOnlyRes.resource as typeof payload;
-    expect(teacherOnlyPayload.questions.map((q) => q.questionId)).toEqual([q2.id]);
+    expect(teacherOnlyPayload.items.map((q) => q.questionId)).toEqual([q2.id]);
     expect(teacherOnlyPayload.unverifiedQuestions.map((q) => q.questionId).sort()).toEqual([q1.id, qUnverified.id].sort());
   });
 

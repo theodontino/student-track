@@ -737,6 +737,7 @@ export async function getQuestionLineage(questionId: string): Promise<QuestionLi
 const VERSION_BOUND_ANNOTATION_DIMENSIONS = new Set([
   "prerequisite_check",
   "image_semantics",
+  "prerequisite_knowledge",
 ]);
 
 export interface BatchEditAnnotationAddItem {

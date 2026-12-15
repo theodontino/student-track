@@ -9,10 +9,12 @@ import { isBmpMimeType } from "@/services/question-asset-storage";
 
 export type ContentGapCode =
   | "unresolved_formula"
+  | "missing_diagram_asset"
   | "unverified_critical_diagram"
   | "unreadable_diagram"
   | "missing_display_derivative"
-  | "stale_version_check";
+  | "stale_version_check"
+  | "prerequisite_check_conflict";
 
 export type PrerequisiteVerificationTier =
   | "unverified"
@@ -91,9 +93,11 @@ export interface VerificationBasis {
 
 export type PrerequisiteVerificationReason =
   | "unresolved_formula"
+  | "missing_diagram_asset"
   | "unverified_critical_diagram"
   | "unreadable_diagram"
   | "stale_version_check"
+  | "prerequisite_check_conflict"
   | "missing_prerequisite_check"
   | "missing_prerequisite_knowledge"
   | "missing_teacher_verification";
@@ -220,33 +224,69 @@ function buildAssetInfoMap(
   return map;
 }
 
+export function isImageBasedPrompt(currentVersion: QuestionVersionDto): boolean {
+  if (!currentVersion.originalImageAssetId) return false;
+  const trimmedStem = currentVersion.stemText.trim();
+  if (!trimmedStem) return true;
+  if (/^(\[?(IMAGE|原图|见图|见原图|图片题|图题|OCR待补|待识别|SEE_IMAGE)\]?|\s)*$/i.test(trimmedStem)) {
+    return true;
+  }
+  if (/\[(IMAGE|原图|SEE_IMAGE)\]/i.test(currentVersion.stemText)) {
+    return true;
+  }
+  if (currentVersion.analysisStatus === "pending_supplement" && trimmedStem.length < 15) {
+    return true;
+  }
+  return false;
+}
+
 function resolveDiagramImageRef(
   assetId: string,
   versionId: string,
-  diagramCount: number,
+  totalImageCount: number,
   activeAnnotations: QuestionAnnotationDto[],
   assetMap: Map<string, SemanticAssetInfo>,
+  role: "diagram" | "original" = "diagram",
 ): SemanticImageRefBlock {
   const info = assetMap.get(assetId);
-  const mimeType = info?.mimeType ?? "image/png";
-  const assetKind = info?.assetKind ?? "diagram_crop";
-  const isBmp = isBmpMimeType(mimeType);
-  const derivId = info?.displayDerivativeAssetId ?? null;
-  const derivReady = Boolean(info?.displayDerivativeReady && derivId);
-  const displayDerivativeStatus: SemanticImageRefBlock["displayDerivativeStatus"] = isBmp
-    ? (derivReady ? "ready" : "missing")
-    : "not_needed";
-
   const matchingAnns = activeAnnotations.filter((a) =>
     a.isActive
     && a.dimension === "image_semantics"
     && a.questionVersionId === versionId
-    && (a.targetPart === assetId || (diagramCount === 1 && !a.targetPart)),
+    && (
+      a.targetPart === assetId
+      || (role === "original" && a.targetPart === "original_image")
+      || (totalImageCount === 1 && !a.targetPart)
+    ),
   );
   const picked =
     matchingAnns.find((a) => a.source === "teacher")
     ?? matchingAnns[matchingAnns.length - 1]
     ?? null;
+
+  if (!info) {
+    return {
+      kind: "image_ref",
+      assetId,
+      mimeType: "application/octet-stream",
+      assetKind: "unknown",
+      role,
+      displayDerivativeAssetId: null,
+      displayDerivativeStatus: "not_needed",
+      semanticDescription: picked?.description?.trim() || null,
+      semanticVerificationStatus: "unverified",
+      missingInfo: ["missing_diagram_asset"],
+    };
+  }
+
+  const mimeType = info.mimeType;
+  const assetKind = info.assetKind;
+  const isBmp = isBmpMimeType(mimeType);
+  const derivId = info.displayDerivativeAssetId ?? null;
+  const derivReady = Boolean(info.displayDerivativeReady && derivId);
+  const displayDerivativeStatus: SemanticImageRefBlock["displayDerivativeStatus"] = isBmp
+    ? (derivReady ? "ready" : "missing")
+    : "not_needed";
 
   let semanticVerificationStatus: SemanticImageRefBlock["semanticVerificationStatus"] = "unverified";
   const missingInfo: string[] = [];
@@ -256,8 +296,16 @@ function resolveDiagramImageRef(
       semanticVerificationStatus = "unreadable";
       if (picked.evidence) missingInfo.push(picked.evidence);
       else missingInfo.push("unreadable_diagram");
-    } else if (picked.tag === "verified_diagram" || picked.tag === "decorative_diagram") {
+    } else if (picked.tag === "decorative_diagram") {
       semanticVerificationStatus = picked.source === "teacher" ? "teacher_verified" : "ai_verified";
+    } else if (picked.tag === "verified_diagram") {
+      if (!picked.description?.trim()) {
+        missingInfo.push("missing_diagram_description");
+      } else {
+        semanticVerificationStatus = picked.source === "teacher" ? "teacher_verified" : "ai_verified";
+      }
+    } else {
+      missingInfo.push("unverified_critical_diagram");
     }
   } else {
     missingInfo.push("unverified_critical_diagram");
@@ -272,10 +320,10 @@ function resolveDiagramImageRef(
     assetId,
     mimeType,
     assetKind,
-    role: "diagram",
+    role,
     displayDerivativeAssetId: derivId,
     displayDerivativeStatus,
-    semanticDescription: picked?.description ?? null,
+    semanticDescription: picked?.description?.trim() || null,
     semanticVerificationStatus,
     missingInfo,
   };
@@ -306,11 +354,43 @@ export function detectQuestionContentGaps(input: {
 
   const assetMap = buildAssetInfoMap(input.assets ?? []);
   const diagramIds = currentVersion.diagramAssetIds;
-  const imageRefs = diagramIds.map((assetId) =>
-    resolveDiagramImageRef(assetId, currentVersion.id, diagramIds.length, activeAnnotations, assetMap),
+  const origId = currentVersion.originalImageAssetId;
+  const hasOriginalUnreadableTag = Boolean(
+    origId
+    && activeAnnotations.some(
+      (a) =>
+        a.isActive
+        && a.dimension === "image_semantics"
+        && a.questionVersionId === currentVersion.id
+        && a.tag === "unreadable_diagram"
+        && (
+          a.targetPart === origId
+          || a.targetPart === "original_image"
+          || (diagramIds.length === 0 && !a.targetPart)
+        ),
+    ),
   );
+  const includeOriginalImage = Boolean(
+    origId
+    && !diagramIds.includes(origId)
+    && (isImageBasedPrompt(currentVersion) || hasOriginalUnreadableTag),
+  );
+  const totalImageCount = diagramIds.length + (includeOriginalImage ? 1 : 0);
+
+  const imageRefs = diagramIds.map((assetId) =>
+    resolveDiagramImageRef(assetId, currentVersion.id, totalImageCount, activeAnnotations, assetMap, "diagram"),
+  );
+  if (includeOriginalImage && origId) {
+    imageRefs.push(
+      resolveDiagramImageRef(origId, currentVersion.id, totalImageCount, activeAnnotations, assetMap, "original"),
+    );
+  }
 
   for (const ref of imageRefs) {
+    if (ref.missingInfo.includes("missing_diagram_asset")) {
+      gaps.add("missing_diagram_asset");
+      gaps.add("unverified_critical_diagram");
+    }
     if (ref.semanticVerificationStatus === "unverified") {
       gaps.add("unverified_critical_diagram");
     }
@@ -322,12 +402,17 @@ export function detectQuestionContentGaps(input: {
     }
   }
 
-  const hasCurrentVersionCheck = activeAnnotations.some(
+  const currentVersionChecks = activeAnnotations.filter(
     (a) =>
       a.dimension === "prerequisite_check"
       && a.questionVersionId === currentVersion.id
       && (a.tag === "checked_with_prerequisites" || a.tag === "checked_none"),
   );
+  const pickedCheck =
+    currentVersionChecks.find((a) => a.source === "teacher")
+    ?? currentVersionChecks[currentVersionChecks.length - 1]
+    ?? null;
+  const hasCurrentVersionCheck = currentVersionChecks.length > 0;
   const hasAnyOtherCheck = activeAnnotations.some(
     (a) =>
       a.dimension === "prerequisite_check"
@@ -336,6 +421,16 @@ export function detectQuestionContentGaps(input: {
   );
   if (!hasCurrentVersionCheck && hasAnyOtherCheck) {
     gaps.add("stale_version_check");
+  }
+  if (
+    pickedCheck?.tag === "checked_none"
+    && activeAnnotations.some(
+      (a) =>
+        a.dimension === "prerequisite_knowledge"
+        && (a.questionVersionId === currentVersion.id || a.questionVersionId === null),
+    )
+  ) {
+    gaps.add("prerequisite_check_conflict");
   }
 
   return { contentGaps: Array.from(gaps), imageRefs };
@@ -376,6 +471,18 @@ export function evaluatePrerequisiteVerification(input: {
       eligible: false,
       reason: "unresolved_formula",
       missingDimensions: ["formula"],
+      contentGaps,
+      verificationBasis: null,
+      verifiedPrerequisites: [],
+      imageRefs,
+    };
+  }
+  if (contentGaps.includes("missing_diagram_asset")) {
+    return {
+      tier: "unverified",
+      eligible: false,
+      reason: "missing_diagram_asset",
+      missingDimensions: ["image_semantics"],
       contentGaps,
       verificationBasis: null,
       verifiedPrerequisites: [],
@@ -435,13 +542,31 @@ export function evaluatePrerequisiteVerification(input: {
   const versionBoundPrereqs = activeAnnotations.filter(
     (a) => a.dimension === "prerequisite_knowledge" && a.questionVersionId === versionId,
   );
-  const prereqAnns = versionBoundPrereqs.length > 0
-    ? versionBoundPrereqs
-    : activeAnnotations.filter(
-      (a) => a.dimension === "prerequisite_knowledge" && a.questionVersionId === null,
-    );
 
-  if (checkAnn.tag === "checked_with_prerequisites" && prereqAnns.length === 0) {
+  if (checkAnn.tag === "checked_none") {
+    const hasAnyPrereq = activeAnnotations.some(
+      (a) =>
+        a.dimension === "prerequisite_knowledge"
+        && (a.questionVersionId === versionId || a.questionVersionId === null),
+    );
+    if (hasAnyPrereq) {
+      const conflictGaps: ContentGapCode[] = contentGaps.includes("prerequisite_check_conflict")
+        ? contentGaps
+        : [...contentGaps, "prerequisite_check_conflict"];
+      return {
+        tier: "unverified",
+        eligible: false,
+        reason: "prerequisite_check_conflict",
+        missingDimensions: ["prerequisite_check"],
+        contentGaps: conflictGaps,
+        verificationBasis: null,
+        verifiedPrerequisites: [],
+        imageRefs,
+      };
+    }
+  }
+
+  if (checkAnn.tag === "checked_with_prerequisites" && versionBoundPrereqs.length === 0) {
     return {
       tier: "unverified",
       eligible: false,
@@ -457,8 +582,15 @@ export function evaluatePrerequisiteVerification(input: {
   const allDiagramsTeacherVerified = imageRefs.every(
     (ref) => ref.semanticVerificationStatus === "teacher_verified",
   );
+  const allPrereqsTeacherVerified = versionBoundPrereqs.every(
+    (a) => a.source === "teacher",
+  );
+  const hasUnconfirmedAiPrereq =
+    checkAnn.source === "teacher"
+    && allDiagramsTeacherVerified
+    && !allPrereqsTeacherVerified;
   const tier: PrerequisiteVerificationTier =
-    checkAnn.source === "teacher" && allDiagramsTeacherVerified
+    checkAnn.source === "teacher" && allDiagramsTeacherVerified && allPrereqsTeacherVerified
       ? "teacher_verified"
       : "ai_checked";
 
@@ -466,15 +598,17 @@ export function evaluatePrerequisiteVerification(input: {
     tier,
     note: tier === "teacher_verified"
       ? "教师已确认当前版本整题前置核查"
-      : "AI整题前置核查完成（仅供参考，不构成数学证明）",
+      : hasUnconfirmedAiPrereq
+        ? "存在未由教师确认的 AI 前置知识标签，不能按 teacher_verified 放行"
+        : "AI整题前置核查完成（仅供参考，不构成数学证明）",
     checkedVersionId: versionId,
     checkAnnotationId: checkAnn.id,
     checkTag: checkAnn.tag,
-    prerequisiteTags: prereqAnns.map((a) => a.tag),
+    prerequisiteTags: versionBoundPrereqs.map((a) => a.tag),
     diagramVerifiedCount: imageRefs.length,
   };
 
-  const verifiedPrerequisites = prereqAnns.map((a) => ({
+  const verifiedPrerequisites = versionBoundPrereqs.map((a) => ({
     tag: a.tag,
     dimension: a.dimension,
     source: a.source,
@@ -592,6 +726,7 @@ export interface AgentQuestionProjectionInput {
   assets?: Array<SemanticAssetInfo | QuestionAssetDto>;
   responses?: unknown[];
   verification?: PrerequisiteVerificationResult;
+  verifiedPrerequisites?: PrerequisiteVerificationResult["verifiedPrerequisites"];
   matchedTags?: string[];
   usageCount?: number;
   includeAnswerAnalysis?: boolean;
@@ -651,9 +786,10 @@ export function projectQuestionForAgent(input: AgentQuestionProjectionInput): Re
     compactPromptPreview: buildCompactPreview(input.currentVersion),
     activeTags,
     selectionEvidence: {
+      matchedTags: input.matchedTags ?? [],
+      verifiedPrerequisites: input.verifiedPrerequisites ?? verification.verifiedPrerequisites,
       verificationTier: verification.tier,
       verificationBasis: verification.verificationBasis,
-      ...(input.matchedTags ? { matchedTags: input.matchedTags } : {}),
       ...(input.usageCount !== undefined ? { usageCount: input.usageCount } : {}),
     },
     diagramAssetIds: input.currentVersion?.diagramAssetIds ?? [],
