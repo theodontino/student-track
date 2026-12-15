@@ -1,5 +1,8 @@
 import { z } from "zod";
 import {
+  PaperReceiptStatusSchema,
+} from "@/lib/contracts/paper-intake";
+import {
   AnnotationSourceSchema,
   AssistLevelSchema,
   OutcomeSchema,
@@ -160,11 +163,19 @@ export const QueryQuestionsOpSchema = z.object({
   targetCount: z.number().int().min(1).max(200).optional(),
   limit: z.number().int().min(1).max(200).optional(),
   offset: z.number().int().min(0).max(10000).optional(),
+  detailLevel: z.enum(["L0", "L1", "L2", "L3"]).optional(),
+  includeResponses: z.boolean().optional(),
+  includeAnswerAnalysis: z.boolean().optional(),
+  includeVersionHistory: z.boolean().optional(),
 });
 
 export const GetQuestionDetailOpSchema = z.object({
   operation: z.literal("get_question_detail"),
   questionId: id,
+  detailLevel: z.enum(["L0", "L1", "L2", "L3"]).optional(),
+  includeResponses: z.boolean().optional(),
+  includeAnswerAnalysis: z.boolean().optional(),
+  includeVersionHistory: z.boolean().optional(),
 });
 
 export const ShortlistQuestionOpSchema = z.object({
@@ -207,6 +218,7 @@ export const ReplaceShortlistItemOpSchema = z.object({
 export const AnnotateQuestionOpSchema = z.object({
   operation: z.literal("annotate_question"),
   questionId: id,
+  questionVersionId: id.nullable().optional(),
   dimension: z.string().trim().min(1).max(120),
   tag: z.string().trim().min(1).max(200),
   description: z.string().trim().max(2000).nullable().optional(),
@@ -220,6 +232,7 @@ export const BatchAnnotateQuestionsOpSchema = z.object({
   operation: z.literal("batch_annotate_questions"),
   items: z.array(z.object({
     questionId: id,
+    questionVersionId: id.nullable().optional(),
     dimension: z.string().trim().min(1).max(120),
     tag: z.string().trim().min(1).max(200),
     description: z.string().trim().max(2000).nullable().optional(),
@@ -299,18 +312,88 @@ export const GetQuestionLineageOpSchema = z.object({
 export const BatchEditAnnotationsOpSchema = z.object({
   operation: z.literal("batch_edit_annotations"),
   questionIds: z.array(id).min(1).max(200),
+  questionVersionId: id.nullable().optional(),
   addAnnotations: z.array(z.object({
     dimension: z.string().trim().min(1).max(120),
     tag: z.string().trim().min(1).max(200),
     description: z.string().trim().max(2000).nullable().optional(),
     evidence: z.string().trim().max(2000).nullable().optional(),
     targetPart: z.string().trim().max(200).nullable().optional(),
+    questionVersionId: id.nullable().optional(),
   }).strict()).max(50).optional(),
   deactivateTags: z.array(z.object({
     dimension: z.string().trim().min(1).max(120).optional(),
     tag: z.string().trim().max(200).min(1),
   }).strict()).max(50).optional(),
   source: z.literal("ai").optional(),
+});
+
+const pageNumber = z.number().int().positive().max(500);
+
+const agentPaperReceiptSchema = z.object({
+  studentId: id.nullable().optional(),
+  claimedName: z.string().trim().min(1).max(120).nullable().optional(),
+  status: PaperReceiptStatusSchema,
+  fileBase64: base64Text.optional(),
+  fileMimeType: z.string().trim().min(1).max(120).optional(),
+  fileAssetId: id.nullable().optional(),
+  expectedPages: pageNumber.nullable().optional(),
+  receivedPages: z.array(pageNumber).max(500).optional(),
+  missingPages: z.array(pageNumber).max(500).optional(),
+  issueNote: z.string().trim().max(1000).nullable().optional(),
+}).strict();
+
+const agentArchiveResponseItemSchema = z.object({
+  questionNo: z.string().trim().min(1).max(60).optional(),
+  questionId: id.optional(),
+  submissionStatus: SubmissionStatusSchema,
+  assistLevel: AssistLevelSchema.optional(),
+  outcome: OutcomeSchema.optional(),
+  initialAnswerText: z.string().max(10_000).nullable().optional(),
+  revisedAnswerText: z.string().max(10_000).nullable().optional(),
+  prompts: z.array(PromptEntrySchema).max(20).optional(),
+  score: z.number().finite().nullable().optional(),
+  maxScore: z.number().finite().nonnegative().nullable().optional(),
+  teacherComment: z.string().max(10_000).nullable().optional(),
+  initialImageAssetId: id.nullable().optional(),
+}).strict();
+
+export const CreatePaperIntakeBatchOpSchema = z.object({
+  operation: z.literal("create_paper_intake_batch"),
+  idempotencyKey: id,
+  title: z.string().trim().min(1).max(200),
+  sourceMaterialId: id,
+  classId: id.nullable().optional(),
+  sessionId: id.nullable().optional(),
+  expectedPages: pageNumber.nullable().optional(),
+  receipts: z.array(agentPaperReceiptSchema).max(500).optional(),
+  createdBy: z.literal("agent").optional(),
+});
+
+export const GetPaperIntakeLedgerOpSchema = z.object({
+  operation: z.literal("get_paper_intake_ledger"),
+  batchId: id,
+});
+
+export const SplitPaperIntakeBatchOpSchema = z.object({
+  operation: z.literal("split_paper_intake_batch"),
+  batchId: id,
+  subject: z.string().trim().min(1).max(60).optional(),
+  level: z.string().trim().min(1).max(60).optional(),
+  createdBy: z.literal("agent").optional(),
+  maxScoreByQuestionNo: z.record(z.string(), z.number().finite().nonnegative()).optional(),
+});
+
+export const ArchiveBatchResponsesOpSchema = z.object({
+  operation: z.literal("archive_batch_responses"),
+  batchId: id,
+  occurredAt: z.string().trim().min(1).max(64).optional(),
+  sessionId: id.nullable().optional(),
+  items: z.array(z.object({
+    studentId: id,
+    receiptId: id.optional(),
+    responses: z.array(agentArchiveResponseItemSchema).min(1).max(200),
+  }).strict()).min(1).max(200),
 });
 
 export const questionBankAgentOpSchemas = [
@@ -337,4 +420,8 @@ export const questionBankAgentOpSchemas = [
   CreateAdaptedQuestionOpSchema,
   GetQuestionLineageOpSchema,
   BatchEditAnnotationsOpSchema,
+  CreatePaperIntakeBatchOpSchema,
+  GetPaperIntakeLedgerOpSchema,
+  SplitPaperIntakeBatchOpSchema,
+  ArchiveBatchResponsesOpSchema,
 ] as const;

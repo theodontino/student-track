@@ -35,6 +35,8 @@
 | `/api/question-assets/[id]/content` | `GET` |
 | `/api/questions/[id]/annotations` | `GET`, `POST` |
 | `/api/questions/[id]` | `GET` |
+| `/api/questions/batches/[id]` | `GET`, `POST` |
+| `/api/questions/batches` | `GET`, `POST` |
 | `/api/questions/capture` | `POST` |
 | `/api/questions/duplicates` | `GET`, `POST` |
 | `/api/questions/library` | `GET`, `POST` |

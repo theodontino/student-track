@@ -34,6 +34,12 @@ import {
   replaceShortlistedQuestion,
   shortlistQuestionForSession,
 } from "@/services/question-response-service";
+import {
+  archiveBatchStudentResponses,
+  createPaperIntakeBatch,
+  getPaperIntakeLedger,
+  splitPaperIntakeBatch,
+} from "@/services/paper-batch-intake-service";
 import { ServiceError } from "@/services/service-error";
 
 export type QuestionBankAgentOperation = Extract<
@@ -62,7 +68,11 @@ export type QuestionBankAgentOperation = Extract<
       | "resolve_duplicate_question"
       | "create_adapted_question"
       | "get_question_lineage"
-      | "batch_edit_annotations";
+      | "batch_edit_annotations"
+      | "create_paper_intake_batch"
+      | "get_paper_intake_ledger"
+      | "split_paper_intake_batch"
+      | "archive_batch_responses";
   }
 >;
 
@@ -193,6 +203,7 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
       case "annotate_question": {
         const annotation = await addQuestionAnnotation({
           questionId: input.questionId,
+          questionVersionId: input.questionVersionId,
           dimension: input.dimension,
           tag: input.tag,
           description: input.description,
@@ -281,7 +292,12 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
       }
 
       case "get_question_detail": {
-        const detail = await getQuestionDetail(input.questionId);
+        const detail = await getQuestionDetail(input.questionId, {
+          detailLevel: input.detailLevel,
+          includeResponses: input.includeResponses,
+          includeAnswerAnalysis: input.includeAnswerAnalysis,
+          includeVersionHistory: input.includeVersionHistory,
+        });
         return completed(input.operation, detail, [
           "revise_question_version",
           "record_question_responses",
@@ -415,12 +431,90 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
       case "batch_edit_annotations": {
         const result = await batchEditQuestionAnnotations({
           questionIds: input.questionIds,
+          questionVersionId: input.questionVersionId,
           addAnnotations: input.addAnnotations,
           deactivateTags: input.deactivateTags,
           source: "ai",
         });
         await audit(input.operation, "QuestionAnnotation", input.questionIds[0] ?? "batch");
         return completed(input.operation, result, ["list_question_annotations", "query_questions"]);
+      }
+
+      case "create_paper_intake_batch": {
+        const result = await createPaperIntakeBatch({
+          idempotencyKey: input.idempotencyKey,
+          title: input.title,
+          sourceMaterialId: input.sourceMaterialId,
+          classId: input.classId,
+          sessionId: input.sessionId,
+          expectedPages: input.expectedPages,
+          receipts: input.receipts,
+          createdBy: "agent",
+        });
+        await audit(input.operation, "PaperIntakeBatch", result.ledger.batch.id);
+        return completed(input.operation, result, [
+          "get_paper_intake_ledger",
+          "split_paper_intake_batch",
+        ]);
+      }
+
+      case "get_paper_intake_ledger": {
+        const ledger = await getPaperIntakeLedger(input.batchId);
+        return completed(input.operation, ledger, [
+          "split_paper_intake_batch",
+          "archive_batch_responses",
+        ]);
+      }
+
+      case "split_paper_intake_batch": {
+        const result = await splitPaperIntakeBatch(input.batchId, {
+          subject: input.subject,
+          level: input.level,
+          createdBy: "agent",
+          maxScoreByQuestionNo: input.maxScoreByQuestionNo,
+        });
+        await audit(input.operation, "PaperIntakeBatch", input.batchId);
+        if (result.failedCount > 0) {
+          return {
+            operation: input.operation,
+            state: "needs_attention" as const,
+            resource: result,
+            next: ["get_paper_intake_ledger", "confirm_capture_region", "split_paper_intake_batch"],
+            retryable: false,
+          };
+        }
+        return completed(input.operation, result, [
+          "get_paper_intake_ledger",
+          "archive_batch_responses",
+        ]);
+      }
+
+      case "archive_batch_responses": {
+        const result = await archiveBatchStudentResponses(input.batchId, {
+          occurredAt: input.occurredAt,
+          sessionId: input.sessionId,
+          items: input.items,
+        });
+        if (result.archivedStudentCount > 0) {
+          await audit(input.operation, "PaperIntakeBatch", input.batchId);
+        }
+        const errorCount = result.responseReceipts.filter(
+          (r) => r.status === "conflict" || r.status === "error",
+        ).length;
+        if (errorCount > 0 || (result.archivedStudentCount === 0 && result.skippedStudents.length > 0)) {
+          return {
+            operation: input.operation,
+            state: "needs_attention" as const,
+            resource: result,
+            next: ["get_paper_intake_ledger", "query_questions"],
+            retryable: false,
+          };
+        }
+        return completed(input.operation, result, [
+          "get_paper_intake_ledger",
+          "query_questions",
+          "get_question_matrix",
+        ]);
       }
     }
   } catch (error) {
