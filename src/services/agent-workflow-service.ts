@@ -1,3 +1,4 @@
+import { prepareLesson } from "@/services/lesson-preparation-service";
 import { createFeedbackGroupIntake } from "@/services/feedback-group-intake-service";
 import { runAfterClass } from "@/services/after-class-service";
 import { ApiError } from "@/lib/api-errors";
@@ -195,6 +196,10 @@ async function audit(operation: string, targetType: string, targetId: string) {
 
 export async function runAgentOperation(input: AgentOperation) {
   switch (input.operation) {
+    case "prepare_lesson": {
+      const draft = await prepareLesson(input);
+      return response(input.operation, draft.proposal.issues.length ? "needs_attention" : "completed", draft, ["get_question_detail", "shortlist_question", "prepare_lesson"]);
+    }
     case "get_feedback_history":
     case "review_feedback_recording":
     case "list_due_commitments":

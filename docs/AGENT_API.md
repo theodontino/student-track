@@ -117,6 +117,8 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `batch_annotate_questions` | `items` | 幂等批量写入 `source: "ai"` 候选标注；严格跳过已有活跃 `teacher` 锁定的同维度同标签标注。 |
 | `list_question_annotations` | `questionId` | 按维度、来源与活跃状态读取题目标注列表。 |
 | `record_question_responses` | `items` | 按幂等键批量记录四层分离作答（首答、提示过程、修订后作答；评分；模型诊断；教师意见），无需创建 `FeedbackPlan`。 |
+| `prepare_lesson` | `targetSessionId`, `semesterGoal`, `focusTags` | 只读备课建议，返回班级历史证据、已确认学期记忆、按分钟分配的题目及备选提交参数。默认排除已见题，仅采用教师核验的前置知识。 |
+| `get_fixed_report` | `reportKind` | 提供 viewId 时按收藏视图解析，类型须一致。可选 format 导出。 |
 | `query_questions` | 无（按需传筛选条件） | 无计划、无内部 LLM 直接检索题库；支持 `materialIds`、`requiredTags`、`excludedKnowledgeTags` 硬排除、前置知识校验（显式返回 `unverifiedQuestions`）、`targetCount` 缺口说明（`shortfall`）及出处/作答证据位置。 |
 | `get_question_detail` | `questionId` | 读取题目当前版与历史版本、全部出处、按来源隔离的标注、四层作答及受控资产 ID。 |
 | `shortlist_question` | `targetSessionId`, `questionId` | 将题目加入未来课次备选清单（自动追加 `sortOrder`）并返回谁见过此题；不增加实际授课使用次数。 |
@@ -191,3 +193,19 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 `preview_reward` 按 `classId`、`period`（YYYY-MM）、`ruleVersion` 读取当月试算或已冻结结算。用 `get_class_rewards`、`list_rewards` 查账，入账和冲正由教师在本机终端复核。
 
 题库与逐题矩阵操作（`ingest_source_material` 至 `batch_edit_annotations`）独立于反馈计划运行，不强制创建 `FeedbackPlan`，也不要求 Student Track 配置内部 LLM 密钥。`ingest_source_material` 必须传入真实原件的 Base64 内容，禁止用占位符代替试卷；识别纠错或内容修订通过 `revise_question_version` 形成新版本，历史作答继续指向当时版本。Agent 标注入口仅支持写入 `source: "ai"` 候选标注，绝不能伪造或停用 `teacher` 标注；教师确认标注转正仅通过本地 `/questions/library` 界面与 `/api/questions/[id]/annotations` 执行。`find_duplicate_questions` 只并排展示候选重复题，绝不静默合并；仅在教师确认（`teacherConfirmed: true`）后通过 `resolve_duplicate_question` 执行无损决策（`link_as_adaptation` 关联为改编题或 `keep_separate` 标记为独立题，不删除任何题目、出处、作答或选集）。改编新题通过 `create_adapted_question` 独立建题并由 `get_question_lineage` 追溯 `rootOriginal`（支持从改编题取回原题）。`record_question_responses` 保留首次作答、提示与修订，不把提示后答对合并为独立答对。报表与对话通过 `create_report_selection` 生成受控 `sel_...` 引用，`resolve_report_selection` 由服务端限制访问范围，不接受调用方提供的授权列表。所有返回均不暴露 `relativeLocator` 或本机绝对路径，图片统一通过 `/api/question-assets/<id>/content` 受控读取。
+
+
+## 智能备课试用
+
+向已有 Agent 入口提交以下操作。把示例课次和标签替换为目标班级的真实课次和题库标签。
+
+```json
+{"operation":"prepare_lesson","targetSessionId":"test-session","semesterGoal":"能独立分析氧化还原反应","focusTags":["价态推导"],"schoolProgress":"已学氧化还原，尚未学电化学","coveredPrerequisites":["氧化还原"],"excludedKnowledgeTags":["电化学"],"minutes":45,"targetCount":3}
+```
+
+1. 先由宿主把目标转成需同时匹配的 focusTags，把已学范围转成 coveredPrerequisites 或用 excludedKnowledgeTags 排除未学内容。进度文字只作为上下文，不能靠关键词推断“已学”。省略允许清单时不按清单过滤。默认仅使用教师核验的前置知识。
+2. 检查 confirmedMemories、evidence、proposal.issues 和 shortfall。记忆只读取同学期、已确认、指定 semesterKey 的记录。历史限目标课次日期之前本学期本班的最近 500 条相关提交，候选限首 200 道。缺记录不能推断学情。按需调用 get_question_detail 查看完整题面。
+3. 用 omitQuestionIds 排除不合适的题后重新请求。targetCount 是新增题数，已有备选单独列出。课时分配仅针对本轮新增题。逐题采纳 activities 内的 shortlistRequest 可固定版本，再用 reorder_shortlist、replace_shortlist_item 调整。备选为整班共享，studentIds 只缩小分析范围。
+4. 对照 get_session_shortlist 核对顺序。运行 `npm run bank -- shortlist-word student test-student.docx test-session` 导出学生版，换用 teacher 和另一文件名导出教师版。清单及导出均不代表已上课。
+
+本机 HTTP 和 Agent 共用单教师权限。get_fixed_report 提供 viewId 时使用收藏范围，不能用临时 filters 缩小授权。受限服务调用拒绝冻结快照和不能安全重算的实时视图。

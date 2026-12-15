@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { exportSessionShortlistWord } from "@/services/bank-word";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -331,5 +333,154 @@ describe("M2.1 hard-exclusion search, annotation lifecycle, and shortlist orderi
     expect(replacedPayload.items[1]!.seenSummary[0]!.seenStatus).toBe("no_record");
     expect(await prisma.questionUsageRecord.count({ where: { questionId: { in: [q1.id, q2.id, q3.id, q4.id] } } })).toBe(0);
     expect(await prisma.question.findUnique({ where: { id: q1.id } })).not.toBeNull();
+  });
+});
+
+describe("M3 lesson preparation", () => {
+  it("prepares a scoped draft, preserves evidence and pins only an explicitly accepted question", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const sem = await prisma.semester.create({
+      data: {
+        name: "test-m3-" + suffix,
+        startDate: "2099-01-01",
+        endDate: "2099-12-31",
+      },
+    });
+    cleanup.semesterIds.push(sem.id);
+    const klass = await prisma.class.create({
+      data: { semesterId: sem.id, code: "test-m3-" + suffix, name: "测试班" },
+    });
+    const sessions = await Promise.all(
+      [1, 2].map((lessonNumber) =>
+        prisma.classSession.create({
+          data: {
+            semesterId: sem.id,
+            classId: klass.id,
+            lessonNumber,
+            semesterNumber: 1,
+            date: "2099-05-0" + lessonNumber,
+            code: "test-m3-" + suffix + lessonNumber,
+          },
+        }),
+      ),
+    );
+    const student = await prisma.student.create({
+      data: { name: "张三", studentId: "test-m3-" + suffix, gender: "男" },
+    });
+    cleanup.studentIds.push(student.id);
+    await prisma.studentClassEnrollment.create({
+      data: {
+        studentId: student.id,
+        semesterId: sem.id,
+        classId: klass.id,
+        rosterStatus: "ACTIVE",
+      },
+    });
+    const mat = await seedMaterial("test-m3", suffix);
+    const tag = "test-redox-" + suffix;
+    const [used, fresh, extra] = await Promise.all(
+      ["1", "2", "3"].map((n) => seedQuestion(mat.id, n, "测试氧化还原" + n)),
+    );
+    for (const q of [used, fresh, extra])
+      await prisma.questionAnnotation.createMany({
+        data: [
+          { questionId: q.id, dimension: "capability", tag, source: "teacher" },
+          {
+            questionId: q.id,
+            questionVersionId: q.currentVersionId,
+            dimension: "prerequisite_check",
+            tag: "checked_with_prerequisites",
+            source: "teacher",
+          },
+          {
+            questionId: q.id,
+            questionVersionId: q.currentVersionId,
+            dimension: "prerequisite_knowledge",
+            tag: q === extra ? "电化学" : "氧化还原",
+            source: "teacher",
+          },
+        ],
+      });
+    await recordQuestionResponses([
+      {
+        idempotencyKey: "test-m3-" + suffix,
+        questionId: used.id,
+        studentId: student.id,
+        classId: klass.id,
+        sessionId: sessions[0].id,
+        occurredAt: "2099-05-01",
+        submissionStatus: "submitted",
+        assistLevel: "independent",
+        outcome: "wrong",
+        initialAnswerText: "测试",
+      },
+    ]);
+    const req = {
+      operation: "prepare_lesson",
+      targetSessionId: sessions[1].id,
+      focusTags: [tag],
+      semesterGoal: "掌握氧化还原",
+      materialIds: [mat.id],
+      excludedKnowledgeTags: ["电化学"],
+      targetCount: 2,
+    };
+    const run = (overrides: object = {}) =>
+      runAgentOperation(AgentOperationSchema.parse({ ...req, ...overrides }));
+    await expect(run({ studentIds: ["test-outsider"] })).rejects.toThrow(
+      "本班",
+    );
+    const result = await run();
+    const draft = result.resource as Awaited<
+      ReturnType<
+        typeof import("@/services/lesson-preparation-service").prepareLesson
+      >
+    >;
+    expect(result.state).toBe("needs_attention");
+    expect(draft.proposal.issues).toContain("school_progress_missing");
+    expect(draft.evidence[0].classification).toBe("independent_wrong");
+    expect(draft.proposal.shortfall).toBe(1);
+    expect(draft.proposal.activities[0].question.questionId).toBe(fresh.id);
+    expect(await run({ coveredPrerequisites: [] })).toMatchObject({
+      resource: { proposal: { activities: [], beyondProgress: [fresh.id] } },
+    });
+    expect(
+      await run({ targetCount: 1, coveredPrerequisites: ["氧化还原"] }),
+    ).toMatchObject({ state: "completed" });
+    expect(await run({ omitQuestionIds: [fresh.id] })).toMatchObject({
+      resource: { proposal: { activities: [] } },
+    });
+    expect(
+      await run({ targetCount: 1, schoolProgress: "已学氧化还原" }),
+    ).toMatchObject({ state: "completed" });
+    expect(
+      await prisma.lessonQuestionShortlistItem.count({
+        where: { targetSessionId: req.targetSessionId },
+      }),
+    ).toBe(0);
+    await runAgentOperation(
+      AgentOperationSchema.parse(draft.proposal.activities[0].shortlistRequest),
+    );
+    expect(await run()).toMatchObject({
+      resource: {
+        existing: [
+          { questionId: fresh.id, pinnedVersionId: fresh.currentVersionId },
+        ],
+        proposal: { activities: [] },
+      },
+    });
+    for (const mode of ["student", "teacher"] as const) {
+      const doc = await exportSessionShortlistWord(req.targetSessionId, mode);
+      const xml = execFileSync("python3", [
+        "-c",
+        "import io,sys,zipfile;sys.stdout.buffer.write(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read('word/document.xml'))",
+      ], { input: doc, encoding: "utf8" });
+      expect(xml).toContain("测试氧化还原2");
+      expect(xml.includes("合成解析")).toBe(mode === "teacher");
+    }
+    expect(
+      await prisma.questionUsageRecord.count({
+        where: { questionId: fresh.id },
+      }),
+    ).toBe(0);
   });
 });
