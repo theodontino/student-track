@@ -1,8 +1,10 @@
 import { z } from "zod";
-import { dimensions, type Dimension } from "@/config/evaluation";
-import { buildPopReportDefinition, type StudentPopOverviewProps } from "@/features/b4-ui/StudentPopOverview";
-import { ApiError } from "@/lib/api-errors";
-import type { ActionRef, DimensionEntry, ReportDefinition } from "@/lib/b4-ui/catalog";
+import { dimensions } from "@/config/evaluation";
+import type { StudentPopOverviewProps } from "@/features/b4-ui/StudentPopOverview";
+import { buildPopReportDefinition, type ActionRef, type DimensionEntry, type ReportDefinition } from "@/lib/b4-ui/catalog";
+import { ServiceError } from "@/services/service-error";
+
+type Dimension = (typeof dimensions)[number];
 import { prisma } from "@/lib/prisma";
 import { buildQuestionSemanticIR, type SemanticAssetInfo } from "@/lib/question-bank/semantic-ir";
 import { canonicalSha256 } from "@/services/evaluation/canonical-hash";
@@ -222,7 +224,7 @@ async function runPopStudentLive(
   authorization: B4QueryAuthorization,
 ) {
   if (!authorization.classIds.includes(params.classId) || !authorization.studentIds.includes(params.studentId)) {
-    throw new ApiError("无权访问该学生 POP 范围", 403, "forbidden", false);
+    throw new ServiceError("无权访问该学生 POP 范围", 403);
   }
   const enrollment = await prisma.studentClassEnrollment.findFirst({
     where: {
@@ -238,7 +240,7 @@ async function runPopStudentLive(
     },
   });
   if (!enrollment) {
-    throw new ApiError("未找到该学生在当前学期班级的有效在籍记录", 404, "not_found", false);
+    throw new ServiceError("未找到该学生在当前学期班级的有效在籍记录", 404);
   }
 
   const asOfMs = params.asOf ?? Date.now();
@@ -342,10 +344,10 @@ async function runSelectionToLesson(
 
   if (!authorization.allowTeacherAnswers) {
     const hasRestricted = details.some((d) =>
-      d.appearances.some((a) => a.material?.usageScope === "teacher_only"),
+      d.appearances.some((a) => a.usageScope === "teacher_only"),
     );
     if (hasRestricted) {
-      throw new ApiError("选区包含仅教师可见材料，当前范围无权读取", 403, "forbidden", false);
+      throw new ServiceError("选区包含仅教师可见材料，当前范围无权读取", 403);
     }
   }
 
@@ -363,7 +365,12 @@ async function runSelectionToLesson(
 
   const assets = assetIds.length
     ? await prisma.questionAsset.findMany({
-        where: { id: { in: assetIds } },
+        where: {
+          OR: [
+            { id: { in: assetIds } },
+            { derivedFromAssetId: { in: assetIds }, assetKind: "display_derivative" },
+          ],
+        },
         select: {
           id: true,
           assetKind: true,
@@ -371,24 +378,32 @@ async function runSelectionToLesson(
           width: true,
           height: true,
           derivedFromAssetId: true,
-          derivatives: { select: { id: true, assetKind: true } },
         },
       })
     : [];
 
-  const assetInfos: SemanticAssetInfo[] = assets.map((a) => {
-    const readyDeriv = a.derivatives.find((d) => d.assetKind === "display_derivative");
-    return {
-      id: a.id,
-      assetKind: a.assetKind,
-      mimeType: a.mimeType,
-      width: a.width,
-      height: a.height,
-      derivedFromAssetId: a.derivedFromAssetId,
-      displayDerivativeAssetId: readyDeriv?.id ?? null,
-      displayDerivativeReady: Boolean(readyDeriv),
-    };
-  });
+  const derivativeByParent = new Map<string, string>();
+  for (const a of assets) {
+    if (a.assetKind === "display_derivative" && a.derivedFromAssetId) {
+      derivativeByParent.set(a.derivedFromAssetId, a.id);
+    }
+  }
+
+  const assetInfos: SemanticAssetInfo[] = assets
+    .filter((a) => assetIds.includes(a.id))
+    .map((a) => {
+      const derivId = derivativeByParent.get(a.id) ?? null;
+      return {
+        id: a.id,
+        assetKind: a.assetKind,
+        mimeType: a.mimeType,
+        width: a.width,
+        height: a.height,
+        derivedFromAssetId: a.derivedFromAssetId,
+        displayDerivativeAssetId: derivId,
+        displayDerivativeReady: Boolean(derivId),
+      };
+    });
 
   const first = details[0];
   const firstIr = first

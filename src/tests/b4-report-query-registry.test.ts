@@ -114,6 +114,7 @@ describe("B4-03 Trusted read-only report query registry", () => {
       { queryId: "b4.metrics.overview", params: { semesterId: `${P}sem`, classIds: [`${P}cls-1`] } },
       { classIds: [`${P}cls-1`], studentIds: [`${P}stu-1`] },
     );
+    if (out.queryId !== "b4.metrics.overview") throw new Error("Unexpected queryId");
     expect(parseReportDefinition(out.definition).ok).toBe(true);
     expect(out.metrics.find((m) => m.metricId === "active_students")?.value).toBe(1);
     expect(out.metrics.find((m) => m.metricId === "valid_attempts")?.value).toBe(1);
@@ -152,6 +153,7 @@ describe("B4-03 Trusted read-only report query registry", () => {
       },
       auth,
     );
+    if (out.queryId !== "b4.pop.student_live") throw new Error("Unexpected queryId");
     expect(parseReportDefinition(out.definition).ok).toBe(true);
     expect(out.evidenceStatus).toBe("partial");
     expect(out.replayEligible).toBe(false);

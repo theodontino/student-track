@@ -1,6 +1,8 @@
 "use client";
 
-import { displayDimensionScore, type DimensionEntry, type ReportDefinition } from "@/lib/b4-ui/catalog";
+import { buildPopReportDefinition, displayDimensionScore, type DimensionEntry } from "@/lib/b4-ui/catalog";
+
+export { buildPopReportDefinition };
 
 const STATUS_LABELS: Record<DimensionEntry["status"], string> = {
   published: "有效",
@@ -43,66 +45,6 @@ export type StudentPopOverviewProps = {
   onOpenElementLedger?: () => void;
   onOpenCreditLedger?: () => void;
 };
-
-export function buildPopReportDefinition({
-  student,
-  dimensions,
-  elementPoints,
-  credit,
-  asOf,
-  ruleVersion,
-}: Pick<
-  StudentPopOverviewProps,
-  "student" | "dimensions" | "elementPoints" | "credit" | "asOf" | "ruleVersion"
->): ReportDefinition {
-  if (asOf === undefined || !ruleVersion) throw new Error("POP report requires explicit asOf and ruleVersion");
-  return {
-    id: `pop-${student.id}`,
-    schemaVersion: "1.0",
-    catalogVersion: "st-b4-v1",
-    mode: "live",
-    title: `${student.name} · POP 概览`,
-    layoutSize: "2x2",
-    generationPreference: "auto",
-    queryRef: {
-      queryId: "pop.student.overview",
-      params: { studentId: student.id },
-      asOf,
-      ruleVersion,
-    },
-    actionRefs: [
-      {
-        actionId: "open_student_pop",
-        label: "查看学生完整档案",
-        targetId: student.id,
-        requiresTeacherConfirm: false,
-      },
-    ],
-    components: [
-      {
-        id: `pop-el-${student.id}`,
-        kind: "metric_card",
-        label: "元素分可用余额",
-        value: elementPoints.availableBalance,
-        status: elementPoints.availableBalance === null ? "unknown" : "ok",
-        hint: `累计 ${elementPoints.cumulativeEarned ?? "未知"} · 已清算 ${elementPoints.historicalCleared ?? "未知"}`,
-      },
-      {
-        id: `pop-cr-${student.id}`,
-        kind: "metric_card",
-        label: "当前有效 Credit",
-        value: credit.current === null ? null : Number(credit.current.toFixed(1)),
-        status: credit.current === null ? "unknown" : "ok",
-        hint: `逾期债务 ${credit.overdueDebt ?? "未知"}`,
-      },
-      {
-        id: `pop-dims-${student.id}`,
-        kind: "dimension_grid",
-        dimensions: [...dimensions],
-      },
-    ],
-  };
-}
 
 function DimensionSection({
   title,
