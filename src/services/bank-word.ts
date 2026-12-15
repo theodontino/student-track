@@ -48,6 +48,19 @@ const DISALLOWED_STUDENT_PROMPT_ASSET_KINDS = new Set([
 const UNRESOLVED_FORMULA_PLACEHOLDER_RE = /\[(?:FORMULA|UNRECOVERABLE_FORMULA)\]/i;
 const UNRESOLVED_STUDENT_IMAGE_PLACEHOLDER_RE = /\[(?:IMAGE|原图|SEE_IMAGE|OCR待补)\]/i;
 
+function matchesAssetImageTarget(
+  targetPart: string | null,
+  assetId: string,
+  isOriginal: boolean,
+  totalAssetCount: number,
+): boolean {
+  return (
+    targetPart === assetId ||
+    (isOriginal && targetPart === "original_image") ||
+    (totalAssetCount === 1 && !targetPart)
+  );
+}
+
 function assertVerifiedStudentPromptOriginalAsset(params: {
   assetId: string;
   assetRecord: { id: string; assetKind: string; mimeType: string } | undefined;
@@ -57,9 +70,10 @@ function assertVerifiedStudentPromptOriginalAsset(params: {
     tag: string;
     description: string | null;
   }>;
+  isOriginal: boolean;
   totalAssetCount: number;
 }): void {
-  const { assetId, assetRecord, activeImageAnns, totalAssetCount } = params;
+  const { assetId, assetRecord, activeImageAnns, isOriginal, totalAssetCount } = params;
   if (!assetRecord) {
     throw new ServiceError(`缺少或无效的题图资产: ${assetId}`, 400);
   }
@@ -72,9 +86,7 @@ function assertVerifiedStudentPromptOriginalAsset(params: {
   const teacherAnns = activeImageAnns.filter(
     (a) =>
       a.source === "teacher" &&
-      (a.targetPart === assetId ||
-        a.targetPart === "original_image" ||
-        (totalAssetCount === 1 && !a.targetPart)),
+      matchesAssetImageTarget(a.targetPart, assetId, isOriginal, totalAssetCount),
   );
   const picked = teacherAnns[teacherAnns.length - 1] ?? null;
   if (!picked) {
@@ -229,13 +241,43 @@ export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
         if (mode === "student") {
           continue;
         }
-      } else if (mode === "student" && isOriginal) {
-        assertVerifiedStudentPromptOriginalAsset({
-          assetId: id,
-          assetRecord: assetRecordMap.get(id),
-          activeImageAnns,
-          totalAssetCount: orderedAssetIds.length,
-        });
+      } else if (mode === "student") {
+        // image_semantics verifies diagram readability and clean prompt assets
+        // (blocking response_crop/page_raster/source_material), not automated detection
+        // of handwritten answers on raw scans — teachers verify clean crop quality on confirmation.
+        const assetRecord = assetRecordMap.get(id);
+        if (!assetRecord) {
+          throw new ServiceError(`缺少或无效的题图资产: ${id}`, 400);
+        }
+        if (DISALLOWED_STUDENT_PROMPT_ASSET_KINDS.has(assetRecord.assetKind)) {
+          throw new ServiceError(
+            `学生讲义禁止直接嵌入原卷整页或作答裁剪资产 (${assetRecord.assetKind}): ${id}`,
+            400,
+          );
+        }
+        const matchingImageAnns = activeImageAnns.filter((a) =>
+          matchesAssetImageTarget(
+            a.targetPart,
+            id,
+            isOriginal,
+            orderedAssetIds.length,
+          ),
+        );
+        if (matchingImageAnns.some((a) => a.tag === "unreadable_diagram")) {
+          throw new ServiceError(
+            `题图被标记为不可辨识，无法导出学生讲义: ${id}`,
+            400,
+          );
+        }
+        if (isOriginal || (lesson && assetRecord.assetKind === "question_crop")) {
+          assertVerifiedStudentPromptOriginalAsset({
+            assetId: id,
+            assetRecord,
+            activeImageAnns,
+            isOriginal,
+            totalAssetCount: orderedAssetIds.length,
+          });
+        }
       }
       if (!keys.length) {
         keys.push(id);

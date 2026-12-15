@@ -85,13 +85,18 @@ def _render_cmd(par, s: str, i: int, size: float, bold: bool, sub: bool, sup: bo
         _emit_arrow(par, _ARROW_CMDS[cmd], up, down, size, bold, sub, sup)
     elif cmd in _TEXT_WRAPS:
         inner, j = _read_group(s, j)
-        _emit(par, re.sub(r"\\([{}%&#_$])", r"\1", inner), size, bold or cmd == "textbf", sub, sup)
+        cleaned = re.sub(r"\\([{}%&#_$])", r"\1", inner)
+        if re.search(r"[\\_{}^$]", cleaned):
+            raise _FormulaError(f"unsupported nested syntax inside \\{cmd}")
+        _emit(par, cleaned, size, bold or cmd == "textbf", sub, sup)
     elif cmd in ("frac", "dfrac", "tfrac"):
         num, j = _read_group(s, j); den, j = _read_group(s, j)
+        if re.search(r"\\(?:d|t)?frac\b", num) or re.search(r"\\(?:d|t)?frac\b", den):
+            raise _FormulaError("nested frac unsupported")
         for idx, part in enumerate((num, den)):
             if idx:
                 _emit(par, "/", size, bold, sub, sup)
-            wrap = any(c in part for c in "+- ") and not (part.startswith("(") and part.endswith(")"))
+            wrap = not re.fullmatch(r"\d+(?:\.\d+)?|[A-Za-z]", part.strip())
             if wrap:
                 _emit(par, "(", size, bold, sub, sup)
             _render_math(par, part, size, bold, sub, sup)
@@ -192,6 +197,8 @@ def write_formatted_text(par, text: str, size: float, bold: bool = False, stats:
             if s[i + 1] in (")", "]"):
                 stats.setdefault("unrendered_formulas", []).append(s[i:i + 20]); return
             buf.append("$"); i += 2
+        elif (m := re.match(r"\\[A-Za-z]+", s[i:])):
+            stats.setdefault("unrendered_formulas", []).append(m.group(0)); return
         else:
             buf.append(s[i]); i += 1
     if buf:

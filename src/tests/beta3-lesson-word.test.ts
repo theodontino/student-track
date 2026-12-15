@@ -340,4 +340,149 @@ describe("M3 lesson Word", () => {
       targets: [{ questionId: qCorrupt.id, versionId: qCorrupt.versions[0]!.id }],
     })).rejects.toMatchObject({ status: 400 });
   });
+
+  it("rejects bare LaTeX commands outside $ delimiters", async () => {
+    const qBare = await prisma.question.create({
+      data: {
+        versions: { create: {
+          versionNumber: 1, changeKind: "initial_capture", createdBy: "teacher",
+          stemText: "写出 \\ce{H2SO4} 与铜反应的方程式",
+        } },
+      },
+      include: { versions: true },
+    });
+    cleanup.questionIds.push(qBare.id);
+    await expect(bankWordForTargets({
+      mode: "student",
+      lesson: singleLesson,
+      targets: [{ questionId: qBare.id, versionId: qBare.versions[0]!.id }],
+    })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("renders \\frac{1}{2x} as 1/(2x) and rejects nested frac", async () => {
+    const qFrac = await prisma.question.create({
+      data: {
+        versions: { create: {
+          versionNumber: 1, changeKind: "initial_capture", createdBy: "teacher",
+          stemText: "浓度计算：$\\frac{1}{2x}$ 与 $\\frac{a}{b}$",
+        } },
+      },
+      include: { versions: true },
+    });
+    cleanup.questionIds.push(qFrac.id);
+    const docx = await bankWordForTargets({
+      mode: "student",
+      lesson: singleLesson,
+      targets: [{ questionId: qFrac.id, versionId: qFrac.versions[0]!.id }],
+    });
+    const text = paragraphs(docx).join("\n");
+    expect(text).toContain("1/(2x)");
+    expect(text).toContain("a/b");
+
+    const qNested = await prisma.question.create({
+      data: {
+        versions: { create: {
+          versionNumber: 1, changeKind: "initial_capture", createdBy: "teacher",
+          stemText: "繁分式：$\\frac{a}{\\frac{b}{c}}$",
+        } },
+      },
+      include: { versions: true },
+    });
+    cleanup.questionIds.push(qNested.id);
+    await expect(bankWordForTargets({
+      mode: "student",
+      lesson: singleLesson,
+      targets: [{ questionId: qNested.id, versionId: qNested.versions[0]!.id }],
+    })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("rejects nested syntax inside text/mathrm wrappers while allowing plain \\text{浓}", async () => {
+    const qAllowed = await prisma.question.create({
+      data: {
+        versions: { create: {
+          versionNumber: 1, changeKind: "initial_capture", createdBy: "teacher",
+          stemText: "试剂：$H_2SO_4(\\text{浓})$",
+        } },
+      },
+      include: { versions: true },
+    });
+    cleanup.questionIds.push(qAllowed.id);
+    const docx = await bankWordForTargets({
+      mode: "student",
+      lesson: singleLesson,
+      targets: [{ questionId: qAllowed.id, versionId: qAllowed.versions[0]!.id }],
+    });
+    expect(paragraphs(docx).join("\n")).toContain("(浓)");
+
+    for (const badFormula of ["$\\mathrm{H_2SO_4}$", "$\\text{\\unknown}$", "$\\text{a^2}$"]) {
+      const qBad = await prisma.question.create({
+        data: {
+          versions: { create: {
+            versionNumber: 1, changeKind: "initial_capture", createdBy: "teacher",
+            stemText: `非法嵌套：${badFormula}`,
+          } },
+        },
+        include: { versions: true },
+      });
+      cleanup.questionIds.push(qBad.id);
+      await expect(bankWordForTargets({
+        mode: "student",
+        lesson: singleLesson,
+        targets: [{ questionId: qBad.id, versionId: qBad.versions[0]!.id }],
+      })).rejects.toMatchObject({ status: 400 });
+    }
+  });
+
+  it("rejects disallowed asset kinds and unreadable_diagram in non-original diagramAssetIds", async () => {
+    for (const kind of ["page_raster", "source_material", "response_crop"] as const) {
+      const asset = await storeQuestionAsset(await makePngBuffer(), kind, "image/png");
+      cleanup.assetIds.push(asset.id);
+      const q = await prisma.question.create({
+        data: {
+          versions: { create: {
+            versionNumber: 1, changeKind: "initial_capture", createdBy: "teacher",
+            stemText: "根据图示判断：",
+            diagramAssetIdsJson: JSON.stringify([asset.id]),
+          } },
+        },
+        include: { versions: true },
+      });
+      cleanup.questionIds.push(q.id);
+      await expect(bankWordForTargets({
+        mode: "student",
+        lesson: singleLesson,
+        targets: [{ questionId: q.id, versionId: q.versions[0]!.id }],
+      })).rejects.toMatchObject({ status: 400 });
+    }
+
+    const diagram = await storeQuestionAsset(await makePngBuffer(), "diagram_crop", "image/png");
+    cleanup.assetIds.push(diagram.id);
+    const qUnreadable = await prisma.question.create({
+      data: {
+        versions: { create: {
+          versionNumber: 1, changeKind: "initial_capture", createdBy: "teacher",
+          stemText: "观察装置图：",
+          diagramAssetIdsJson: JSON.stringify([diagram.id]),
+        } },
+      },
+      include: { versions: true },
+    });
+    cleanup.questionIds.push(qUnreadable.id);
+    await prisma.questionAnnotation.create({
+      data: {
+        questionId: qUnreadable.id,
+        questionVersionId: qUnreadable.versions[0]!.id,
+        dimension: "image_semantics",
+        tag: "unreadable_diagram",
+        targetPart: diagram.id,
+        source: "teacher",
+        isActive: true,
+      },
+    });
+    await expect(bankWordForTargets({
+      mode: "student",
+      lesson: singleLesson,
+      targets: [{ questionId: qUnreadable.id, versionId: qUnreadable.versions[0]!.id }],
+    })).rejects.toMatchObject({ status: 400 });
+  });
 });
