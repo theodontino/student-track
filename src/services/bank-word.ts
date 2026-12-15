@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { z } from "zod";
-import {detectStudentAnswerLeakMarkers} from "@/lib/question-bank/paper-parser";
+import type { QuestionVersionDto } from "@/lib/contracts/question-bank";
+import { detectStudentAnswerLeakMarkers } from "@/lib/question-bank/paper-parser";
+import { isImageBasedPrompt } from "@/lib/question-bank/semantic-ir";
 import { prisma } from "@/lib/prisma";
 import {
   ensureBmpDisplayDerivative,
@@ -37,6 +39,72 @@ const BankWordTargetsSchema = z.object({
   ({ targets, lesson }) => !lesson || targets.length === lesson.activities.length,
   { message: "教学环节必须与导出题目逐一对应", path: ["lesson", "activities"] },
 );
+
+const DISALLOWED_STUDENT_PROMPT_ASSET_KINDS = new Set([
+  "response_crop",
+  "page_raster",
+  "source_material",
+]);
+const UNRESOLVED_FORMULA_PLACEHOLDER_RE = /\[(?:FORMULA|UNRECOVERABLE_FORMULA)\]/i;
+const UNRESOLVED_STUDENT_IMAGE_PLACEHOLDER_RE = /\[(?:IMAGE|原图|SEE_IMAGE|OCR待补)\]/i;
+
+function assertVerifiedStudentPromptOriginalAsset(params: {
+  assetId: string;
+  assetRecord: { id: string; assetKind: string; mimeType: string } | undefined;
+  activeImageAnns: Array<{
+    targetPart: string | null;
+    source: string;
+    tag: string;
+    description: string | null;
+  }>;
+  totalAssetCount: number;
+}): void {
+  const { assetId, assetRecord, activeImageAnns, totalAssetCount } = params;
+  if (!assetRecord) {
+    throw new ServiceError(`缺少或无效的题图资产: ${assetId}`, 400);
+  }
+  if (DISALLOWED_STUDENT_PROMPT_ASSET_KINDS.has(assetRecord.assetKind)) {
+    throw new ServiceError(
+      `学生讲义禁止直接嵌入原卷整页或作答裁剪资产 (${assetRecord.assetKind}): ${assetId}`,
+      400,
+    );
+  }
+  const teacherAnns = activeImageAnns.filter(
+    (a) =>
+      a.source === "teacher" &&
+      (a.targetPart === assetId ||
+        a.targetPart === "original_image" ||
+        (totalAssetCount === 1 && !a.targetPart)),
+  );
+  const picked = teacherAnns[teacherAnns.length - 1] ?? null;
+  if (!picked) {
+    throw new ServiceError(
+      `学生讲义所需题图缺少教师核验的图意标注: ${assetId}`,
+      400,
+    );
+  }
+  if (picked.tag === "unreadable_diagram") {
+    throw new ServiceError(
+      `题图被标记为不可辨识，无法导出学生讲义: ${assetId}`,
+      400,
+    );
+  }
+  if (picked.tag === "verified_diagram") {
+    if (!picked.description?.trim()) {
+      throw new ServiceError(
+        `教师已核验题图缺少图意描述，无法导出学生讲义: ${assetId}`,
+        400,
+      );
+    }
+    return;
+  }
+  if (picked.tag !== "decorative_diagram") {
+    throw new ServiceError(
+      `学生讲义所需题图标注状态无效 (${picked.tag}): ${assetId}`,
+      400,
+    );
+  }
+}
 
 async function loadQuestionImageAsset(assetId: string): Promise<Buffer> {
   try {
@@ -110,30 +178,97 @@ export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
       entry?.imagesJson || "[]",
     );
     let stem = [v.sharedStemText, v.stemText].filter(Boolean).join("\n");
+    const parsedOptions: string[] = JSON.parse(v.optionsJson);
+    const vDto: QuestionVersionDto = {
+      id: v.id,
+      questionId: v.questionId,
+      versionNumber: v.versionNumber,
+      changeKind: v.changeKind as QuestionVersionDto["changeKind"],
+      sharedStemText: v.sharedStemText,
+      stemText: v.stemText,
+      options: parsedOptions,
+      answerText: v.answerText,
+      analysisText: v.analysisText,
+      analysisStatus: v.analysisStatus as QuestionVersionDto["analysisStatus"],
+      originalImageAssetId: v.originalImageAssetId,
+      diagramAssetIds: diagrams,
+      createdBy: v.createdBy as QuestionVersionDto["createdBy"],
+      changeNote: v.changeNote,
+      createdAt: v.createdAt.toISOString(),
+    };
+    const imagePrompt = isImageBasedPrompt(vDto);
+    const [activeImageAnns, assetRecords] = await Promise.all([
+      prisma.questionAnnotation.findMany({
+        where: {
+          questionVersionId: v.id,
+          dimension: "image_semantics",
+          isActive: true,
+        },
+        orderBy: { createdAt: "asc" },
+        select: {
+          targetPart: true,
+          source: true,
+          tag: true,
+          description: true,
+        },
+      }),
+      orderedAssetIds.length > 0
+        ? prisma.questionAsset.findMany({
+            where: { id: { in: orderedAssetIds } },
+            select: { id: true, assetKind: true, mimeType: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const assetRecordMap = new Map(assetRecords.map((a) => [a.id, a]));
     for (const id of orderedAssetIds) {
       const keys = refs.filter((r) => r.id === id).map((r) => r.ref);
       const isRequiredDiagram = diagramSet.has(id);
-      if (!keys.length) {
-        if (
-          id === v.originalImageAssetId &&
-          !isRequiredDiagram &&
-          mode === "student" &&
-          (entry || lesson)
-        ) {
+      const isOriginal = id === v.originalImageAssetId;
+      const keysReferencedInStem = keys.some((k) => stem.includes(k));
+      if (isOriginal && !isRequiredDiagram && !imagePrompt && !keysReferencedInStem) {
+        if (mode === "student") {
           continue;
         }
+      } else if (mode === "student" && isOriginal) {
+        assertVerifiedStudentPromptOriginalAsset({
+          assetId: id,
+          assetRecord: assetRecordMap.get(id),
+          activeImageAnns,
+          totalAssetCount: orderedAssetIds.length,
+        });
+      }
+      if (!keys.length) {
         keys.push(id);
-        stem += "\n![](" + id + ")";
+        const replaced = imagePrompt
+          ? stem.replace(/\[(?:IMAGE|原图|SEE_IMAGE)\]/gi, `![](${id})`)
+          : stem;
+        stem = replaced !== stem ? replaced : `${stem}\n![](${id})`;
       }
       const buffer = await loadQuestionImageAsset(id);
       size += buffer.length * keys.length;
       if (size > 40000000) throw new ServiceError("请分批导出", 400);
       for (const key of keys) images[key] = buffer.toString("base64");
     }
-    const options = JSON.parse(v.optionsJson).map((text: string) => {
+    const options = parsedOptions.map((text: string) => {
       const m = text.match(/^([A-Za-z])[.．、]\s*([\s\S]*)$/);
       return { key: m?.[1] || "", text: m?.[2] || text };
     });
+    const visibleStemAndOptions = [
+      ...(lesson ? [lesson.title, ...(mode === "teacher" ? [lesson.goal] : [])] : []),
+      stem,
+      ...options.map((o: { text: string }) => o.text),
+    ].join("\n");
+    if ((mode === "student" || lesson) && UNRESOLVED_FORMULA_PLACEHOLDER_RE.test(visibleStemAndOptions)) {
+      throw new ServiceError("题目包含未识别公式占位符，无法导出 Word", 400);
+    }
+    if (
+      mode === "student" &&
+      UNRESOLVED_STUDENT_IMAGE_PLACEHOLDER_RE.test(
+        [lesson?.title || "", stem, ...options.map((o: { text: string }) => o.text)].join("\n"),
+      )
+    ) {
+      throw new ServiceError("学生讲义仍含未解析图片或待补占位符，无法导出 Word", 400);
+    }
     if(lesson&&mode==="student"){
       const visible=[lesson.title,stem,...options.map((o:{text:string})=>o.text),raw.q_type||""].join("\n");
       if(detectStudentAnswerLeakMarkers(visible).length||/【(?:参考答案|答案|解析|教师批注|学生姓名|教师提示)】/.test(visible))throw new ServiceError("学生材料疑含答案或私人批注，请检查题面和标题",400);
@@ -152,17 +287,27 @@ export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
     const child = spawn(
       "python3",
       [path.join(process.cwd(), "scripts/bank-word.py")],
-      { timeout: 60000, stdio: ["pipe", "pipe", "ignore"] },
+      { timeout: 60000, stdio: ["pipe", "pipe", "pipe"] },
     );
     const buffers: Buffer[] = [];
+    const errBuffers: Buffer[] = [];
     child.stdout.on("data", (b) => buffers.push(b));
+    child.stderr.on("data", (b) => errBuffers.push(b));
     child.on("error", reject);
-    child.stdin.on("error", reject);
-    child.on("close", (code) =>
-      code === 0
-        ? resolve(Buffer.concat(buffers))
-        : reject(Error("Word export failed")),
-    );
+    child.stdin.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code !== "EPIPE") reject(err);
+    });
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve(Buffer.concat(buffers));
+        return;
+      }
+      const rawErr = Buffer.concat(errBuffers).toString("utf8").trim();
+      const stderrSummary =
+        rawErr.split(/\r?\n/).filter(Boolean).pop()?.slice(0, 300) ||
+        `exit=${code ?? "unknown"}`;
+      reject(new ServiceError(`Word 导出失败（不可交付）: ${stderrSummary}`, 400));
+    });
     // Keep teacher-only lesson fields out of the student renderer entirely.
     const visibleLesson = lesson && mode === "student" ? { title: lesson.title } : lesson;
     child.stdin.end(JSON.stringify({ mode, items, lesson: visibleLesson }));

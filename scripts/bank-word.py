@@ -2,12 +2,19 @@
 from __future__ import annotations
 import base64, json, re, sys
 from io import BytesIO
+from pathlib import Path
 from typing import Optional
 from docx import Document
 from docx.text.paragraph import Paragraph
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Mm, Pt, RGBColor
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from bank_word_formula import write_formatted_text
 MAX_IMG_WIDTH_CM = 13.5   # A4 版心约 17cm，留出边距与装订位
 MAX_IMG_HEIGHT_CM = 16.0
 SCREEN_DPI = 96.0         # PNG 无 dpi 信息时按屏幕 96dpi 折算物理尺寸
@@ -73,13 +80,13 @@ def _write_plain(par, text: str, size: float, bold: bool = False) -> None:
 
 
 def _write_rich(par, text: str, size: float, bold: bool, stats: dict) -> None:
-    """把 Markdown 图片标记就地换成真实位图；同一张图在本题内只嵌一次。"""
+    """把 Markdown 图片标记就地换成真实位图，并把公式转为 Word 上下标/符号；同一张图在本题内只嵌一次。"""
     pos = 0
     for m in IMG_RE.finditer(text or ""):
-        _write_plain(par, text[pos:m.start()], size, bold)
+        write_formatted_text(par, text[pos:m.start()], size, bold, stats)
         _embed_image(par, m.group(1), stats)
         pos = m.end()
-    _write_plain(par, text[pos:], size, bold)
+    write_formatted_text(par, text[pos:], size, bold, stats)
 
 
 def _embed_image(par, rel: str, stats: dict) -> None:
@@ -115,11 +122,16 @@ def _lesson_stem(doc, stem, stats):
             table = doc.add_table(rows=0, cols=len(rows[0]))
             table.style = "Table Grid"
             for index, values in enumerate([rows[0], *rows[2:]]):
-                for cell, value in zip(table.add_row().cells, values):
+                row = table.add_row()
+                tr_pr = row._tr.get_or_add_trPr()
+                tr_pr.append(OxmlElement("w:cantSplit"))
+                if index == 0:
+                    tr_pr.append(OxmlElement("w:tblHeader"))
+                for cell, value in zip(row.cells, values):
                     par = cell.paragraphs[0]
                     par.paragraph_format.keep_with_next = True
                     par.paragraph_format.space_after = Pt(2)
-                    _write_plain(par, value, 10, index == 0)
+                    _write_rich(par, value, 10, index == 0, stats)
         else:
             end = max(pos + 1, end)
             par = doc.add_paragraph()
@@ -217,8 +229,14 @@ for n, q in enumerate(data["items"], 1):
     if lesson and mode == "teacher":
         q = {**q, "activity": lesson["activities"][n - 1]}
     images = q["images"]
-    stats = {"embedded": set(), "missing": []}
+    stats = {"embedded": set(), "missing": [], "unrendered_formulas": []}
     _question_block(doc, q, n, mode, stats, bool(lesson))
-    if stats["missing"]:
-        raise ValueError("missing diagram")
+    if stats["missing"] or stats.get("unrendered_formulas"):
+        parts = []
+        if stats["missing"]:
+            parts.append(f"missing/corrupt images: {', '.join(stats['missing'])}")
+        if stats.get("unrendered_formulas"):
+            parts.append(f"unrendered formulas: {', '.join(stats['unrendered_formulas'])}")
+        sys.stderr.write(f"Question {n}: " + "; ".join(parts) + "\n")
+        sys.exit(1)
 doc.save(sys.stdout.buffer)
