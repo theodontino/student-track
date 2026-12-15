@@ -564,12 +564,12 @@ npm run -s bank shortlist-word student shortlist.docx "$SESSION_ID"
 题库资产包导出、校验与空白库恢复可使用 `npm run -s bank:bundle`：
 
 ```sh
-npm run -s bank:bundle -- export /path/to/bundle-dir [--question-ids id1,id2]
+npm run -s bank:bundle -- export /path/to/bundle-dir [--mode shareable_approved|private_local_backup|authorized_student_subset] [--question-ids id1,id2] [--authorized-student-ids s1,s2]
 npm run -s bank:bundle -- verify /path/to/bundle-dir
 DATABASE_URL=file:/path/to/empty.db STUDENT_TRACK_MEDIA_ROOT=/path/to/student-media npm run -s bank:bundle -- restore /path/to/bundle-dir
 ```
 
-`export` 默认生成去学生身份的可分享包（`shareable_no_student_data`，剔除学生档案、作答、课次选集、用量 `sessionId` 及 `response_crop`）；`verify` 逐文件核对 `manifest.json` 路径边界与 SHA-256 校验和；`restore` 先执行完整校验，发现缺失或损坏文件时直接列出 `assetId` 与 `relativePath` 并拒绝写库，校验通过后幂等恢复媒体与数据库记录。
+`export` 支持三种显式模式，默认 `shareable_approved`：仅导出 `usageScope` 明确核准可分享（`shareable` / `public` / `open_teaching` / `team_shared`）的材料与完全出自核准材料的题目，剥离 `originNote`、`pagesJson`、`page_raster`、`sessionId`、学生档案、作答与选集，未核准（如 `private_teaching`）条目进入 `heldForManualReview` 并在全部挂起时 fail closed；`private_local_backup` 明确标记为本地私有迁移备份（保留全部本地材料、原始图片、`originNote` 与 `pagesJson`，剔除学生作答与 `response_crop`）；`authorized_student_subset` 需显式传入 `authorizedStudentIds` 才导出对应授权学生数据。`verify` 核对 `manifest.json` 路径边界、SHA-256 校验和及隐私模式策略违规（`policyViolations`）；`restore` 先执行完整校验，发现缺失、损坏或策略违规时直接列出明细并拒绝写库，校验通过后幂等恢复媒体与数据库记录。
 
 首次整库合并时，在前述 --apply 命令后加 --merge 可保留未拆题材料及原始题目记录。仅在首次迁移阶段使用，不用它同步人工修订。另有 Sprint 0 数据时，先运行 node --import tsx scripts/bank-sprint.ts "$SOURCE_ROOT" 预览，核对后追加 --apply。仅导入已启用且原卷已在 ST 中的记录。
 

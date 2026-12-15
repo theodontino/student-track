@@ -13,6 +13,7 @@ import {
   exportQuestionBankBundle,
   QuestionBankBundleVerificationError,
   restoreQuestionBankBundle,
+  ShareableExportBlockedError,
   verifyQuestionBankBundle,
 } from "@/services/question-asset-bundle-service";
 import { storeQuestionAsset } from "@/services/question-asset-storage";
@@ -161,6 +162,8 @@ async function seedM22RichWorkspace() {
       fileAssetId: pdfAsset.id,
       mimeType: "application/pdf",
       pageCount: 1,
+      usageScope: "private_teaching",
+      originNote: "私教备注-李老师私有档案",
       pagesJson: JSON.stringify({
         version: 1,
         needsManualRegion: false,
@@ -363,26 +366,164 @@ async function seedM22RichWorkspace() {
 }
 
 describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB restore", () => {
-  it("enforces privacy guard on default shareable export (zero student/response/session leaks)", async () => {
+  it("enforces shareable_approved policy (holds private_teaching, strips originNote/pagesJson/page_raster, fails closed on tamper)", async () => {
     const ws = await seedM22RichWorkspace();
-    const bundleDir = path.join(await makeTempDir("m22-bundle-priv-"), "bundle");
 
+    // When only private_teaching materials exist, default shareable_approved export fails closed with heldForManualReview
+    const blockedDir = path.join(await makeTempDir("m22-bundle-blocked-"), "bundle");
+    let blockedErr: unknown;
+    try {
+      await exportQuestionBankBundle({
+        targetDir: blockedDir,
+        questionIds: [ws.parentQ.id, ws.adaptedQ.id, ws.excludedQ.id],
+      });
+    } catch (error) {
+      blockedErr = error;
+    }
+    expect(blockedErr).toBeInstanceOf(ShareableExportBlockedError);
+    const blocked = blockedErr as ShareableExportBlockedError;
+    expect(blocked.heldForManualReview.materials.map((m) => m.id)).toContain(ws.material.id);
+    expect(blocked.heldForManualReview.questions.map((q) => q.id)).toEqual(
+      expect.arrayContaining([ws.parentQ.id, ws.adaptedQ.id, ws.excludedQ.id]),
+    );
+    await expect(fs.stat(path.join(blockedDir, "manifest.json"))).rejects.toThrow();
+
+    // Add one explicitly approved shareable material + share-only question + mixed-appearance question
+    const sharePdfBytes = Buffer.from(`%PDF-1.4 shareable-${ws.suffix}`);
+    const sharePdfAsset = await storeQuestionAsset(sharePdfBytes, "source_material", "application/pdf");
+    const sharePageBytes = await makePng(230, 230, 230, 36, 36);
+    const sharePageAsset = await storeQuestionAsset(sharePageBytes, "page_raster", "image/png");
+    const shareCropBytes = await makePng(80, 180, 140, 28, 22);
+    const shareCropAsset = await storeQuestionAsset(shareCropBytes, "question_crop", "image/png");
+    cleanup.assetIds.push(sharePdfAsset.id, sharePageAsset.id, shareCropAsset.id);
+
+    const shareMaterial = await prisma.sourceMaterial.create({
+      data: {
+        sha256: createHash("sha256").update(sharePdfBytes).digest("hex"),
+        title: `公开教研卷-${ws.suffix}`,
+        sourceKind: "pdf",
+        fileAssetId: sharePdfAsset.id,
+        mimeType: "application/pdf",
+        pageCount: 1,
+        usageScope: "shareable",
+        originNote: "个人整理备注-王老师",
+        pagesJson: JSON.stringify({
+          version: 1,
+          pageRasterAssetIds: [sharePageAsset.id],
+          embeddedImageAssetMap: { "fig-s": ws.diagramAsset.id },
+        }),
+      },
+    });
+    cleanup.materialIds.push(shareMaterial.id);
+
+    const shareQ = await prisma.question.create({
+      data: { subject: "chemistry", level: "L2", analysisStatus: "complete" },
+    });
+    const shareV1 = await prisma.questionVersion.create({
+      data: {
+        questionId: shareQ.id,
+        versionNumber: 1,
+        changeKind: "initial_capture",
+        stemText: "公开核准题：氯化铁溶液水解平衡移动分析。",
+        optionsJson: "[]",
+        answerText: "升温促进水解",
+        analysisText: "盐类水解吸热",
+        originalImageAssetId: shareCropAsset.id,
+        diagramAssetIdsJson: JSON.stringify([ws.diagramAsset.id]),
+        createdBy: "teacher",
+      },
+    });
+    await prisma.question.update({ where: { id: shareQ.id }, data: { currentVersionId: shareV1.id } });
+    await prisma.questionSourceAppearance.create({
+      data: {
+        materialId: shareMaterial.id,
+        questionId: shareQ.id,
+        locatorFingerprint: `m22-share-${ws.suffix}`,
+        questionNo: "1",
+        pageStart: 1,
+        pageEnd: 1,
+        regionsJson: JSON.stringify([{ page: 1, x: 5, y: 5, w: 20, h: 20 }]),
+      },
+    });
+    await prisma.questionUsageRecord.create({
+      data: {
+        questionId: shareQ.id,
+        questionVersionId: shareV1.id,
+        sessionId: ws.pastSession.id,
+        usageKind: "taught",
+        occurredAt: "2099-06-01",
+      },
+    });
+
+    const mixedQ = await prisma.question.create({
+      data: { subject: "chemistry", level: "L2", analysisStatus: "complete" },
+    });
+    const mixedV1 = await prisma.questionVersion.create({
+      data: {
+        questionId: mixedQ.id,
+        versionNumber: 1,
+        changeKind: "initial_capture",
+        stemText: "跨私教与公开卷的混合出处题",
+        optionsJson: "[]",
+        createdBy: "teacher",
+      },
+    });
+    await prisma.question.update({ where: { id: mixedQ.id }, data: { currentVersionId: mixedV1.id } });
+    await prisma.questionSourceAppearance.createMany({
+      data: [
+        {
+          materialId: shareMaterial.id,
+          questionId: mixedQ.id,
+          locatorFingerprint: `m22-mixed-share-${ws.suffix}`,
+          questionNo: "2",
+          pageStart: 1,
+          pageEnd: 1,
+          regionsJson: "[]",
+        },
+        {
+          materialId: ws.material.id,
+          questionId: mixedQ.id,
+          locatorFingerprint: `m22-mixed-priv-${ws.suffix}`,
+          questionNo: "9",
+          pageStart: 1,
+          pageEnd: 1,
+          regionsJson: "[]",
+        },
+      ],
+    });
+    cleanup.questionIds.push(shareQ.id, mixedQ.id);
+
+    const bundleDir = path.join(await makeTempDir("m22-bundle-priv-"), "bundle");
     const exported = await exportQuestionBankBundle({
       targetDir: bundleDir,
-      questionIds: [ws.parentQ.id, ws.adaptedQ.id, ws.excludedQ.id],
+      questionIds: [ws.parentQ.id, ws.adaptedQ.id, ws.excludedQ.id, shareQ.id, mixedQ.id],
     });
 
     expect(exported.manifest.format).toBe("st.question-bank-bundle.v1");
-    expect(exported.manifest.privacyMode).toBe("shareable_no_student_data");
+    expect(exported.manifest.privacyMode).toBe("shareable_approved");
+    expect(exported.manifest.counts.sourceMaterials).toBe(1);
+    expect(exported.manifest.counts.questions).toBe(1);
     expect(exported.manifest.counts.students).toBe(0);
     expect(exported.manifest.counts.studentQuestionResponses).toBe(0);
     expect(exported.manifest.counts.lessonQuestionShortlistItems).toBe(0);
     expect(exported.manifest.counts.classes).toBe(0);
     expect(exported.manifest.counts.classSessions).toBe(0);
+    expect(exported.heldForManualReview.materials.map((m) => m.id)).toEqual([ws.material.id]);
+    expect(exported.heldForManualReview.questions.map((q) => q.id).sort()).toEqual(
+      [ws.parentQ.id, ws.adaptedQ.id, ws.excludedQ.id, mixedQ.id].sort(),
+    );
 
     const manifestRaw = await fs.readFile(path.join(bundleDir, "manifest.json"), "utf8");
     const recordsRaw = await fs.readFile(path.join(bundleDir, "records.json"), "utf8");
     for (const forbidden of [
+      ws.material.id,
+      ws.material.title,
+      "私教备注-李老师私有档案",
+      "个人整理备注-王老师",
+      ws.pdfAsset.id,
+      ws.pageAsset.id,
+      sharePageAsset.id,
+      "page_raster",
       ws.stu1.name,
       ws.stu2.name,
       ws.stu1.id,
@@ -396,26 +537,127 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
       ws.stu2AssetId,
       ws.pastSession.id,
       ws.futureSession.id,
+      mixedQ.id,
     ]) {
       expect(manifestRaw).not.toContain(forbidden);
       expect(recordsRaw).not.toContain(forbidden);
     }
 
     const records = JSON.parse(recordsRaw) as {
+      sourceMaterials: Array<{ id: string; usageScope: string; originNote: string | null; pagesJson: string }>;
+      questions: Array<{ id: string }>;
       questionUsageRecords: Array<{ sessionId: string | null }>;
       students: unknown[];
       studentQuestionResponses: unknown[];
       lessonQuestionShortlistItems: unknown[];
-      assets: Array<{ assetKind: string }>;
+      assets: Array<{ id: string; assetKind: string }>;
     };
+    expect(records.sourceMaterials).toHaveLength(1);
+    expect(records.sourceMaterials[0]).toMatchObject({
+      id: shareMaterial.id,
+      usageScope: "shareable",
+      originNote: null,
+      pagesJson: "[]",
+    });
+    expect(records.questions.map((q) => q.id)).toEqual([shareQ.id]);
     expect(records.students).toEqual([]);
     expect(records.studentQuestionResponses).toEqual([]);
     expect(records.lessonQuestionShortlistItems).toEqual([]);
-    expect(records.questionUsageRecords.length).toBeGreaterThan(0);
+    expect(records.questionUsageRecords.length).toBe(1);
     expect(records.questionUsageRecords.every((u) => u.sessionId === null)).toBe(true);
-    expect(records.assets.some((a) => a.assetKind === "response_crop")).toBe(false);
+    expect(records.assets.map((a) => a.assetKind).sort()).toEqual([
+      "diagram_crop",
+      "question_crop",
+      "source_material",
+    ]);
 
-    // Reject shortlist without authorized student export
+    const cleanVerify = await verifyQuestionBankBundle(bundleDir);
+    expect(cleanVerify.ok).toBe(true);
+    expect(cleanVerify.policyViolations).toEqual([]);
+
+    // Tampering a shareable_approved bundle to inject private_teaching, response_crop, or StudentQuestionResponse fails closed
+    const tamperDir = path.join(await makeTempDir("m22-tamper-"), "bundle");
+    await fs.cp(bundleDir, tamperDir, { recursive: true });
+    const tamperedRecords = JSON.parse(await fs.readFile(path.join(tamperDir, "records.json"), "utf8")) as Record<string, unknown>;
+    (tamperedRecords.sourceMaterials as Array<Record<string, unknown>>)[0]!.usageScope = "private_teaching";
+    (tamperedRecords.sourceMaterials as Array<Record<string, unknown>>)[0]!.originNote = "注入私有备注";
+    (tamperedRecords.sourceMaterials as Array<Record<string, unknown>>)[0]!.pagesJson = '{"pages":[1]}';
+    (tamperedRecords.questionUsageRecords as Array<Record<string, unknown>>)[0]!.sessionId = ws.pastSession.id;
+    (tamperedRecords.assets as Array<Record<string, unknown>>).push({
+      id: "tamper-resp-asset",
+      assetKind: "response_crop",
+      mimeType: "image/png",
+      sizeBytes: 10,
+      width: 10,
+      height: 10,
+      sha256: "a".repeat(64),
+      relativeLocator: "question-assets/tamper.png",
+      createdAt: new Date().toISOString(),
+    });
+    (tamperedRecords.studentQuestionResponses as Array<Record<string, unknown>>).push({
+      id: "tamper-resp",
+      requestHash: null,
+      idempotencyKey: "tamper-key",
+      questionId: shareQ.id,
+      questionVersionId: shareV1.id,
+      sourceAppearanceId: null,
+      studentId: ws.stu1.id,
+      classId: null,
+      sessionId: null,
+      occurredAt: "2099-06-01",
+      submissionStatus: "submitted",
+      assistLevel: "independent",
+      outcome: "correct",
+      classification: "independent_correct",
+      initialAnswerText: "注入作答",
+      initialImageAssetId: null,
+      initialLocatorJson: null,
+      promptsJson: "[]",
+      revisedAnswerText: null,
+      revisedImageAssetId: null,
+      score: null,
+      maxScore: null,
+      aiDiagnosisJson: null,
+      teacherComment: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await fs.writeFile(path.join(tamperDir, "records.json"), JSON.stringify(tamperedRecords, null, 2));
+
+    const tamperVerify = await verifyQuestionBankBundle(tamperDir);
+    expect(tamperVerify.ok).toBe(false);
+    expect(tamperVerify.policyViolations.map((v) => v.reason)).toEqual(
+      expect.arrayContaining([
+        "unapproved_material_usage_scope",
+        "non_null_origin_note",
+        "non_empty_pages_json",
+        "student_response_asset",
+        "student_response_records_present",
+        "usage_session_id_present",
+      ]),
+    );
+
+    const emptyTamper = await createEmptyMigratedDb("m22-tamper-db-");
+    try {
+      await expect(
+        restoreQuestionBankBundle({
+          bundleDir: tamperDir,
+          mediaRoot: emptyTamper.mediaRoot,
+          prismaClient: emptyTamper.prismaClient,
+        }),
+      ).rejects.toBeInstanceOf(QuestionBankBundleVerificationError);
+      expect(await emptyTamper.prismaClient.question.count()).toBe(0);
+      expect(await emptyTamper.prismaClient.sourceMaterial.count()).toBe(0);
+    } finally {
+      await emptyTamper.prismaClient.$disconnect();
+    }
+
+    // Legacy privacyMode is rejected
+    const legacyManifest = { ...exported.manifest, privacyMode: "shareable_no_student_data" };
+    await fs.writeFile(path.join(tamperDir, "manifest.json"), JSON.stringify(legacyManifest, null, 2));
+    await expect(verifyQuestionBankBundle(tamperDir)).rejects.toThrow();
+
+    // Reject shortlist without authorized_student_subset export
     await expect(
       exportQuestionBankBundle({
         targetDir: path.join(await makeTempDir("m22-sl-reject-"), "bundle"),
@@ -423,7 +665,7 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
       }),
     ).rejects.toThrow(/authorizedStudentIds/);
 
-    // Reject if a question version references a response_crop asset
+    // Reject if a question version on a shareable material references a response_crop asset
     const badQ = await prisma.question.create({ data: { subject: "chemistry", level: "L1" } });
     cleanup.questionIds.push(badQ.id);
     await prisma.questionVersion.create({
@@ -436,6 +678,17 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
         createdBy: "teacher",
       },
     });
+    await prisma.questionSourceAppearance.create({
+      data: {
+        materialId: shareMaterial.id,
+        questionId: badQ.id,
+        locatorFingerprint: `m22-bad-${ws.suffix}`,
+        questionNo: "99",
+        pageStart: 1,
+        pageEnd: 1,
+        regionsJson: "[]",
+      },
+    });
     await expect(
       exportQuestionBankBundle({
         targetDir: path.join(await makeTempDir("m22-bad-asset-"), "bundle"),
@@ -444,20 +697,20 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
     ).rejects.toThrow(/response_crop|non-question/);
   });
 
-  it("enforces authorizedStudentIds scope on authorized export and restore", async () => {
+  it("enforces authorized_student_subset scope on authorized export and restore", async () => {
     const ws = await seedM22RichWorkspace();
 
     await expect(
       exportQuestionBankBundle({
         targetDir: path.join(await makeTempDir("m22-auth-missing-"), "bundle"),
-        includeStudentData: true,
+        mode: "authorized_student_subset",
       }),
     ).rejects.toThrow(/authorizedStudentIds/);
 
     await expect(
       exportQuestionBankBundle({
         targetDir: path.join(await makeTempDir("m22-auth-empty-"), "bundle"),
-        includeStudentData: true,
+        mode: "authorized_student_subset",
         authorizedStudentIds: [],
       }),
     ).rejects.toThrow(/authorizedStudentIds/);
@@ -465,13 +718,13 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
     const authBundleDir = path.join(await makeTempDir("m22-auth-ok-"), "bundle");
     const exported = await exportQuestionBankBundle({
       targetDir: authBundleDir,
+      mode: "authorized_student_subset",
       questionIds: [ws.parentQ.id, ws.adaptedQ.id],
-      includeStudentData: true,
       authorizedStudentIds: [ws.stu1.id],
       includeShortlistSessionIds: [ws.futureSession.id],
     });
 
-    expect(exported.manifest.privacyMode).toBe("authorized_with_student_data");
+    expect(exported.manifest.privacyMode).toBe("authorized_student_subset");
     expect(exported.manifest.counts.students).toBe(1);
     expect(exported.manifest.counts.studentQuestionResponses).toBe(1);
     expect(exported.manifest.counts.lessonQuestionShortlistItems).toBe(1);
@@ -500,7 +753,7 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
     }
   });
 
-  it("restores into a brand-new empty DB after deleting sourceMediaRoot and preserves queryQuestions parity", async () => {
+  it("restores private_local_backup into a brand-new empty DB after deleting sourceMediaRoot and preserves queryQuestions parity", async () => {
     const ws = await seedM22RichWorkspace();
     const sourceMediaRoot = process.env.STUDENT_TRACK_MEDIA_ROOT!;
 
@@ -516,12 +769,13 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
     expect(beforeQuery.excludedSummary.byKnowledgeExclusion).toBe(1);
 
     const bundleDir = path.join(await makeTempDir("m22-empty-restore-bundle-"), "bundle");
-    await exportQuestionBankBundle({
+    const exported = await exportQuestionBankBundle({
       targetDir: bundleDir,
+      mode: "private_local_backup",
       questionIds: [ws.adaptedQ.id, ws.excludedQ.id],
-      includeStudentData: false,
       mediaRoot: sourceMediaRoot,
     });
+    expect(exported.manifest.privacyMode).toBe("private_local_backup");
 
     // Completely delete original sourceMediaRoot before restoring into empty DB
     await fs.rm(sourceMediaRoot, { recursive: true, force: true });
@@ -530,6 +784,7 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
     const verified = await verifyQuestionBankBundle(bundleDir);
     expect(verified.ok).toBe(true);
     expect(verified.missingFiles).toEqual([]);
+    expect(verified.policyViolations).toEqual([]);
 
     const empty = await createEmptyMigratedDb("m22-empty-db-");
     try {
@@ -538,7 +793,7 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
         mediaRoot: empty.mediaRoot,
         prismaClient: empty.prismaClient,
       });
-      expect(firstRestore.privacyMode).toBe("shareable_no_student_data");
+      expect(firstRestore.privacyMode).toBe("private_local_backup");
 
       // Idempotent second restore should succeed without duplicate errors
       await restoreQuestionBankBundle({
@@ -564,6 +819,12 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
       );
       expect(restoredPdfBytes.equals(ws.pdfBytes)).toBe(true);
 
+      const restoredMaterial = await empty.prismaClient.sourceMaterial.findUniqueOrThrow({
+        where: { id: ws.material.id },
+      });
+      expect(restoredMaterial.usageScope).toBe("private_teaching");
+      expect(restoredMaterial.originNote).toBe("私教备注-李老师私有档案");
+
       // Verify parentQuestionId lineage and AI -> Teacher annotation chain
       const restoredAdapted = await empty.prismaClient.question.findUniqueOrThrow({
         where: { id: ws.adaptedQ.id },
@@ -580,7 +841,7 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
       expect(restoredTeacherAnn.isActive).toBe(true);
       expect(restoredTeacherAnn.supersedesId).toBe(ws.aiAnn.id);
 
-      // Verify zero student rows in privacy-free restore
+      // Verify zero student rows in private_local_backup restore
       expect(await empty.prismaClient.student.count()).toBe(0);
       expect(await empty.prismaClient.studentQuestionResponse.count()).toBe(0);
 
@@ -612,6 +873,7 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
     const bundleDir = path.join(await makeTempDir("m22-missing-bundle-"), "bundle");
     const exported = await exportQuestionBankBundle({
       targetDir: bundleDir,
+      mode: "private_local_backup",
       questionIds: [ws.parentQ.id],
     });
 
@@ -657,11 +919,18 @@ describe("M2.2 asset bundle export, verification, privacy guard, and empty-DB re
       await empty.prismaClient.$disconnect();
     }
 
-    // CLI verify returns non-zero exit code when file is missing
+    // CLI args parsing: default shareable_approved + explicit private_local_backup + verify exit code
     expect(parseBundleArgs(["export", bundleDir, "--question-ids", "q1,q2"])).toEqual({
       op: "export",
       dir: bundleDir,
+      mode: "shareable_approved",
       questionIds: ["q1", "q2"],
+    });
+    expect(parseBundleArgs(["export", bundleDir, "--mode", "private_local_backup", "--question-ids", "q1"])).toEqual({
+      op: "export",
+      dir: bundleDir,
+      mode: "private_local_backup",
+      questionIds: ["q1"],
     });
     const exitCode = await runBundleCli(["verify", bundleDir]);
     expect(exitCode).toBe(1);

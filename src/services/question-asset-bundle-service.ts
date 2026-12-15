@@ -8,7 +8,23 @@ import { studentMediaRoot } from "@/services/student-media-storage";
 
 export const QUESTION_BANK_BUNDLE_FORMAT = "st.question-bank-bundle.v1" as const;
 
-export type BundlePrivacyMode = "shareable_no_student_data" | "authorized_with_student_data";
+export type BundlePrivacyMode =
+  | "shareable_approved"
+  | "private_local_backup"
+  | "authorized_student_subset";
+
+export const SHAREABLE_USAGE_SCOPES = new Set([
+  "shareable",
+  "public",
+  "open_teaching",
+  "team_shared",
+]);
+
+const SHAREABLE_ASSET_KINDS = new Set([
+  "source_material",
+  "question_crop",
+  "diagram_crop",
+]);
 
 const NON_STUDENT_ASSET_KINDS = new Set([
   "source_material",
@@ -52,7 +68,7 @@ const BundleCountsSchema = z.object({
 
 const ManifestSchema = z.object({
   format: z.literal(QUESTION_BANK_BUNDLE_FORMAT),
-  privacyMode: z.enum(["shareable_no_student_data", "authorized_with_student_data"]),
+  privacyMode: z.enum(["shareable_approved", "private_local_backup", "authorized_student_subset"]),
   exportedAt: isoDateSchema,
   counts: BundleCountsSchema,
   assets: z.array(ManifestAssetSchema),
@@ -250,21 +266,63 @@ export interface MissingBundleFile {
   reason: "invalid_path" | "missing" | "sha256_mismatch";
 }
 
+export interface BundlePolicyViolation {
+  reason: string;
+  detail: string;
+}
+
+export interface HeldMaterialReviewItem {
+  id: string;
+  title: string;
+  usageScope: string;
+  reason: "unapproved_usage_scope";
+}
+
+export interface HeldQuestionReviewItem {
+  id: string;
+  reason: "no_approved_appearance" | "mixed_or_unapproved_material_appearance" | "unapproved_parent_question";
+  materialIds: string[];
+}
+
+export interface HeldForManualReviewSummary {
+  materials: HeldMaterialReviewItem[];
+  questions: HeldQuestionReviewItem[];
+}
+
+export class ShareableExportBlockedError extends ServiceError {
+  readonly heldForManualReview: HeldForManualReviewSummary;
+
+  constructor(message: string, heldForManualReview: HeldForManualReviewSummary) {
+    super(message, 400);
+    this.name = "ShareableExportBlockedError";
+    this.heldForManualReview = heldForManualReview;
+  }
+}
+
 export class QuestionBankBundleVerificationError extends Error {
   readonly missingFiles: MissingBundleFile[];
+  readonly policyViolations: BundlePolicyViolation[];
 
-  constructor(missingFiles: MissingBundleFile[]) {
-    const summary = missingFiles
+  constructor(missingFiles: MissingBundleFile[], policyViolations: BundlePolicyViolation[] = []) {
+    const fileSummary = missingFiles
       .map((item) => `${item.assetId} (${item.relativePath}: ${item.reason})`)
       .join("; ");
-    super(`Question bank bundle verification failed (${missingFiles.length} file issue(s)): ${summary}`);
+    const policySummary = policyViolations
+      .map((item) => `${item.reason}: ${item.detail}`)
+      .join("; ");
+    const parts: string[] = [];
+    if (missingFiles.length > 0) parts.push(`${missingFiles.length} file issue(s): ${fileSummary}`);
+    if (policyViolations.length > 0) parts.push(`${policyViolations.length} policy violation(s): ${policySummary}`);
+    super(`Question bank bundle verification failed (${parts.join(" | ") || "unknown"})`);
     this.name = "QuestionBankBundleVerificationError";
     this.missingFiles = missingFiles;
+    this.policyViolations = policyViolations;
   }
 }
 
 export interface ExportBundleInput {
   targetDir: string;
+  mode?: BundlePrivacyMode;
   questionIds?: string[];
   includeStudentData?: boolean;
   authorizedStudentIds?: string[];
@@ -276,6 +334,7 @@ export interface ExportBundleInput {
 export interface ExportBundleResult {
   targetDir: string;
   manifest: QuestionBankBundleManifest;
+  heldForManualReview: HeldForManualReviewSummary;
 }
 
 export interface VerifyBundleResult {
@@ -284,6 +343,7 @@ export interface VerifyBundleResult {
   privacyMode: BundlePrivacyMode;
   counts: QuestionBankBundleCounts;
   missingFiles: MissingBundleFile[];
+  policyViolations: BundlePolicyViolation[];
 }
 
 export interface RestoreBundleInput {
@@ -448,16 +508,33 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
   const db = await resolvePrismaClient(input.prismaClient);
   const mediaRoot = path.resolve(input.mediaRoot ?? studentMediaRoot());
   const targetDir = path.resolve(input.targetDir);
-  const includeStudentData = Boolean(input.includeStudentData);
   const authorizedStudentIds = normalizeIdList(input.authorizedStudentIds);
   const shortlistSessionIds = normalizeIdList(input.includeShortlistSessionIds);
   const requestedQuestionIds = normalizeIdList(input.questionIds);
 
+  let privacyMode: BundlePrivacyMode;
+  if (input.mode !== undefined) {
+    if (input.mode === "shareable_approved" && input.includeStudentData === true) {
+      throw new ServiceError("shareable_approved mode cannot include student data", 400);
+    }
+    if (input.mode === "private_local_backup" && input.includeStudentData === true) {
+      throw new ServiceError("private_local_backup mode redacts student responses/photos; use authorized_student_subset instead", 400);
+    }
+    privacyMode = input.mode;
+  } else {
+    privacyMode = input.includeStudentData ? "authorized_student_subset" : "shareable_approved";
+  }
+
+  const includeStudentData = privacyMode === "authorized_student_subset";
+
   if (!includeStudentData && shortlistSessionIds.length > 0) {
-    throw new ServiceError("includeShortlistSessionIds requires includeStudentData: true with authorizedStudentIds", 400);
+    throw new ServiceError("includeShortlistSessionIds requires authorized_student_subset mode with authorizedStudentIds", 400);
+  }
+  if (!includeStudentData && authorizedStudentIds.length > 0) {
+    throw new ServiceError("authorizedStudentIds requires authorized_student_subset mode", 400);
   }
   if (includeStudentData && authorizedStudentIds.length === 0) {
-    throw new ServiceError("Authorized export (includeStudentData: true) requires non-empty authorizedStudentIds", 400);
+    throw new ServiceError("Authorized export (authorized_student_subset) requires non-empty authorizedStudentIds", 400);
   }
 
   let questionRows = await db.question.findMany({
@@ -486,27 +563,120 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
     questionRows = questionRows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
   }
 
-  const exportedQuestionIds = questionRows.map((q) => q.id);
+  const candidateQuestionIds = questionRows.map((q) => q.id);
 
-  const [versions, appearances, annotations, rawUsageRecords] = exportedQuestionIds.length > 0
+  let [versions, appearances, annotations, rawUsageRecords] = candidateQuestionIds.length > 0
     ? await Promise.all([
-      db.questionVersion.findMany({ where: { questionId: { in: exportedQuestionIds } }, orderBy: [{ questionId: "asc" }, { versionNumber: "asc" }] }),
-      db.questionSourceAppearance.findMany({ where: { questionId: { in: exportedQuestionIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
-      db.questionAnnotation.findMany({ where: { questionId: { in: exportedQuestionIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
-      db.questionUsageRecord.findMany({ where: { questionId: { in: exportedQuestionIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+      db.questionVersion.findMany({ where: { questionId: { in: candidateQuestionIds } }, orderBy: [{ questionId: "asc" }, { versionNumber: "asc" }] }),
+      db.questionSourceAppearance.findMany({ where: { questionId: { in: candidateQuestionIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+      db.questionAnnotation.findMany({ where: { questionId: { in: candidateQuestionIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+      db.questionUsageRecord.findMany({ where: { questionId: { in: candidateQuestionIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
     ])
     : [[], [], [], []];
 
   const referencedMaterialIds = Array.from(new Set(appearances.map((a) => a.materialId)));
-  const sourceMaterials = requestedQuestionIds.length > 0
+  let sourceMaterials = requestedQuestionIds.length > 0
     ? (referencedMaterialIds.length > 0
       ? await db.sourceMaterial.findMany({ where: { id: { in: referencedMaterialIds } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })
       : [])
     : await db.sourceMaterial.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
 
+  const heldForManualReview: HeldForManualReviewSummary = {
+    materials: [],
+    questions: [],
+  };
+
+  if (privacyMode === "shareable_approved") {
+    const approvedMaterials: typeof sourceMaterials = [];
+    for (const m of sourceMaterials) {
+      if (SHAREABLE_USAGE_SCOPES.has(m.usageScope)) {
+        approvedMaterials.push(m);
+      } else {
+        heldForManualReview.materials.push({
+          id: m.id,
+          title: m.title,
+          usageScope: m.usageScope,
+          reason: "unapproved_usage_scope",
+        });
+      }
+    }
+    const approvedMaterialIds = new Set(approvedMaterials.map((m) => m.id));
+
+    const appearancesByQuestionId = new Map<string, typeof appearances>();
+    for (const app of appearances) {
+      const list = appearancesByQuestionId.get(app.questionId) ?? [];
+      list.push(app);
+      appearancesByQuestionId.set(app.questionId, list);
+    }
+
+    const eligibleQuestionIds = new Set<string>();
+    const heldQuestionReasonById = new Map<string, HeldQuestionReviewItem["reason"]>();
+
+    for (const q of questionRows) {
+      const qApps = appearancesByQuestionId.get(q.id) ?? [];
+      if (qApps.length === 0) {
+        heldQuestionReasonById.set(q.id, "no_approved_appearance");
+        continue;
+      }
+      if (qApps.some((a) => !approvedMaterialIds.has(a.materialId))) {
+        heldQuestionReasonById.set(q.id, "mixed_or_unapproved_material_appearance");
+        continue;
+      }
+      eligibleQuestionIds.add(q.id);
+    }
+
+    let pruned = true;
+    while (pruned) {
+      pruned = false;
+      for (const q of questionRows) {
+        if (!eligibleQuestionIds.has(q.id)) continue;
+        if (q.parentQuestionId && !eligibleQuestionIds.has(q.parentQuestionId)) {
+          eligibleQuestionIds.delete(q.id);
+          heldQuestionReasonById.set(q.id, "unapproved_parent_question");
+          pruned = true;
+        }
+      }
+    }
+
+    for (const q of questionRows) {
+      const reason = heldQuestionReasonById.get(q.id);
+      if (!reason) continue;
+      const qApps = appearancesByQuestionId.get(q.id) ?? [];
+      heldForManualReview.questions.push({
+        id: q.id,
+        reason,
+        materialIds: Array.from(new Set(qApps.map((a) => a.materialId))),
+      });
+    }
+
+    questionRows = questionRows.filter((q) => eligibleQuestionIds.has(q.id));
+    versions = versions.filter((v) => eligibleQuestionIds.has(v.questionId));
+    appearances = appearances.filter((a) => eligibleQuestionIds.has(a.questionId));
+    annotations = annotations.filter((a) => eligibleQuestionIds.has(a.questionId));
+    rawUsageRecords = rawUsageRecords.filter((u) => eligibleQuestionIds.has(u.questionId));
+
+    const remainingMaterialIds = new Set(appearances.map((a) => a.materialId));
+    sourceMaterials = requestedQuestionIds.length > 0
+      ? approvedMaterials.filter((m) => remainingMaterialIds.has(m.id))
+      : approvedMaterials;
+
+    if (sourceMaterials.length === 0 || questionRows.length === 0) {
+      throw new ShareableExportBlockedError(
+        "没有明确核准可分享的材料或题目；未核准或私教材料已挂起待人工复核",
+        heldForManualReview,
+      );
+    }
+  }
+
+  const exportedQuestionIds = questionRows.map((q) => q.id);
+
   const questionAssetIds = new Set<string>();
   for (const m of sourceMaterials) {
-    for (const assetId of extractMaterialAssetIds(m)) questionAssetIds.add(assetId);
+    if (privacyMode === "shareable_approved") {
+      questionAssetIds.add(m.fileAssetId);
+    } else {
+      for (const assetId of extractMaterialAssetIds(m)) questionAssetIds.add(assetId);
+    }
   }
   for (const v of versions) {
     if (v.originalImageAssetId) questionAssetIds.add(v.originalImageAssetId);
@@ -692,7 +862,10 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
       throw new ServiceError(`Refusing to export non-question asset (${asset.id}, kind=${asset.assetKind}) as question/material asset`, 400);
     }
     if (!includeStudentData && (STUDENT_ASSET_KINDS.has(asset.assetKind) || !NON_STUDENT_ASSET_KINDS.has(asset.assetKind))) {
-      throw new ServiceError(`Refusing to export student asset (${asset.id}, kind=${asset.assetKind}) in shareable bundle`, 400);
+      throw new ServiceError(`Refusing to export student asset (${asset.id}, kind=${asset.assetKind}) in ${privacyMode} bundle`, 400);
+    }
+    if (privacyMode === "shareable_approved" && !SHAREABLE_ASSET_KINDS.has(asset.assetKind)) {
+      throw new ServiceError(`Refusing to export non-shareable asset (${asset.id}, kind=${asset.assetKind}) in shareable_approved bundle`, 400);
     }
   }
 
@@ -759,8 +932,8 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
       mimeType: m.mimeType,
       pageCount: m.pageCount,
       usageScope: m.usageScope,
-      originNote: m.originNote,
-      pagesJson: m.pagesJson,
+      originNote: privacyMode === "shareable_approved" ? null : m.originNote,
+      pagesJson: privacyMode === "shareable_approved" ? "[]" : m.pagesJson,
       createdAt: m.createdAt.toISOString(),
     })),
     questions: questionRows.map((q) => ({
@@ -828,10 +1001,6 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
     lessonQuestionShortlistItems,
   };
 
-  const privacyMode: BundlePrivacyMode = includeStudentData
-    ? "authorized_with_student_data"
-    : "shareable_no_student_data";
-
   const counts: QuestionBankBundleCounts = {
     assets: records.assets.length,
     sourceMaterials: records.sourceMaterials.length,
@@ -869,7 +1038,7 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
   await fs.writeFile(path.join(targetDir, "records.json"), JSON.stringify(records, null, 2), { mode: 0o600 });
   await fs.writeFile(path.join(targetDir, "manifest.json"), JSON.stringify(manifest, null, 2), { mode: 0o600 });
 
-  return { targetDir, manifest };
+  return { targetDir, manifest, heldForManualReview };
 }
 
 async function loadAndVerifyBundle(bundleDir: string): Promise<{
@@ -888,15 +1057,106 @@ async function loadAndVerifyBundle(bundleDir: string): Promise<{
   const manifest = ManifestSchema.parse(JSON.parse(manifestRaw));
   const records = RecordsSchema.parse(JSON.parse(recordsRaw));
 
-  if (manifest.privacyMode === "shareable_no_student_data") {
-    if (
-      records.students.length > 0
-      || records.studentQuestionResponses.length > 0
-      || records.lessonQuestionShortlistItems.length > 0
-      || records.assets.some((a) => STUDENT_ASSET_KINDS.has(a.assetKind))
-      || manifest.assets.some((a) => STUDENT_ASSET_KINDS.has(a.assetKind))
-    ) {
-      throw new ServiceError("Privacy violation: shareable_no_student_data bundle contains student records or response assets", 400);
+  const policyViolations: BundlePolicyViolation[] = [];
+
+  if (manifest.privacyMode === "shareable_approved") {
+    for (const m of records.sourceMaterials) {
+      if (!SHAREABLE_USAGE_SCOPES.has(m.usageScope)) {
+        policyViolations.push({
+          reason: "unapproved_material_usage_scope",
+          detail: `SourceMaterial ${m.id} has unapproved usageScope=${m.usageScope}`,
+        });
+      }
+      if (m.originNote !== null) {
+        policyViolations.push({
+          reason: "non_null_origin_note",
+          detail: `SourceMaterial ${m.id} retains non-null originNote`,
+        });
+      }
+      if (m.pagesJson !== "[]") {
+        policyViolations.push({
+          reason: "non_empty_pages_json",
+          detail: `SourceMaterial ${m.id} retains non-empty pagesJson`,
+        });
+      }
+    }
+    for (const a of records.assets) {
+      if (a.assetKind === "response_crop") {
+        policyViolations.push({
+          reason: "student_response_asset",
+          detail: `Record asset ${a.id} has assetKind=response_crop`,
+        });
+      } else if (!SHAREABLE_ASSET_KINDS.has(a.assetKind)) {
+        policyViolations.push({
+          reason: "disallowed_asset_kind_in_shareable",
+          detail: `Record asset ${a.id} has disallowed assetKind=${a.assetKind}`,
+        });
+      }
+    }
+    for (const a of manifest.assets) {
+      if (a.assetKind === "response_crop") {
+        policyViolations.push({
+          reason: "student_response_asset",
+          detail: `Manifest asset ${a.assetId} has assetKind=response_crop`,
+        });
+      } else if (!SHAREABLE_ASSET_KINDS.has(a.assetKind)) {
+        policyViolations.push({
+          reason: "disallowed_asset_kind_in_shareable",
+          detail: `Manifest asset ${a.assetId} has disallowed assetKind=${a.assetKind}`,
+        });
+      }
+    }
+    if (records.semesters.length > 0) {
+      policyViolations.push({ reason: "semester_records_present", detail: `${records.semesters.length} semester record(s) present` });
+    }
+    if (records.classes.length > 0) {
+      policyViolations.push({ reason: "class_records_present", detail: `${records.classes.length} class record(s) present` });
+    }
+    if (records.students.length > 0) {
+      policyViolations.push({ reason: "student_records_present", detail: `${records.students.length} student record(s) present` });
+    }
+    if (records.studentClassEnrollments.length > 0) {
+      policyViolations.push({ reason: "enrollment_records_present", detail: `${records.studentClassEnrollments.length} enrollment record(s) present` });
+    }
+    if (records.classSessions.length > 0) {
+      policyViolations.push({ reason: "session_records_present", detail: `${records.classSessions.length} classSession record(s) present` });
+    }
+    if (records.studentQuestionResponses.length > 0) {
+      policyViolations.push({ reason: "student_response_records_present", detail: `${records.studentQuestionResponses.length} studentQuestionResponse record(s) present` });
+    }
+    if (records.lessonQuestionShortlistItems.length > 0) {
+      policyViolations.push({ reason: "shortlist_records_present", detail: `${records.lessonQuestionShortlistItems.length} shortlist item(s) present` });
+    }
+    for (const u of records.questionUsageRecords) {
+      if (u.sessionId !== null) {
+        policyViolations.push({
+          reason: "usage_session_id_present",
+          detail: `QuestionUsageRecord ${u.id} retains non-null sessionId`,
+        });
+      }
+    }
+  } else if (manifest.privacyMode === "private_local_backup") {
+    for (const a of records.assets) {
+      if (STUDENT_ASSET_KINDS.has(a.assetKind)) {
+        policyViolations.push({
+          reason: "student_response_asset",
+          detail: `Record asset ${a.id} has assetKind=${a.assetKind} in private_local_backup`,
+        });
+      }
+    }
+    for (const a of manifest.assets) {
+      if (STUDENT_ASSET_KINDS.has(a.assetKind)) {
+        policyViolations.push({
+          reason: "student_response_asset",
+          detail: `Manifest asset ${a.assetId} has assetKind=${a.assetKind} in private_local_backup`,
+        });
+      }
+    }
+    if (records.students.length > 0 || records.studentQuestionResponses.length > 0 || records.lessonQuestionShortlistItems.length > 0) {
+      policyViolations.push({
+        reason: "student_records_present",
+        detail: "private_local_backup must redact student/response/shortlist records",
+      });
     }
   }
 
@@ -980,11 +1240,12 @@ async function loadAndVerifyBundle(bundleDir: string): Promise<{
   }
 
   const verification: VerifyBundleResult = {
-    ok: missingFiles.length === 0,
+    ok: missingFiles.length === 0 && policyViolations.length === 0,
     format: manifest.format,
     privacyMode: manifest.privacyMode,
     counts: manifest.counts,
     missingFiles,
+    policyViolations,
   };
 
   return { verification, manifest, records };
@@ -1051,7 +1312,7 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
   const bundleDir = path.resolve(input.bundleDir);
   const { verification, manifest, records } = await loadAndVerifyBundle(bundleDir);
   if (!verification.ok) {
-    throw new QuestionBankBundleVerificationError(verification.missingFiles);
+    throw new QuestionBankBundleVerificationError(verification.missingFiles, verification.policyViolations);
   }
 
   const mediaRoot = path.resolve(input.mediaRoot ?? studentMediaRoot());
@@ -1261,7 +1522,7 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
     const classIdMap = new Map<string, string>();
     const studentIdMap = new Map<string, string>();
 
-    if (manifest.privacyMode === "authorized_with_student_data") {
+    if (manifest.privacyMode === "authorized_student_subset") {
       const semesterIdMap = new Map<string, string>();
       for (const sem of records.semesters) {
         const existing = await tx.semester.findUnique({ where: { id: sem.id } });
@@ -1396,7 +1657,7 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
       }
     }
 
-    if (manifest.privacyMode === "authorized_with_student_data") {
+    if (manifest.privacyMode === "authorized_student_subset") {
       for (const resp of records.studentQuestionResponses) {
         const existing = await tx.studentQuestionResponse.findFirst({
           where: { OR: [{ id: resp.id }, { idempotencyKey: resp.idempotencyKey }] },
