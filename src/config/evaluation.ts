@@ -11,6 +11,7 @@ export const curveSchema = z
 const policy = z.strictObject({
   halfLifeDays: z.number().positive(),
   staleDays: z.number().positive(),
+  stalePolicy: z.enum(["decay", "withhold"]),
   minEpisodes: z.int().positive(),
   minSessions: z.int().nonnegative(),
   minCoverage: z.number().min(0).max(1),
@@ -27,6 +28,13 @@ export const rulesSchema = z
     version: z.string().trim().min(1),
     curve: curveSchema,
     floor: z.number().positive(),
+    participation: z.strictObject({
+      complianceShare: z.number().min(0).max(1),
+      reference: z.number().positive().max(1),
+      epsilon: z.number().positive().max(1),
+      minFactor: z.number().positive().max(1),
+      maxFactor: z.number().min(1),
+    }),
     policies: z.record(z.enum(dimensions), policy),
   })
   .refine((r) => r.floor < r.curve.max);
@@ -35,6 +43,7 @@ function initial(halfLifeDays: number, level = false) {
   return {
     halfLifeDays,
     staleDays: 2 * halfLifeDays,
+    stalePolicy: level ? "withhold" : "decay",
     minEpisodes: level ? 3 : 1,
     minSessions: level ? 2 : 0,
     minCoverage: level ? 0.5 : 0,
@@ -50,15 +59,16 @@ function initial(halfLifeDays: number, level = false) {
 
 // Synthetic calibration candidate only. Never used by the live grade or reward services.
 export const experimentalRules = rulesSchema.parse({
-  version: "example-1",
+  version: "example-2",
   curve: { low: 5, threshold: 75, max: 99 },
   floor: 0.1,
+  participation: { complianceShare: 0.8, reference: 0.7, epsilon: 0.1, minFactor: 0.7, maxFactor: 1.3 },
   policies: {
     initiative: initial(28),
     compliance: initial(28),
     internal: initial(42),
     ability: initial(56, true),
     relationship: initial(42, true),
-    external: initial(90),
+    external: { ...initial(90), stalePolicy: "withhold" },
   },
 });

@@ -9,6 +9,7 @@ const event = z.strictObject({
   time: instant,
   score: z.int().min(-5).max(5).nullable(),
   sessionId: id.optional(),
+  opportunityId: id.optional(),
   rank: z.int().positive().optional(),
   size: z.int().positive().optional(),
   cohort: id.optional(),
@@ -22,7 +23,13 @@ const request = z.strictObject({
   studentId: id,
   dimension: z.enum(dimensions),
   asOf: instant,
-  opportunities: z.int().nonnegative().nullable(),
+  // A count alone cannot establish which opportunities were observed.
+  opportunities: z
+    .union([
+      z.int().nonnegative(),
+      z.array(z.strictObject({ id, state: z.enum(["observed", "unobserved", "not_assigned", "excused"]) })),
+    ])
+    .nullable(),
   cohort: id.optional(),
   events: z.array(event),
 });
@@ -65,6 +72,18 @@ export function replay(rawInput: unknown, rawRules: unknown) {
     unique.set(row.key, row);
   }
 
+  const roster = new Map<string, string>();
+  const hasRoster = Array.isArray(input.opportunities);
+  if (Array.isArray(input.opportunities)) {
+    for (const item of input.opportunities) {
+      if (roster.has(item.id) && roster.get(item.id) !== item.state) throw new Error("Conflicting opportunity");
+      roster.set(item.id, item.state);
+    }
+  }
+  const applicable = Array.isArray(input.opportunities)
+    ? [...roster.values()].filter((state) => state === "observed" || state === "unobserved").length
+    : input.opportunities;
+  const covered = new Set<string>();
   const sessions = new Set<string>();
   const contributions: { key: string; time: number; base: number; weight: number; contribution: number }[] = [];
   let weight = 0,
@@ -74,6 +93,7 @@ export function replay(rawInput: unknown, rawRules: unknown) {
   const day = 86400000;
   for (const key of [...unique.keys()].sort()) {
     const row = unique.get(key)!;
+    if (hasRoster && (!row.opportunityId || roster.get(row.opportunityId) !== "observed")) continue;
     let base = row.score;
     if (exam) {
       if (
@@ -105,8 +125,11 @@ export function replay(rawInput: unknown, rawRules: unknown) {
     if (contribution > 0) positive = finite(positive + contribution);
     else negative = finite(negative + contribution);
     if (row.sessionId) sessions.add(row.sessionId);
+    if (hasRoster && row.opportunityId) covered.add(row.opportunityId);
     contributions.push({ key, time: row.time, base, weight: effective, contribution });
   }
+  const stale = latest !== null && (input.asOf - latest) / day > p.staleDays;
+  const coverage = hasRoster && applicable ? covered.size / applicable : null;
   const common = {
     studentId: input.studentId,
     dimension: input.dimension,
@@ -120,7 +143,10 @@ export function replay(rawInput: unknown, rawRules: unknown) {
     episodes: contributions.length,
     sessions: sessions.size,
     latest,
-    opportunities: input.opportunities,
+    opportunities: applicable,
+    coveredOpportunities: hasRoster ? covered.size : null,
+    coverage,
+    stale,
   };
   const unavailable = (status: "unknown" | "provisional" | "stale", reason: string) => ({
     ...common,
@@ -129,17 +155,16 @@ export function replay(rawInput: unknown, rawRules: unknown) {
     value: null,
     raw: null,
   });
-  if (!exam && !level && !unique.size && input.opportunities === 0) {
+  if (!exam && !level && !unique.size && applicable === 0) {
     return { ...common, status: "inactive", value: 0, raw: null, reason: "未开始" };
   }
-  if (latest !== null && (input.asOf - latest) / day > p.staleDays) return unavailable("stale", "证据已过期");
+  if (stale && (level || exam || p.stalePolicy === "withhold")) return unavailable("stale", "证据已过期");
   if (!weight) return unavailable("unknown", "缺少可用证据");
   if (
-    input.opportunities === 0 ||
+    applicable === 0 ||
     contributions.length < p.minEpisodes ||
     sessions.size < p.minSessions ||
-    (p.minCoverage > 0 &&
-      (input.opportunities === null || contributions.length / input.opportunities < p.minCoverage))
+    ((level || p.minCoverage > 0) && (coverage === null || coverage < p.minCoverage))
   ) {
     return unavailable("provisional", "独立证据、课次或机会覆盖不足");
   }
@@ -152,5 +177,51 @@ export function replay(rawInput: unknown, rawRules: unknown) {
       ? rules.floor + (rules.curve.max - rules.floor) * Math.min(1, Math.max(0, raw / 100))
       : positiveScore(raw, rules.curve);
   const reason = negative < 0 ? "含负向贡献，时间衰减可带来自然恢复，不能据此认定学习进步。" : "按证据时间衰减";
-  return { ...common, status: "available", value, raw, reason };
+  return {
+    ...common,
+    status: stale ? "stale" : "available",
+    value,
+    raw,
+    reason: stale ? "证据已过期，仅显示衰减积累。" + reason : reason,
+  };
+}
+
+/**
+ * Synthetic sensitivity analysis only. Estimate effective exposure, never a grade.
+ * Recompute both proxies from the same student's frozen inputs under one ruleset.
+ */
+export function compareParticipation(internal: unknown, compliance: unknown, initiative: unknown, rawRules: unknown) {
+  const baseline = replay(internal, rawRules);
+  if (baseline.dimension !== "internal") throw new Error("Only internal exposure can be compared");
+  const unchanged = (reason: string) => ({
+    baseline,
+    reason,
+    participation: null,
+    factor: null,
+    adjustedExposure: null,
+  });
+  if (baseline.status !== "available") return unchanged("缺少时效内的有效证据");
+  if (baseline.opportunities !== null) return unchanged("已有实际机会数据，优先使用实际暴露量");
+  const c = replay(compliance, baseline.rules);
+  const a = replay(initiative, baseline.rules);
+  if (
+    c.dimension !== "compliance" ||
+    a.dimension !== "initiative" ||
+    [c, a].some((r) => r.studentId !== baseline.studentId || r.asOf !== baseline.asOf)
+  ) {
+    throw new Error("Mismatched participation scope");
+  }
+  if (c.status !== "available" || a.status !== "available" || c.value === null || a.value === null) {
+    return unchanged("参与代理证据不足或过期");
+  }
+  const p = baseline.rules.participation;
+  const participation = (p.complianceShare * c.value + (1 - p.complianceShare) * a.value) / baseline.rules.curve.max;
+  const factor = Math.min(p.maxFactor, Math.max(p.minFactor, p.reference / Math.max(participation, p.epsilon)));
+  return {
+    baseline,
+    participation,
+    factor,
+    adjustedExposure: finite(baseline.weight * factor),
+    reason: "仅对照内部表现的有效暴露量，未改变属性分值",
+  };
 }

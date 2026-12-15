@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { replay, positiveScore } from "@/services/evaluation/replay";
+import { replay, positiveScore, compareParticipation } from "@/services/evaluation/replay";
 import { experimentalRules } from "@/config/evaluation";
 
 const DAY = 86_400_000;
@@ -69,7 +69,10 @@ describe("experimental evaluation replay", () => {
     expect(first.raw).toBeCloseTo(4);
     expect(later.raw).toBeCloseTo(2);
     expect(initiative(events, 1, AS_OF)).toEqual(first);
-    expect(initiative(events, 1, AS_OF + 57 * DAY).status).toBe("stale");
+    const stale = initiative(events, 1, AS_OF + 57 * DAY);
+    expect(stale).toMatchObject({ status: "stale", stale: true });
+    expect(stale.raw).toBeCloseTo(4 * 2 ** (-57 / 28));
+    expect(stale.value).toBeGreaterThan(0);
     const negative = [event("example-negative", -4)];
     expect(initiative(negative, 1, AS_OF + 28 * DAY).raw).toBeCloseTo(-2);
     expect(initiative(negative, 1, AS_OF + 28 * DAY).value!).toBeGreaterThan(initiative(negative, 1).value!);
@@ -109,8 +112,11 @@ describe("experimental evaluation replay", () => {
           studentId: "example-student",
           dimension: "ability",
           asOf: AS_OF,
-          opportunities,
-          events: observations,
+          opportunities: Array.from({ length: opportunities }, (_, i) => ({
+            id: String(i),
+            state: i < observations.length ? "observed" : "unobserved",
+          })),
+          events: observations.map((row, i) => ({ ...row, opportunityId: String(i) })),
         },
         experimentalRules,
       );
@@ -123,5 +129,50 @@ describe("experimental evaluation replay", () => {
       ).status,
     ).not.toBe("available");
     expect(ability(events, 7).status).not.toBe("available");
+  });
+
+  it("counts matched opportunities once and does not infer observation from an episode count", () => {
+    const events = [1, 2, 3].map((i) => ({ ...event(String(i), 3), sessionId: String(i), opportunityId: "a" }));
+    const input = { studentId: "example-student", dimension: "ability", asOf: AS_OF, events };
+    const opportunities = [
+      { id: "a", state: "observed" },
+      { id: "a", state: "observed" },
+      { id: "b", state: "unobserved" },
+      { id: "c", state: "unobserved" },
+      { id: "d", state: "not_assigned" },
+      { id: "e", state: "excused" },
+    ];
+    const extra = ["b", "d", "e"].map((id) => ({ ...event(id, -5), opportunityId: id }));
+    expect(replay({ ...input, opportunities, events: [...events, ...extra] }, experimentalRules)).toMatchObject({
+      opportunities: 3,
+      coveredOpportunities: 1,
+      coverage: 1 / 3,
+      episodes: 3,
+      negative: 0,
+      value: null,
+    });
+    for (const count of [null, 1]) {
+      expect(replay({ ...input, opportunities: count }, experimentalRules)).toMatchObject({
+        coverage: null,
+        value: null,
+      });
+    }
+    expect(
+      replay({ ...input, opportunities: opportunities.slice(0, 1), asOf: AS_OF + 113 * DAY }, experimentalRules),
+    ).toMatchObject({ status: "stale", value: null });
+  });
+
+  it("compares effective exposure only, preferring real opportunities and rejecting circular inputs", () => {
+    const sample = { studentId: "example-student", asOf: AS_OF, events: [event("example", 2)], opportunities: null };
+    const internal = { ...sample, dimension: "internal" };
+    const c = { ...sample, dimension: "compliance" };
+    const a = { ...sample, dimension: "initiative" };
+    const result = compareParticipation(internal, c, a, experimentalRules);
+    expect(result.baseline).toEqual(replay(internal, experimentalRules));
+    expect(result.adjustedExposure).toBeCloseTo(1.3);
+    expect(compareParticipation({ ...internal, opportunities: 1 }, c, a, experimentalRules).factor).toBeNull();
+    expect(compareParticipation(internal, c, { ...a, events: [] }, experimentalRules).factor).toBeNull();
+    expect(() => compareParticipation(internal, internal, a, experimentalRules)).toThrow();
+    expect(() => compareParticipation(internal, c, { ...a, asOf: AS_OF + 1 }, experimentalRules)).toThrow();
   });
 });
