@@ -72,3 +72,19 @@ export const experimentalRules = rulesSchema.parse({
     external: { ...initial(90), stalePolicy: "withhold" },
   },
 });
+
+// Starting point for explicit teacher review, not a calibrated or automatically
+// active rule. Unmapped event types remain unknown. No source implies a grade.
+export const teacherCalibrationCandidate = rulesSchema.parse({
+  ...experimentalRules,
+  version: "teacher-calibration-candidate-1",
+  policies: Object.fromEntries(dimensions.map(d => [d, {
+    ...experimentalRules.policies[d],
+    sourceWeights: d === "external" ? { school_exam: 1 } : { event: 1, question_response: 1 },
+    typeWeights: d === "external" ? { ranked_exam: 1 } :
+      d === "relationship" ? { "家校沟通": 1, "学生反馈": 1 } :
+      { "课堂表现": 1, "测验成绩": 1, "学习行为": 1, "积极回答": 1,
+        independent_correct: 1, independent_wrong: 1, prompted_correct: 1, prompted_wrong: 1, unknown: 1 },
+    verificationWeights: { teacher_confirmed: 1 },
+  } ])),
+});

@@ -1,5 +1,6 @@
 "use client";
 
+import { B5ConfirmedEvidencePanel, type ConfirmedEvidenceData, type EvaluationRuleOption } from "./B5ConfirmedEvidencePanel";
 import { useEffect, useRef, useState } from "react";
 import { requestJson } from "@/lib/api-client";
 import { displayDimensionScore, type DimensionEntry } from "@/lib/b4-ui/catalog";
@@ -20,6 +21,8 @@ type Batch = {
   frozenItemsJson: string; executionResultJson: string | null; rejectionReason: string | null;
 };
 type AssessmentData = {
+  evidence: ConfirmedEvidenceData;
+  rules: EvaluationRuleOption[];
   effective: { dimensions: DimensionEntry[]; ruleVersion: string | null };
   assessments: Array<{
     id: string; dimension: string; signedGrade: number | null; revision: number;
@@ -264,7 +267,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
       <section className={panel}>
         <h3 className="text-sm font-semibold">正式六维评价</h3>
         <p>规则版本：{assessments?.effective.ruleVersion ?? "未启用"}</p>
-        {assessments?.effective.dimensions.map(d => <p key={d.key}>{d.label}：{displayDimensionScore(d)} · {states[d.status] ?? d.status}</p>)}
+        {assessments?.effective.dimensions.map(d => <p key={d.key}>{d.label}：{displayDimensionScore(d)} · {states[d.status] ?? d.status}{d.explanation && <span className="block opacity-75">{d.explanation}</span>}</p>)}
         {assessments?.assessments.map(a => <details key={a.id} className={row}>
           <summary>{a.dimension} · {a.signedGrade ?? "未评分"} · r{a.revision} · {states[a.status] ?? a.status}{a.invalidated ? "（已失效）" : ""}</summary>
           <p className="break-all">{a.episodeKey} · {a.rubricVersion} · {a.sourceHash}</p>
@@ -273,6 +276,8 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
           }, "冻结评价审批")}>加入审批</button>}
         </details>)}
       </section>
+      {assessments && <B5ConfirmedEvidencePanel facts={assessments.evidence} rules={assessments.rules}
+        activeVersion={assessments.effective.ruleVersion} semesterId={semesterId} studentId={studentId} classId={classId} stage={stage}/>}
       <ElementResetPanel key={classId} classId={classId} stage={stage}/>
       <section className={panel} id="b5-approvals">
         <h3 className="text-sm font-semibold">冻结教师审批批次与执行门禁</h3>

@@ -16,6 +16,7 @@ const FORMAL_DIMENSION_META: Record<Dimension, { label: string; group: "upper" |
   relationship: { label: "客户关系", group: "lower" },
 };
 import { replay } from "@/services/evaluation/replay";
+import { loadOpportunityRoster, projectExternalEvidence } from "@/services/evaluation/confirmed-evidence";
 import { evidenceTimeAtOrBefore } from "@/services/evidence/time";
 import { registerSimulationRules } from "@/services/evaluation/candidates";
 import type { EvidenceAuthorization } from "@/services/evidence/episodes";
@@ -448,15 +449,16 @@ export async function queryEffectiveStudentDimensions(
   }
 
   const asOf = new Date(Number(at));
-  const entries: DimensionEntry[] = dimensions.map((key) => {
-    const dimRows = byDim.get(key) ?? [];
+  const entries: DimensionEntry[] = await Promise.all(dimensions.map(async (key): Promise<DimensionEntry> => {
+    const allDimRows = byDim.get(key) ?? [];
     const meta = { key, ...FORMAL_DIMENSION_META[key] };
-    // Current sources do not establish a complete independent opportunity roster
-    // or comparable examination rank. Do not manufacture the denominators.
-    if (key === "ability" || key === "relationship" || key === "external") {
-      return { ...meta, score: null, status: dimRows.length ? "provisional" : "unknown",
-        evidenceCount: dimRows.length, explanation: "缺少经过核实的独立观察机会或可比考试排名，暂不发布属性" };
-    }
+    if (key === "external") return projectExternalEvidence(db,input.studentId,asOf,parsedRules);
+    const level = key === "ability" || key === "relationship";
+    const confirmed = level ? await loadOpportunityRoster(db,input.studentId,key,asOf) : null;
+    if(level && !confirmed)
+      return {...meta,score:null,status:allDimRows.length?"provisional":"unknown",evidenceCount:0,
+        explanation:"没有当前有效、经过教师逐项确认的完整观察机会窗口；不能从已有评价条数推算覆盖率"};
+    const dimRows = confirmed ? allDimRows.filter(r=>confirmed.links.has(r.episodeKey)) : allDimRows;
     const policy = parsedRules.policies[key];
     const events = dimRows.flatMap((row) => {
       const source = row.event ? "event" : "question_response";
@@ -473,7 +475,8 @@ export async function queryEffectiveStudentDimensions(
       // end of that day, not the later database insertion/approval timestamp.
       const time = Date.parse(occurredAt.length === 10 ? occurredAt + "T23:59:59.999Z" : occurredAt);
       return [{ key: row.episodeKey, studentId: row.studentId, time, score: row.signedGrade,
-        source, type, verification: "teacher_confirmed", sessionId: row.event?.sessionId ?? row.response?.sessionId ?? undefined }];
+        source, type, verification: "teacher_confirmed", sessionId: row.event?.sessionId ?? row.response?.sessionId ?? undefined,
+        ...(confirmed ? {opportunityId:confirmed.links.get(row.episodeKey)} : {}) }];
     });
     // A missing weight mapping must not silently turn a published assessment into a zero.
     if (events.length !== dimRows.filter((r) => r.signedGrade !== null).length || !events.length) {
@@ -489,14 +492,15 @@ export async function queryEffectiveStudentDimensions(
       return { ...e, repeatIndex };
     });
     const result = replay({ studentId: input.studentId, dimension: key, asOf: Number(at),
-      opportunities: null, events: ordered }, parsedRules);
+      opportunities: null, events: ordered }, parsedRules, confirmed?.roster);
     const status: DimensionEntry["status"] = result.status === "available" ? "published"
       : result.status === "inactive" ? "unknown"
       : result.status === "stale" ? "stale"
       : result.status === "provisional" ? "provisional" : "unknown";
     return { ...meta, score: result.value === 0 ? null : result.value, status,
-      evidenceCount: result.episodes, decayRecovery: result.negative < 0, explanation: result.reason };
-  });
+      evidenceCount: result.episodes, decayRecovery: result.negative < 0,
+      explanation: (confirmed ? `已确认观察窗口 ${confirmed.window.from} 至 ${confirmed.window.through} · r${confirmed.window.revision}；有效评分覆盖 ${result.coveredOpportunities ?? 0}/${result.opportunities ?? "未知"}；` : "") + result.reason };
+  }));
 
   return {
     ruleVersion: ruleRow.version,

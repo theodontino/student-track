@@ -216,6 +216,22 @@ erDiagram
     TEXT idempotencyKey UK
     DATETIME createdAt
   }
+  EvaluationOpportunityWindow {
+    TEXT id PK
+    TEXT studentId FK
+    TEXT dimension
+    INTEGER revision
+    TEXT status
+    TEXT semesterId
+    TEXT classId
+    TEXT from
+    TEXT through
+    TEXT manifestJson
+    TEXT scopeFingerprint
+    TEXT evidenceRef
+    TEXT confirmedBy
+    DATETIME confirmedAt
+  }
   Event {
     TEXT id PK
     TEXT studentId FK
@@ -644,6 +660,34 @@ erDiagram
     DATETIME createdAt
     DATETIME updatedAt
   }
+  School {
+    TEXT id PK
+    TEXT name
+    TEXT region
+  }
+  SchoolExamResult {
+    TEXT id PK
+    TEXT studentId FK
+    TEXT identityId FK
+    TEXT examKey
+    INTEGER revision
+    TEXT status
+    TEXT examDate
+    TEXT examType
+    TEXT subject
+    TEXT cohortScope
+    TEXT cohortKey
+    TEXT rankConvention
+    INTEGER rank
+    INTEGER participantCount
+    REAL rawScore
+    REAL rawMaxScore
+    REAL assignedScore
+    REAL assignedMaxScore
+    TEXT evidenceRef
+    TEXT confirmedBy
+    DATETIME confirmedAt
+  }
   ScoringRuleActivation {
     TEXT id PK
     TEXT scopeKey UK
@@ -894,6 +938,18 @@ erDiagram
     TEXT teacherComment
     DATETIME createdAt
     DATETIME updatedAt
+  }
+  StudentSchoolIdentity {
+    TEXT id PK
+    TEXT studentId FK
+    TEXT schoolId FK
+    TEXT grade
+    TEXT administrativeClass
+    TEXT effectiveFrom
+    TEXT effectiveThrough
+    TEXT evidenceRef
+    TEXT confirmedBy
+    DATETIME confirmedAt
   }
   SystemLog {
     TEXT id PK
@@ -1207,6 +1263,7 @@ erDiagram
   ReportSelectionSnapshot o|--o{ SavedReportView : "selectionSnapshotId"
   RewardSettlement o|--o{ RewardEntry : "settlementId"
   SavedReportView o|--o{ WorkspaceDashboardTile : "savedViewId"
+  School ||--o{ StudentSchoolIdentity : "schoolId"
   ScoringRuleVersion ||--o{ EventAssessment : "rulesId"
   ScoringRuleVersion ||--o{ ScoringRuleActivation : "rulesId"
   Semester ||--o{ Class : "semesterId"
@@ -1233,18 +1290,22 @@ erDiagram
   Student ||--o{ CommunicationPreferenceCandidate : "studentId"
   Student ||--o{ CreditLedgerEntry : "studentId"
   Student ||--o{ ElementResetStudentEntry : "studentId"
+  Student ||--o{ EvaluationOpportunityWindow : "studentId"
   Student ||--o{ Event : "studentId"
   Student ||--o{ EventAssessment : "studentId"
   Student ||--o{ RewardEntry : "studentId"
+  Student ||--o{ SchoolExamResult : "studentId"
   Student ||--o{ SessionMetric : "studentId"
   Student ||--o{ StudentClassEnrollment : "studentId"
   Student ||--o{ StudentLabel : "studentId"
   Student ||--o{ StudentPhoto : "studentId"
   Student ||--o{ StudentQuestionResponse : "studentId"
+  Student ||--o{ StudentSchoolIdentity : "studentId"
   Student ||--o{ TeacherObservation : "studentId"
   Student ||--o{ TeachingCommitment : "studentId"
   Student ||--o| CommunicationPreference : "studentId"
   StudentQuestionResponse o|--o{ EventAssessment : "responseId"
+  StudentSchoolIdentity ||--o{ SchoolExamResult : "identityId"
   TeacherObservation ||--o{ TeacherObservationSource : "observationId"
   TeachingCommitment o|--o{ CreditLedgerEntry : "commitmentId"
   TeachingCommitment ||--o{ CommitmentMilestone : "commitmentId"
@@ -1553,6 +1614,27 @@ erDiagram
 | `idempotencyKey` | `TEXT` | 是 | unique |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
+
+### EvaluationOpportunityWindow
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 是 | FK |
+| `dimension` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `status` | `TEXT` | 是 |  |
+| `semesterId` | `TEXT` | 是 |  |
+| `classId` | `TEXT` | 是 |  |
+| `from` | `TEXT` | 是 |  |
+| `through` | `TEXT` | 是 |  |
+| `manifestJson` | `TEXT` | 是 |  |
+| `scopeFingerprint` | `TEXT` | 是 |  |
+| `evidenceRef` | `TEXT` | 是 |  |
+| `confirmedBy` | `TEXT` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`studentId + dimension + revision`。
 
 ### Event
 
@@ -2121,6 +2203,44 @@ erDiagram
 | `updatedAt` | `DATETIME` | 是 |  |
 
 
+### School
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `name` | `TEXT` | 是 |  |
+| `region` | `TEXT` | 是 |  |
+
+复合唯一约束：`region + name`。
+
+### SchoolExamResult
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 是 | FK |
+| `identityId` | `TEXT` | 是 | FK |
+| `examKey` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `status` | `TEXT` | 是 |  |
+| `examDate` | `TEXT` | 是 |  |
+| `examType` | `TEXT` | 是 |  |
+| `subject` | `TEXT` | 是 |  |
+| `cohortScope` | `TEXT` | 否 |  |
+| `cohortKey` | `TEXT` | 否 |  |
+| `rankConvention` | `TEXT` | 否 |  |
+| `rank` | `INTEGER` | 否 |  |
+| `participantCount` | `INTEGER` | 否 |  |
+| `rawScore` | `REAL` | 否 |  |
+| `rawMaxScore` | `REAL` | 否 |  |
+| `assignedScore` | `REAL` | 否 |  |
+| `assignedMaxScore` | `REAL` | 否 |  |
+| `evidenceRef` | `TEXT` | 是 |  |
+| `confirmedBy` | `TEXT` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`studentId + examKey + revision`。
+
 ### ScoringRuleActivation
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -2447,6 +2567,22 @@ erDiagram
 | `teacherComment` | `TEXT` | 否 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 | `updatedAt` | `DATETIME` | 是 |  |
+
+
+### StudentSchoolIdentity
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 是 | FK |
+| `schoolId` | `TEXT` | 是 | FK |
+| `grade` | `TEXT` | 是 |  |
+| `administrativeClass` | `TEXT` | 是 |  |
+| `effectiveFrom` | `TEXT` | 是 |  |
+| `effectiveThrough` | `TEXT` | 是 |  |
+| `evidenceRef` | `TEXT` | 是 |  |
+| `confirmedBy` | `TEXT` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 
 ### SystemLog

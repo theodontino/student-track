@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { confirmSchoolIdentity, confirmSchoolExam, revokeSchoolExam, previewOpportunityWindow, confirmOpportunityWindow, revokeOpportunityWindow, listConfirmedEvaluationFacts } from "@/services/evaluation/confirmed-evidence";
 import { requireB5Actor } from "@/lib/b5-teacher-access";
 import { prisma } from "@/lib/prisma";
 import { ServiceError } from "@/services/service-error";
@@ -22,6 +23,11 @@ export const dynamic = "force-dynamic";
 
 
 const postActionSchema = z.discriminatedUnion("action", [
+  z.object({action:z.literal("confirm_school_identity"),semesterId:z.string().min(1),payload:z.unknown()}),
+  z.object({action:z.literal("confirm_school_exam"),semesterId:z.string().min(1),payload:z.unknown()}),
+  z.object({action:z.literal("revoke_school_exam"),semesterId:z.string().min(1),payload:z.unknown()}),
+  z.object({action:z.literal("confirm_opportunities"),semesterId:z.string().min(1),payload:z.unknown()}),
+  z.object({action:z.literal("revoke_opportunities"),semesterId:z.string().min(1),payload:z.unknown()}),
   z.object({ action: z.literal("register_rules"), rules: z.unknown() }),
   z.object({
     action: z.literal("activate_rules"),
@@ -70,17 +76,27 @@ export async function GET(request: NextRequest) {
     if (!auth.studentIds.includes(studentId)) {
       throw new ServiceError("无权查询该学生评价数据", 403);
     }
-    const [effective, candidates] = await Promise.all([
+    if(request.nextUrl.searchParams.get("mode")==="opportunity_preview") {
+      const preview=await previewOpportunityWindow(prisma,{
+        studentId,classId:request.nextUrl.searchParams.get("classId"),
+        dimension:request.nextUrl.searchParams.get("dimension"),
+        from:request.nextUrl.searchParams.get("from"),through:request.nextUrl.searchParams.get("through"),
+      },{...auth,semesterId});
+      return NextResponse.json(preview,{headers:{"Cache-Control":"no-store"}});
+    }
+    const [effective, candidates, evidence, rules] = await Promise.all([
       queryEffectiveStudentDimensions(prisma, { studentId }),
       prisma.eventAssessment.findMany({
         where: { studentId },
         orderBy: [{ createdAt: "desc" }],
         take: 50,
       }),
+      listConfirmedEvaluationFacts(prisma,studentId,{...auth,semesterId}),
+      prisma.scoringRuleVersion.findMany({select:{id:true,version:true,contentHash:true,configJson:true},orderBy:{createdAt:"desc"}}),
     ]);
     return NextResponse.json(
       {
-        effective,
+        effective,evidence,rules,
         assessments: candidates.map((c) => serializeAssessment(c as unknown as Record<string, unknown>)),
       },
       { headers: { "Cache-Control": "no-store" } },
@@ -97,6 +113,20 @@ export async function POST(request: NextRequest) {
     const actor = await requireB5Actor(request.headers, parsed.action === "submit_candidate");
 
     switch (parsed.action) {
+      case "confirm_school_identity":
+      case "confirm_school_exam":
+      case "revoke_school_exam":
+      case "confirm_opportunities":
+      case "revoke_opportunities": {
+        const access={...await resolveLocalTeacherB4Authorization(parsed.semesterId),semesterId:parsed.semesterId};
+        const handlers={
+          confirm_school_identity:confirmSchoolIdentity,confirm_school_exam:confirmSchoolExam,
+          revoke_school_exam:revokeSchoolExam,confirm_opportunities:confirmOpportunityWindow,
+          revoke_opportunities:revokeOpportunityWindow,
+        };
+        const result=await handlers[parsed.action](prisma,parsed.payload,access,actor);
+        return NextResponse.json({evidence:result},{status:201,headers:{"Cache-Control":"no-store"}});
+      }
       case "register_rules": {
         if (actor.role !== "teacher") throw new ServiceError("仅教师可注册评分规则", 403);
         const created = await registerFormalScoringRules(prisma, parsed.rules);

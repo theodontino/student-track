@@ -83,6 +83,9 @@ model StudentLabel {
 
 // 1. 学生基础档案
 model Student {
+  schoolIdentities StudentSchoolIdentity[]
+  schoolExamResults SchoolExamResult[]
+  evaluationOpportunityWindows EvaluationOpportunityWindow[]
   assessments EventAssessment[]
   commitments TeachingCommitment[]
   creditEntries CreditLedgerEntry[]
@@ -1845,4 +1848,80 @@ model WorkspaceOutlinerPreference {
   ownerKey  String   @id @default("local_teacher")
   prefsJson String
   updatedAt DateTime @updatedAt
+}
+
+// School facts are separate from ST enrollment and class/session IDs.
+model School {
+  id String @id @default(cuid())
+  name String
+  region String
+  identities StudentSchoolIdentity[]
+  @@unique([region, name])
+}
+
+model StudentSchoolIdentity {
+  id String @id @default(cuid())
+  studentId String
+  schoolId String
+  grade String
+  administrativeClass String
+  effectiveFrom String
+  effectiveThrough String
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  exams SchoolExamResult[]
+  @@index([studentId, effectiveFrom, effectiveThrough])
+}
+
+model SchoolExamResult {
+  id String @id @default(cuid())
+  studentId String
+  identityId String
+  examKey String
+  revision Int
+  status String
+  examDate String
+  examType String
+  subject String
+  cohortScope String?
+  cohortKey String?
+  rankConvention String?
+  rank Int?
+  participantCount Int?
+  rawScore Float?
+  rawMaxScore Float?
+  assignedScore Float?
+  assignedMaxScore Float?
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  identity StudentSchoolIdentity @relation(fields: [identityId], references: [id], onDelete: Cascade)
+  @@unique([studentId, examKey, revision])
+  @@index([studentId, confirmedAt])
+}
+
+// A teacher-attested complete opportunity manifest over a declared observation window.
+// Session identities are evidence references, not a second enrollment roster.
+model EvaluationOpportunityWindow {
+  id String @id @default(cuid())
+  studentId String
+  dimension String
+  revision Int
+  status String
+  semesterId String
+  classId String
+  from String
+  through String
+  manifestJson String
+  scopeFingerprint String
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  @@unique([studentId, dimension, revision])
+  @@index([studentId, dimension, confirmedAt])
 }
