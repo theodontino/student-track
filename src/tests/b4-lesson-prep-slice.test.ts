@@ -4,6 +4,8 @@ import {
   listB4LessonPrepSources,
   previewB4LessonPrepSlice,
 } from "@/services/b4-ui/lesson-prep-slice-service";
+import { planLesson } from "@/services/lesson-plan-service";
+import { LessonPlanSchema } from "@/lib/contracts/lesson-plan";
 import { createReportSelectionSnapshot } from "@/services/question-matrix-service";
 
 const P = "b4-lp-";
@@ -179,6 +181,28 @@ describe("B4-04 Selection-to-lesson read-only preview slice", () => {
       questionId: `${P}q-1`,
       versionId: `${P}qv-1`,
     });
+  });
+
+  it("rejects a restricted roster and impossible time budget, and preserves saved brief", async () => {
+    const request = { targetSessionId: `${P}ses-1`, focusTags: ["守恒计算"], excludeSeen: false };
+    const auth = { classIds: [`${P}cls-1`], studentIds: [`${P}stu-1`] };
+    await expect(previewB4LessonPrepSlice(request, { ...auth, studentIds: [] })).rejects.toThrow("完整在读名单权限");
+    await expect(previewB4LessonPrepSlice({ ...request, minutes: 20, walkMinutes: 21 }, auth)).rejects.toThrow("不能超过总课时");
+    const first = await previewB4LessonPrepSlice(request, auth);
+    await planLesson(LessonPlanSchema.parse({
+      operation: "plan_lesson", action: "save", targetSessionId: request.targetSessionId,
+      revision: 0, requestKey: "example-b4-save", previewHash: first.preview.previewHash,
+      minutes: 120, walkMinutes: 20, carryMinutes: 0, brief: {
+        studentIds: auth.studentIds,
+        semesterGoal: "本节课堂精准训练与前置巩固", focusTags: request.focusTags,
+        lessonMode: "sync", excludedKnowledgeTags: [], targetCount: 5, minutes: 120, excludeSeen: false,
+      },
+    }));
+    await expect(previewB4LessonPrepSlice({ ...request, lessonMode: "preview" }, auth)).rejects.toThrow("备课条件不可被预览覆盖");
+    const same = await previewB4LessonPrepSlice(request, auth);
+    expect(same.hasExistingSavedRevision).toBe(true);
+    expect(same.preview.saved).toBe(false);
+    expect(await prisma.agentCheckpoint.count({ where: { jobId: `lesson:${P}ses-1` } })).toBe(1);
   });
 
   it("propagates unconfirmed prerequisite gate on sync lesson preview without bypassing safety rules", async () => {

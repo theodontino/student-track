@@ -72,24 +72,29 @@ export function B4LessonPrepSlice({
   const [result, setResult] = useState<PreviewResponse | null>(null);
 
   const selectedSessionId = sessions.some((s) => s.id === sessionId) ? sessionId : (sessions[0]?.id ?? "");
+  const selectedSnapshotId = selectionSnapshots.some((s) => s.id === snapshotId) ? snapshotId : "";
+  const inputKey = JSON.stringify([selectedSessionId, selectedSnapshotId, minutes, walkMinutes, lessonMode]);
+  const [resultKey, setResultKey] = useState("");
 
   async function runPreview() {
     if (!selectedSessionId) return;
     setLoading(true);
     setError("");
+    setResult(null);
     try {
       const data = await requestJson<PreviewResponse>("/api/b4/lesson-prep/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           targetSessionId: selectedSessionId,
-          ...(snapshotId ? { selectionSnapshotId: snapshotId } : {}),
+          ...(selectedSnapshotId ? { selectionSnapshotId: selectedSnapshotId } : {}),
           minutes,
           walkMinutes,
           lessonMode,
         }),
       });
       setResult(data);
+      setResultKey(inputKey);
     } catch (err) {
       setError(err instanceof Error ? err.message : "生成备课预览失败");
     } finally {
@@ -137,7 +142,7 @@ export function B4LessonPrepSlice({
           <span>选区快照 (sel_)</span>
           <select
             aria-label="备课来源选区"
-            value={snapshotId}
+            value={selectedSnapshotId}
             onChange={(e) => setSnapshotId(e.target.value)}
             className="w-full rounded border border-[var(--color-border)] px-2 py-1"
           >
@@ -196,7 +201,7 @@ export function B4LessonPrepSlice({
         </div>
       )}
 
-      {result && (
+      {result && resultKey === inputKey && (
         <div data-testid="b4-lesson-prep-result" className="space-y-2 rounded border border-[var(--color-border)] p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <strong>
@@ -204,9 +209,11 @@ export function B4LessonPrepSlice({
               （合计 {result.preview.totalMinutes} 分钟）
             </strong>
             <span>
-              交付门禁：{result.preview.deliverable ? "可进入教师审核保存" : "先备范围未确认，暂不可正式交付"}
+              交付门禁：{result.preview.lesson.activities.length === 0 ? "无可用题目，暂不可交付" : result.preview.deliverable ? "可进入教师审核保存" : "先备范围未确认，暂不可正式交付"}
             </span>
           </div>
+
+          {result.selectionSummary && <p>选区来源：{result.selectionSummary.selectedQuestionCount} 题 / {result.selectionSummary.selectedStudentCount} 生{result.selectionSummary.restrictedByAuthorization ? " · 授权范围已缩窄" : ""}{result.selectionSummary.dataChangedSinceSnapshot ? " · 数据已变化，请核对" : ""}</p>}
 
           {result.preview.unconfirmedPrerequisites.length > 0 && (
             <p className="rounded border border-amber-300 p-2">

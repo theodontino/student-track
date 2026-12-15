@@ -34,9 +34,14 @@ export async function listB4LessonPrepSources(
   authorization: B4QueryAuthorization,
 ) {
   const cleanSemesterId = nonEmpty.parse(semesterId);
-  const allowedClasses = classId
+  const requestedClasses = classId
     ? authorization.classIds.filter((c) => c === classId)
     : authorization.classIds;
+  const classes = await prisma.class.findMany({
+    where: { id: { in: requestedClasses }, semesterId: cleanSemesterId, deletedAt: null, semester: { deletedAt: null } },
+    select: { id: true },
+  });
+  const allowedClasses = classes.map((c) => c.id);
   if (!allowedClasses.length) {
     return { sessions: [], selectionSnapshots: [] };
   }
@@ -74,29 +79,30 @@ export async function listB4LessonPrepSources(
     }),
   ]);
 
-  const classSet = new Set(allowedClasses);
-  const selectionSnapshots = rawSnapshots.flatMap((snap) => {
+  const allowed = new Set(authorization.studentIds);
+  const selectionSnapshots = [];
+  for (const snap of rawSnapshots) {
     try {
       const filters = JSON.parse(snap.filtersJson) as { classIds?: string[] };
       const selected = JSON.parse(snap.selectedIdsJson) as { questionIds?: string[]; studentIds?: string[] };
-      const snapClasses = Array.isArray(filters.classIds) ? filters.classIds : [];
-      if (snapClasses.length > 0 && !snapClasses.some((c) => classSet.has(c))) {
-        return [];
-      }
-      return [
-        {
-          id: snap.id,
-          reportKind: snap.reportKind,
-          denominatorMode: snap.denominatorMode,
-          questionCount: Array.isArray(selected.questionIds) ? selected.questionIds.length : 0,
-          studentCount: Array.isArray(selected.studentIds) ? selected.studentIds.length : 0,
-          createdAt: snap.createdAt.toISOString(),
-        },
-      ];
+      if (!Array.isArray(filters.classIds) || !filters.classIds.some((id) => allowedClasses.includes(id))) continue;
+      if (!Array.isArray(selected.studentIds) || !selected.studentIds.some((id) => allowed.has(id))) continue;
+      const resolved = await resolveReportSelectionSnapshot(snap.id, {
+        authorizedClassIds: allowedClasses,
+        authorizedStudentIds: authorization.studentIds,
+      });
+      selectionSnapshots.push({
+        id: snap.id,
+        reportKind: snap.reportKind,
+        denominatorMode: snap.denominatorMode,
+        questionCount: resolved.selectedQuestionIds.length,
+        studentCount: resolved.selectedStudentIds.length,
+        createdAt: snap.createdAt.toISOString(),
+      });
     } catch {
-      return [];
+      // Stale, malformed or unauthorized snapshots are not selectable.
     }
-  });
+  }
 
   return { sessions, selectionSnapshots };
 }
@@ -119,6 +125,41 @@ export async function previewB4LessonPrepSlice(rawInput: unknown, authorization:
     throw new ServiceError("无权预览该班级课次的备课方案", 403);
   }
 
+  if (input.walkMinutes + input.carryMinutes > input.minutes)
+    throw new ServiceError("巡堂与遗留时间不能超过总课时", 400);
+  // Existing lesson services are teacher-facing, not a restricted-principal API.
+  // Fail closed when the caller cannot cover the target class's active roster.
+  const roster = await prisma.studentClassEnrollment.findMany({
+    where: { semesterId: session.semesterId, classId: session.classId, rosterStatus: "ACTIVE" },
+    select: { studentId: true }, orderBy: { studentId: "asc" },
+  });
+  const allowed = new Set(authorization.studentIds);
+  const studentIds = roster.map((r) => r.studentId);
+  if (studentIds.some((id) => !allowed.has(id)))
+    throw new ServiceError("当前备课入口需要目标班级完整在读名单权限", 403);
+
+  const existingSaved = await prisma.agentCheckpoint.findFirst({
+    where: { jobId: `lesson:${input.targetSessionId}` },
+    orderBy: { revision: "desc" },
+    select: { revision: true },
+  });
+  // Keep saved lessons bound to their original brief and exact revision.
+  const saved = existingSaved ? await planLesson({
+    operation: "plan_lesson", action: "read", targetSessionId: input.targetSessionId,
+    revision: existingSaved.revision,
+  }) : null;
+  if (saved && (saved.lesson.studentIds.some((id) => !allowed.has(id)) ||
+      saved.lesson.brief.studentIds?.some((id) => !allowed.has(id))))
+    throw new ServiceError("已保存教案包含未授权学生", 403);
+  const savedBrief = saved?.lesson.brief;
+  if (savedBrief) {
+    const raw = rawInput as Record<string, unknown>;
+    const keys = ["semesterGoal", "focusTags", "lessonMode", "coveredPrerequisites", "excludedKnowledgeTags", "targetCount", "excludeSeen"] as const;
+    if ((input.selectionSnapshotId ?? null) !== (savedBrief.selectionSnapshotId ?? null) ||
+        keys.some((key) => Object.hasOwn(raw, key) && JSON.stringify(input[key]) !== JSON.stringify(savedBrief[key])))
+      throw new ServiceError("已保存教案的备课条件不可被预览覆盖，请沿用原选区与模式或通过原教案流程调整", 409);
+  }
+
   let selectionSummary: {
     selectionId: string;
     selectedQuestionCount: number;
@@ -129,8 +170,8 @@ export async function previewB4LessonPrepSlice(rawInput: unknown, authorization:
 
   if (input.selectionSnapshotId) {
     const resolved = await resolveReportSelectionSnapshot(input.selectionSnapshotId, {
-      authorizedClassIds: authorization.classIds,
-      authorizedStudentIds: authorization.studentIds,
+      authorizedClassIds: [session.classId],
+      authorizedStudentIds: savedBrief?.studentIds ?? studentIds,
     });
     if (
       resolved.filters.classIds.length > 0 &&
@@ -147,21 +188,21 @@ export async function previewB4LessonPrepSlice(rawInput: unknown, authorization:
     };
   }
 
-  const [context, existingSaved] = await Promise.all([
-    getLessonContext({
+  const context = await getLessonContext({
       operation: "get_lesson_context",
       targetSessionId: input.targetSessionId,
+      studentIds: savedBrief?.studentIds ?? studentIds,
       ...(input.selectionSnapshotId ? { selectionSnapshotId: input.selectionSnapshotId } : {}),
-      semesterGoal: input.semesterGoal,
-      focusTags: input.focusTags,
-      lessonMode: input.lessonMode,
-      ...(input.coveredPrerequisites ? { coveredPrerequisites: input.coveredPrerequisites } : {}),
-    }),
-    prisma.agentCheckpoint.findFirst({
-      where: { jobId: `lesson:${input.targetSessionId}` },
-      select: { revision: true },
-    }),
-  ]);
+      ...(savedBrief?.responseId ? { responseId: savedBrief.responseId } : {}),
+      semesterGoal: savedBrief?.semesterGoal ?? input.semesterGoal,
+      focusTags: savedBrief?.focusTags ?? input.focusTags,
+      lessonMode: savedBrief?.lessonMode ?? input.lessonMode,
+      ...(savedBrief ? {
+        ...(savedBrief.coveredPrerequisites ? { coveredPrerequisites: savedBrief.coveredPrerequisites } : {}),
+        ...(savedBrief.progressByStudent ? { progressByStudent: savedBrief.progressByStudent } : {}),
+        subject: savedBrief.subject,
+      } : input.coveredPrerequisites ? { coveredPrerequisites: input.coveredPrerequisites } : {}),
+    });
 
   const effectiveTags =
     input.focusTags.length === 1 &&
@@ -174,14 +215,14 @@ export async function previewB4LessonPrepSlice(rawInput: unknown, authorization:
     LessonPlanSchema.parse({
       operation: "plan_lesson",
       action: "preview",
+      revision: existingSaved?.revision ?? 0,
       targetSessionId: input.targetSessionId,
       minutes: input.minutes,
       walkMinutes: input.walkMinutes,
       carryMinutes: input.carryMinutes,
       ...(input.edits ? { edits: input.edits } : {}),
-      ...(!existingSaved
-        ? {
-            brief: {
+      ...(!savedBrief ? { brief: {
+              studentIds,
               semesterGoal: input.semesterGoal,
               focusTags: effectiveTags,
               lessonMode: input.lessonMode,
@@ -193,9 +234,7 @@ export async function previewB4LessonPrepSlice(rawInput: unknown, authorization:
               minutes: input.minutes,
               excludeSeen: input.excludeSeen ?? (input.selectionSnapshotId ? false : true),
               ...(input.selectionSnapshotId ? { selectionSnapshotId: input.selectionSnapshotId } : {}),
-            },
-          }
-        : {}),
+      } } : {}),
     }),
   );
 
