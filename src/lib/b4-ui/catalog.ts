@@ -1,0 +1,210 @@
+import { z } from "zod";
+import type { ContentGapCode, SemanticBlock } from "@/lib/question-bank/semantic-ir";
+
+export const REPORT_LAYOUT_SIZES = ["1x1", "2x1", "1x2", "2x2"] as const;
+export const UI_DENSITIES = ["chat", "dashboard", "outliner"] as const;
+export const GENERATION_PREFERENCES = ["minimal", "auto", "rich"] as const;
+
+export type ReportLayoutSize = (typeof REPORT_LAYOUT_SIZES)[number];
+export type UiDensity = (typeof UI_DENSITIES)[number];
+export type GenerationPreference = (typeof GENERATION_PREFERENCES)[number];
+
+const nonEmpty = z.string().trim().min(1);
+const instant = z.int().nonnegative().max(8_640_000_000_000_000);
+const paramValue = z.union([z.string(), z.number().finite(), z.boolean(), z.null(), z.array(z.string())]);
+
+export const queryRefSchema = z.strictObject({
+  queryId: nonEmpty,
+  params: z.record(nonEmpty, paramValue),
+  asOf: instant,
+  ruleVersion: nonEmpty,
+});
+
+export const actionRefSchema = z.strictObject({
+  actionId: z.enum(["open_drilldown", "copy_agent_task", "open_lesson_prep", "open_student_pop"]),
+  label: nonEmpty,
+  targetId: nonEmpty,
+  requiresTeacherConfirm: z.boolean(),
+});
+
+export const aiAnalysisSchema = z.strictObject({
+  text: nonEmpty,
+  dataFingerprint: nonEmpty,
+  asOf: instant,
+  ruleVersion: nonEmpty,
+});
+
+const contentGapValues = [
+  "unresolved_formula",
+  "missing_diagram_asset",
+  "unverified_critical_diagram",
+  "unreadable_diagram",
+  "missing_display_derivative",
+  "stale_version_check",
+  "prerequisite_check_conflict",
+] as const satisfies readonly ContentGapCode[];
+
+const semanticTextBlockSchema = z.strictObject({
+  kind: z.literal("text"),
+  sourcePart: z.enum(["shared_stem", "stem", "options", "answer", "analysis"]),
+  text: z.string(),
+});
+
+const semanticTableBlockSchema = z.strictObject({
+  kind: z.literal("table"),
+  sourcePart: z.enum(["shared_stem", "stem", "analysis"]),
+  headers: z.array(z.string()),
+  rows: z.array(z.array(z.string())),
+  markdown: z.string(),
+});
+
+const semanticImageRefBlockSchema = z.strictObject({
+  kind: z.literal("image_ref"),
+  assetId: nonEmpty,
+  mimeType: nonEmpty,
+  assetKind: nonEmpty,
+  role: z.enum(["diagram", "original"]),
+  displayDerivativeAssetId: nonEmpty.nullable(),
+  displayDerivativeStatus: z.enum(["ready", "not_needed", "missing"]),
+  semanticDescription: z.string().nullable(),
+  semanticVerificationStatus: z.enum(["unverified", "ai_verified", "teacher_verified", "unreadable"]),
+  missingInfo: z.array(z.string()),
+});
+
+const semanticBlockSchema: z.ZodType<SemanticBlock> = z.discriminatedUnion("kind", [
+  semanticTextBlockSchema,
+  semanticTableBlockSchema,
+  semanticImageRefBlockSchema,
+]);
+
+export const dimensionEntrySchema = z.strictObject({
+  key: nonEmpty,
+  label: nonEmpty,
+  group: z.enum(["upper", "lower"]),
+  score: z.number().finite().positive().lt(100).nullable(),
+  status: z.enum(["published", "unknown", "provisional", "stale", "not_started"]),
+  evidenceCount: z.int().nonnegative(),
+  decayRecovery: z.boolean().optional(),
+  explanation: z.string().optional(),
+});
+
+export const catalogComponentSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    id: nonEmpty,
+    kind: z.literal("metric_card"),
+    label: nonEmpty,
+    value: z.union([z.string(), z.number().finite()]),
+    status: z.enum(["ok", "unknown", "stale", "provisional", "not_started"]),
+    unit: nonEmpty.optional(),
+    hint: z.string().optional(),
+    drilldownId: nonEmpty.optional(),
+  }),
+  z.strictObject({
+    id: nonEmpty,
+    kind: z.literal("progress_bar"),
+    label: nonEmpty,
+    current: z.int().nonnegative(),
+    total: z.int().positive().nullable(),
+    stageLabel: nonEmpty.optional(),
+  }),
+  z.strictObject({
+    id: nonEmpty,
+    kind: z.literal("trend_sparkline"),
+    title: nonEmpty,
+    points: z.array(z.strictObject({ label: nonEmpty, value: z.number().finite() })).min(1),
+  }),
+  z.strictObject({
+    id: nonEmpty,
+    kind: z.literal("data_table"),
+    title: nonEmpty,
+    columns: z.array(z.strictObject({ key: nonEmpty, label: nonEmpty, sortable: z.boolean().optional() })).min(1),
+    rows: z.array(z.record(nonEmpty, z.union([z.string(), z.number().finite(), z.null()]))),
+    searchable: z.boolean().optional(),
+  }),
+  z.strictObject({
+    id: nonEmpty,
+    kind: z.literal("question_content"),
+    title: nonEmpty.optional(),
+    ir: z.strictObject({
+      blocks: z.array(semanticBlockSchema),
+      contentGaps: z.array(z.enum(contentGapValues)),
+    }),
+  }),
+  z.strictObject({
+    id: nonEmpty,
+    kind: z.literal("dimension_grid"),
+    dimensions: z.array(dimensionEntrySchema).min(1),
+  }),
+]);
+
+export const reportDefinitionSchema = z.strictObject({
+  id: nonEmpty,
+  schemaVersion: z.literal("1.0"),
+  catalogVersion: z.literal("st-b4-v1"),
+  mode: z.enum(["live", "snapshot"]),
+  title: nonEmpty,
+  layoutSize: z.enum(REPORT_LAYOUT_SIZES),
+  generationPreference: z.enum(GENERATION_PREFERENCES).default("auto"),
+  queryRef: queryRefSchema,
+  actionRefs: z.array(actionRefSchema),
+  components: z.array(catalogComponentSchema).min(1),
+  aiAnalysis: aiAnalysisSchema.optional(),
+});
+
+export type ActionRef = z.output<typeof actionRefSchema>;
+export type AiAnalysis = z.output<typeof aiAnalysisSchema>;
+export type CatalogComponent = z.output<typeof catalogComponentSchema>;
+export type DimensionEntry = z.output<typeof dimensionEntrySchema>;
+export type ReportDefinition = z.output<typeof reportDefinitionSchema>;
+
+export function parseReportDefinition(
+  raw: unknown,
+): { ok: true; value: ReportDefinition } | { ok: false; error: string } {
+  const parsed = reportDefinitionSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: parsed.error.issues[0]?.message ?? "Unsupported report definition",
+    };
+  }
+  return { ok: true, value: parsed.data };
+}
+
+export function isAiAnalysisStale(
+  aiAnalysis: AiAnalysis,
+  current: { dataFingerprint: string; asOf: number; ruleVersion: string },
+): boolean {
+  return (
+    aiAnalysis.dataFingerprint !== current.dataFingerprint ||
+    aiAnalysis.asOf !== current.asOf ||
+    aiAnalysis.ruleVersion !== current.ruleVersion
+  );
+}
+
+export type TableRow = Record<string, string | number | null>;
+
+export function filterAndSortTableRows(
+  rows: readonly TableRow[],
+  search: string,
+  sortKey: string | null,
+  sortDir: "asc" | "desc" = "asc",
+): TableRow[] {
+  const needle = search.trim().toLowerCase();
+  const filtered = needle
+    ? rows.filter((row) =>
+        Object.values(row).some((val) => val !== null && String(val).toLowerCase().includes(needle)),
+      )
+    : [...rows];
+
+  if (!sortKey) return filtered;
+  const factor = sortDir === "desc" ? -1 : 1;
+  return filtered.sort((a, b) => {
+    const va = a[sortKey] ?? null;
+    const vb = b[sortKey] ?? null;
+    if (va === null && vb === null) return 0;
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    if (typeof va === "number" && typeof vb === "number") return (va - vb) * factor;
+    return String(va).localeCompare(String(vb), "zh-Hans-CN") * factor;
+  });
+}
