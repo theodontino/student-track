@@ -54,6 +54,7 @@ model Class {
   classGroupMembership ClassGroupMembership?
   leadingClassGroups ClassGroup[] @relation("ClassGroupLeadClass")
   questionResponses StudentQuestionResponse[]
+  paperIntakeBatches PaperIntakeBatch[]
 
   @@unique([semesterId, code])
   @@index([semesterId, name])
@@ -106,6 +107,7 @@ model Student {
   photos StudentPhoto[]
   stepElementEncounters StepElementEncounter[]
   questionResponses StudentQuestionResponse[]
+  paperReceipts StudentPaperReceipt[]
 
   @@index([studentId])
 }
@@ -442,6 +444,7 @@ model ClassSession {
   questionResponses StudentQuestionResponse[]
   questionShortlistItems LessonQuestionShortlistItem[]
   questionUsageRecords QuestionUsageRecord[]
+  paperIntakeBatches PaperIntakeBatch[]
 
   @@unique([semesterId, classId, lessonNumber])
   @@index([semesterId, type, date])
@@ -1193,22 +1196,28 @@ model BankIntake {
 }
 
 model QuestionAsset {
-  id              String   @id @default(cuid())
-  assetKind       String   // "source_material" | "page_raster" | "question_crop" | "diagram_crop" | "response_crop"
-  mimeType        String
-  sizeBytes       Int
-  width           Int?
-  height          Int?
-  sha256          String   @unique
-  relativeLocator String
-  createdAt       DateTime @default(now())
+  id                 String   @id @default(cuid())
+  assetKind          String   // "source_material" | "page_raster" | "question_crop" | "diagram_crop" | "response_crop"
+  mimeType           String
+  sizeBytes          Int
+  width              Int?
+  height             Int?
+  sha256             String   @unique
+  relativeLocator    String
+  derivedFromAssetId String?
+  derivationMetaJson String?
+  createdAt          DateTime @default(now())
 
+  derivedFromAsset         QuestionAsset?            @relation("QuestionAssetDerivation", fields: [derivedFromAssetId], references: [id], onDelete: SetNull)
+  derivedAssets            QuestionAsset[]           @relation("QuestionAssetDerivation")
   sourceMaterials          SourceMaterial[]
   questionVersionOriginals QuestionVersion[]         @relation("QuestionVersionOriginalImage")
   responseInitialImages    StudentQuestionResponse[] @relation("ResponseInitialImage")
   responseRevisedImages    StudentQuestionResponse[] @relation("ResponseRevisedImage")
+  paperReceipts            StudentPaperReceipt[]
 
   @@index([assetKind, createdAt])
+  @@index([derivedFromAssetId])
 }
 
 model SourceMaterial {
@@ -1224,9 +1233,10 @@ model SourceMaterial {
   pagesJson  String   @default("[]")
   createdAt  DateTime @default(now())
 
-  fileAsset     QuestionAsset              @relation(fields: [fileAssetId], references: [id], onDelete: Restrict)
-  captureDrafts QuestionCaptureDraft[]
-  appearances   QuestionSourceAppearance[]
+  fileAsset          QuestionAsset              @relation(fields: [fileAssetId], references: [id], onDelete: Restrict)
+  captureDrafts      QuestionCaptureDraft[]
+  appearances        QuestionSourceAppearance[]
+  paperIntakeBatches PaperIntakeBatch[]
 
   @@index([sourceKind, createdAt])
   @@index([fileAssetId])
@@ -1315,6 +1325,7 @@ model QuestionVersion {
 
   question             Question                    @relation(fields: [questionId], references: [id], onDelete: Cascade)
   originalImageAsset   QuestionAsset?              @relation("QuestionVersionOriginalImage", fields: [originalImageAssetId], references: [id], onDelete: SetNull)
+  annotations          QuestionAnnotation[]
   responses            StudentQuestionResponse[]
   shortlistPinnedItems LessonQuestionShortlistItem[] @relation("ShortlistPinnedVersion")
   usageRecords         QuestionUsageRecord[]
@@ -1324,23 +1335,26 @@ model QuestionVersion {
 }
 
 model QuestionAnnotation {
-  id           String   @id @default(cuid())
-  questionId   String
-  dimension    String
-  tag          String
-  description  String?
-  evidence     String?
-  targetPart   String?
-  source       String   // "ai" | "teacher" | "classroom"
-  supersedesId String?
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
+  id                String   @id @default(cuid())
+  questionId        String
+  questionVersionId String?
+  dimension         String
+  tag               String
+  description       String?
+  evidence          String?
+  targetPart        String?
+  source            String   // "ai" | "teacher" | "classroom"
+  supersedesId      String?
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
 
-  question     Question             @relation(fields: [questionId], references: [id], onDelete: Cascade)
-  supersedes   QuestionAnnotation?  @relation("AnnotationSupersession", fields: [supersedesId], references: [id], onDelete: SetNull)
-  supersededBy QuestionAnnotation[] @relation("AnnotationSupersession")
+  question        Question             @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  questionVersion QuestionVersion?     @relation(fields: [questionVersionId], references: [id], onDelete: SetNull)
+  supersedes      QuestionAnnotation?  @relation("AnnotationSupersession", fields: [supersedesId], references: [id], onDelete: SetNull)
+  supersededBy    QuestionAnnotation[] @relation("AnnotationSupersession")
 
   @@index([questionId, isActive])
+  @@index([questionId, questionVersionId, isActive])
   @@index([dimension, tag, isActive])
   @@index([supersedesId])
 }
@@ -1548,4 +1562,49 @@ model RewardSettlement {
   confirmedAt DateTime @default(now())
   entries RewardEntry[]
   @@unique([classId, period])
+}
+
+model PaperIntakeBatch {
+  id                  String   @id @default(cuid())
+  idempotencyKey      String   @unique
+  title               String
+  sourceMaterialId    String
+  classId             String?
+  sessionId           String?
+  status              String   @default("open") // "open" | "split_partial" | "split_complete" | "archived"
+  splitCheckpointJson String   @default("{}")
+  createdBy           String   @default("teacher")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  sourceMaterial SourceMaterial        @relation(fields: [sourceMaterialId], references: [id], onDelete: Restrict)
+  class          Class?                @relation(fields: [classId], references: [id], onDelete: SetNull)
+  session        ClassSession?         @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  receipts       StudentPaperReceipt[]
+
+  @@index([sourceMaterialId])
+  @@index([classId, sessionId])
+}
+
+model StudentPaperReceipt {
+  id                    String   @id @default(cuid())
+  batchId               String
+  studentId             String?
+  claimedName           String?
+  status                String   // "received" | "missing_pages" | "blurry" | "unclaimed" | "missing_paper"
+  fileAssetId           String?
+  expectedPages         Int?
+  receivedPagesJson     String   @default("[]")
+  missingPagesJson      String   @default("[]")
+  issueNote             String?
+  archivedResponseCount Int      @default(0)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  batch     PaperIntakeBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  student   Student?         @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  fileAsset QuestionAsset?   @relation(fields: [fileAssetId], references: [id], onDelete: SetNull)
+
+  @@index([batchId, status])
+  @@index([batchId, studentId])
 }

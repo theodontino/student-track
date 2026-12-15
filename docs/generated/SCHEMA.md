@@ -398,6 +398,19 @@ erDiagram
     DATETIME completedAt
     DATETIME updatedAt
   }
+  PaperIntakeBatch {
+    TEXT id PK
+    TEXT idempotencyKey UK
+    TEXT title
+    TEXT sourceMaterialId FK
+    TEXT classId FK
+    TEXT sessionId FK
+    TEXT status
+    TEXT splitCheckpointJson
+    TEXT createdBy
+    DATETIME createdAt
+    DATETIME updatedAt
+  }
   Question {
     TEXT id PK
     TEXT subject
@@ -411,6 +424,7 @@ erDiagram
   QuestionAnnotation {
     TEXT id PK
     TEXT questionId FK
+    TEXT questionVersionId FK
     TEXT dimension
     TEXT tag
     TEXT description
@@ -430,6 +444,8 @@ erDiagram
     INTEGER height
     TEXT sha256 UK
     TEXT relativeLocator
+    TEXT derivedFromAssetId FK
+    TEXT derivationMetaJson
     DATETIME createdAt
   }
   QuestionCaptureDraft {
@@ -692,6 +708,21 @@ erDiagram
     TEXT studentId FK
     TEXT labelId FK
   }
+  StudentPaperReceipt {
+    TEXT id PK
+    TEXT batchId FK
+    TEXT studentId FK
+    TEXT claimedName
+    TEXT status
+    TEXT fileAssetId FK
+    INTEGER expectedPages
+    TEXT receivedPagesJson
+    TEXT missingPagesJson
+    TEXT issueNote
+    INTEGER archivedResponseCount
+    DATETIME createdAt
+    DATETIME updatedAt
+  }
   StudentPhoto {
     TEXT id PK
     TEXT studentId FK
@@ -924,6 +955,7 @@ erDiagram
   Class o|--o{ ClassGroup : "leadClassId"
   Class o|--o{ ClassSession : "classId"
   Class o|--o{ FeedbackPlan : "classId"
+  Class o|--o{ PaperIntakeBatch : "classId"
   Class o|--o{ StudentQuestionResponse : "classId"
   Class ||--o{ StudentClassEnrollment : "classId"
   Class ||--o{ TeacherTask : "classId"
@@ -933,6 +965,7 @@ erDiagram
   ClassSession o|--o{ FeedbackPlan : "rangeEndSessionId"
   ClassSession o|--o{ FeedbackPlan : "rangeStartSessionId"
   ClassSession o|--o{ FeedbackPlan : "sessionId"
+  ClassSession o|--o{ PaperIntakeBatch : "sessionId"
   ClassSession o|--o{ QuestionUsageRecord : "sessionId"
   ClassSession o|--o{ SessionMetric : "sessionId"
   ClassSession o|--o{ StudentQuestionResponse : "sessionId"
@@ -977,6 +1010,7 @@ erDiagram
   GroupLesson ||--o{ GroupLessonSession : "groupLessonId"
   GroupLessonRevision o|--o{ FeedbackPlanBatch : "sharedLessonRevisionId"
   Label ||--o{ StudentLabel : "labelId"
+  PaperIntakeBatch ||--o{ StudentPaperReceipt : "batchId"
   Question o|--o{ Question : "parentQuestionId"
   Question ||--o{ LessonQuestionShortlistItem : "questionId"
   Question ||--o{ QuestionAnnotation : "questionId"
@@ -985,12 +1019,15 @@ erDiagram
   Question ||--o{ QuestionVersion : "questionId"
   Question ||--o{ StudentQuestionResponse : "questionId"
   QuestionAnnotation o|--o{ QuestionAnnotation : "supersedesId"
+  QuestionAsset o|--o{ QuestionAsset : "derivedFromAssetId"
   QuestionAsset o|--o{ QuestionVersion : "originalImageAssetId"
+  QuestionAsset o|--o{ StudentPaperReceipt : "fileAssetId"
   QuestionAsset o|--o{ StudentQuestionResponse : "initialImageAssetId"
   QuestionAsset o|--o{ StudentQuestionResponse : "revisedImageAssetId"
   QuestionAsset ||--o{ SourceMaterial : "fileAssetId"
   QuestionSourceAppearance o|--o{ StudentQuestionResponse : "sourceAppearanceId"
   QuestionVersion o|--o{ LessonQuestionShortlistItem : "pinnedVersionId"
+  QuestionVersion o|--o{ QuestionAnnotation : "questionVersionId"
   QuestionVersion o|--o{ QuestionUsageRecord : "questionVersionId"
   QuestionVersion ||--o{ StudentQuestionResponse : "questionVersionId"
   RewardSettlement o|--o{ RewardEntry : "settlementId"
@@ -1005,10 +1042,12 @@ erDiagram
   SessionRecording ||--o{ FeedbackRecordingReview : "recordingId"
   SessionRecording ||--o{ SessionRecordingSegment : "recordingId"
   SessionRecording ||--o| RecordingTranscript : "recordingId"
+  SourceMaterial ||--o{ PaperIntakeBatch : "sourceMaterialId"
   SourceMaterial ||--o{ QuestionCaptureDraft : "materialId"
   SourceMaterial ||--o{ QuestionSourceAppearance : "materialId"
   Student o|--o{ FeedbackPlanItem : "studentId"
   Student o|--o{ StepElementEncounter : "studentId"
+  Student o|--o{ StudentPaperReceipt : "studentId"
   Student o|--o{ TeacherTask : "studentId"
   Student o|--o{ WeComHandoffPackage : "selectedStudentId"
   Student ||--o{ Attendance : "studentId"
@@ -1575,6 +1614,23 @@ erDiagram
 
 复合唯一约束：`classId + phase + sourceFingerprint`。
 
+### PaperIntakeBatch
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `idempotencyKey` | `TEXT` | 是 | unique |
+| `title` | `TEXT` | 是 |  |
+| `sourceMaterialId` | `TEXT` | 是 | FK |
+| `classId` | `TEXT` | 否 | FK |
+| `sessionId` | `TEXT` | 否 | FK |
+| `status` | `TEXT` | 是 | default: 'open' |
+| `splitCheckpointJson` | `TEXT` | 是 | default: '{}' |
+| `createdBy` | `TEXT` | 是 | default: 'teacher' |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+
+
 ### Question
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -1595,6 +1651,7 @@ erDiagram
 |---|---|---|---|
 | `id` | `TEXT` | 是 | PK |
 | `questionId` | `TEXT` | 是 | FK |
+| `questionVersionId` | `TEXT` | 否 | FK |
 | `dimension` | `TEXT` | 是 |  |
 | `tag` | `TEXT` | 是 |  |
 | `description` | `TEXT` | 否 |  |
@@ -1618,6 +1675,8 @@ erDiagram
 | `height` | `INTEGER` | 否 |  |
 | `sha256` | `TEXT` | 是 | unique |
 | `relativeLocator` | `TEXT` | 是 |  |
+| `derivedFromAssetId` | `TEXT` | 否 | FK |
+| `derivationMetaJson` | `TEXT` | 否 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 
@@ -1972,6 +2031,25 @@ erDiagram
 | `labelId` | `TEXT` | 是 | FK |
 
 复合唯一约束：`studentId + labelId`。
+
+### StudentPaperReceipt
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `batchId` | `TEXT` | 是 | FK |
+| `studentId` | `TEXT` | 否 | FK |
+| `claimedName` | `TEXT` | 否 |  |
+| `status` | `TEXT` | 是 |  |
+| `fileAssetId` | `TEXT` | 否 | FK |
+| `expectedPages` | `INTEGER` | 否 |  |
+| `receivedPagesJson` | `TEXT` | 是 | default: '[]' |
+| `missingPagesJson` | `TEXT` | 是 | default: '[]' |
+| `issueNote` | `TEXT` | 否 |  |
+| `archivedResponseCount` | `INTEGER` | 是 | default: 0 |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+
 
 ### StudentPhoto
 
