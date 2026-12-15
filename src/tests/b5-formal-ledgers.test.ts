@@ -42,7 +42,9 @@ async function seedStudents(tag: string) {
 }
 
 afterEach(async () => {
-  // Immutable ledger rows are intentionally retained in the isolated temp DB; each test uses a unique tag.
+  // Immutable ledger rows are intentionally retained in the isolated temp DB; soft-delete test scopes so sibling tests never pick them as active default semester.
+  await prisma.class.updateMany({ where: { id: { startsWith: P } }, data: { deletedAt: new Date() } });
+  await prisma.semester.updateMany({ where: { id: { startsWith: P } }, data: { deletedAt: new Date() } });
 });
 
 describe("B5-02 formal commitment, Credit ledger, and Element Reset ledger", () => {

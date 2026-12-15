@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { experimentalRules } from "@/config/evaluation";
 import { previewCandidate } from "@/services/evaluation/candidates";
@@ -15,6 +15,11 @@ import {
 const P = "b5-apv-";
 const TEACHER = { role: "teacher" as const, actorId: "teacher-main" };
 const AGENT = { role: "agent" as const, actorId: "agent-worker" };
+
+afterEach(async () => {
+  await prisma.class.updateMany({ where: { id: { startsWith: P } }, data: { deletedAt: new Date() } });
+  await prisma.semester.updateMany({ where: { id: { startsWith: P } }, data: { deletedAt: new Date() } });
+});
 
 describe("B5-03 frozen teacher approval batch & Agent execution gate", () => {
   it("blocks Agent freeze/self-approve, enforces hash match, executes approved assessment publish with partial invalidation, and guards external_send / wcg_prefill", async () => {
