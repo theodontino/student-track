@@ -27,6 +27,17 @@ import {
 import { ingestSourceMaterial } from "@/services/question-capture-service";
 
 let runtimeRoot = "";
+const cleanup = {
+  semesterIds: [] as string[],
+  studentIds: [] as string[],
+  materialIds: [] as string[],
+};
+
+async function ingestTestPaper(input: Parameters<typeof ingestSourceMaterial>[0]) {
+  const ing = await ingestSourceMaterial(input);
+  cleanup.materialIds.push(ing.material.id);
+  return ing;
+}
 
 async function makePng(width: number, height: number, color: { r: number; g: number; b: number }): Promise<Buffer> {
   return sharp({
@@ -112,6 +123,7 @@ async function seedRosterContext(suffix: string) {
   const sem = await prisma.semester.create({
     data: { name: `test-b2-${suffix}`, startDate: "2099-01-01", endDate: "2099-12-31" },
   });
+  cleanup.semesterIds.push(sem.id);
   const klass = await prisma.class.create({
     data: { semesterId: sem.id, code: `B2-${suffix}`, name: "高三化学实验班" },
   });
@@ -132,6 +144,7 @@ async function seedRosterContext(suffix: string) {
       }),
     ),
   );
+  cleanup.studentIds.push(...students.map((s) => s.id));
   await prisma.studentClassEnrollment.createMany({
     data: students.map((s, idx) => ({
       studentId: s.id,
@@ -144,13 +157,44 @@ async function seedRosterContext(suffix: string) {
 }
 
 beforeEach(async () => {
+  cleanup.semesterIds = [];
+  cleanup.studentIds = [];
+  cleanup.materialIds = [];
   runtimeRoot = await fs.mkdtemp(path.join(os.tmpdir(), "student-track-m23-"));
   vi.stubEnv("STUDENT_TRACK_RUNTIME_ROOT", runtimeRoot);
 });
 
 afterEach(async () => {
-  vi.unstubAllEnvs();
-  if (runtimeRoot) await fs.rm(runtimeRoot, { recursive: true, force: true });
+  try {
+    if (cleanup.materialIds.length > 0) {
+      await prisma.paperIntakeBatch.deleteMany({ where: { sourceMaterialId: { in: cleanup.materialIds } } });
+      const apps = await prisma.questionSourceAppearance.findMany({
+        where: { materialId: { in: cleanup.materialIds } },
+        select: { questionId: true },
+      });
+      const qIds = Array.from(new Set(apps.map((a) => a.questionId)));
+      if (qIds.length > 0) {
+        await prisma.studentQuestionResponse.deleteMany({ where: { questionId: { in: qIds } } });
+        await prisma.lessonQuestionShortlistItem.deleteMany({ where: { questionId: { in: qIds } } });
+        await prisma.questionUsageRecord.deleteMany({ where: { questionId: { in: qIds } } });
+        await prisma.questionAnnotation.deleteMany({ where: { questionId: { in: qIds } } });
+        await prisma.question.deleteMany({ where: { id: { in: qIds } } });
+      }
+      await prisma.sourceMaterial.deleteMany({ where: { id: { in: cleanup.materialIds } } });
+    }
+    if (cleanup.studentIds.length > 0) {
+      await prisma.studentQuestionResponse.deleteMany({ where: { studentId: { in: cleanup.studentIds } } });
+      await prisma.student.deleteMany({ where: { id: { in: cleanup.studentIds } } });
+    }
+    if (cleanup.semesterIds.length > 0) {
+      await prisma.classSession.deleteMany({ where: { semesterId: { in: cleanup.semesterIds } } });
+      await prisma.class.deleteMany({ where: { semesterId: { in: cleanup.semesterIds } } });
+      await prisma.semester.deleteMany({ where: { id: { in: cleanup.semesterIds } } });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    if (runtimeRoot) await fs.rm(runtimeRoot, { recursive: true, force: true });
+  }
 });
 
 describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
@@ -161,7 +205,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
 
     const diagramPng = await makePng(120, 80, { r: 220, g: 235, b: 250 });
     const paperBuf = buildChemistryPaperDocx(diagramPng, suffix);
-    const ing = await ingestSourceMaterial({
+    const ing = await ingestTestPaper({
       title: `化学周测-${suffix}`,
       mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       buffer: paperBuf,
@@ -275,7 +319,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
 
     const diagramPng = await makePng(120, 80, { r: 210, g: 230, b: 240 });
     const paperBuf = buildChemistryPaperDocx(diagramPng, suffix);
-    const ing = await ingestSourceMaterial({
+    const ing = await ingestTestPaper({
       title: `化学综合卷-${suffix}`,
       mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       buffer: paperBuf,
@@ -468,7 +512,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
     const suffix = randomUUID().slice(0, 8);
     const { klass, session, activeStudents } = await seedRosterContext(suffix);
     const imgBuf = await makePng(100, 100, { r: 200, g: 200, b: 200 });
-    const ing = await ingestSourceMaterial({
+    const ing = await ingestTestPaper({
       title: `纯图原卷-${suffix}`,
       mimeType: "image/png",
       buffer: imgBuf,
@@ -496,7 +540,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
 
     const diagramPng = await makePng(100, 80, { r: 215, g: 225, b: 245 });
     const paperBuf = buildChemistryPaperDocx(diagramPng, suffix);
-    const ing = await ingestSourceMaterial({
+    const ing = await ingestTestPaper({
       title: `API化学卷-${suffix}`,
       mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       buffer: paperBuf,
@@ -620,7 +664,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
 
     const diagramPng = await makePng(80, 60, { r: 210, g: 230, b: 245 });
     const paperBuf = buildChemistryPaperDocx(diagramPng, suffix);
-    const ing = await ingestSourceMaterial({
+    const ing = await ingestTestPaper({
       title: `Agent化学卷-${suffix}`,
       mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       buffer: paperBuf,
@@ -697,6 +741,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
     const outsider = await prisma.student.create({
       data: { name: "外班生", studentId: `b2-out-${suffix}`, gender: "男" },
     });
+    cleanup.studentIds.push(outsider.id);
     const otherClass = await prisma.class.create({
       data: { semesterId: sem.id, code: `B2-OTHER-${suffix}`, name: "对照班" },
     });
@@ -722,7 +767,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
     });
 
     const diagramPng = await makePng(80, 60, { r: 200, g: 220, b: 240 });
-    const ing = await ingestSourceMaterial({
+    const ing = await ingestTestPaper({
       title: `P1-2校验卷-${suffix}`,
       mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       buffer: buildChemistryPaperDocx(diagramPng, suffix),
@@ -881,7 +926,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
     const [s1, s2] = activeStudents;
 
     const diagramPng = await makePng(80, 60, { r: 210, g: 225, b: 245 });
-    const ing = await ingestSourceMaterial({
+    const ing = await ingestTestPaper({
       title: `锁卷校验-${suffix}`,
       mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       buffer: buildChemistryPaperDocx(diagramPng, suffix),
@@ -965,7 +1010,7 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
     const { klass, session, activeStudents } = await seedRosterContext(suffix);
 
     const diagramPng = await makePng(80, 60, { r: 205, g: 225, b: 240 });
-    const ing = await ingestSourceMaterial({
+    const ing = await ingestTestPaper({
       title: `降级重算卷-${suffix}`,
       mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       buffer: buildChemistryPaperDocx(diagramPng, suffix),
