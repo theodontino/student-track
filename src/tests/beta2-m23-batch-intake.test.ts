@@ -874,4 +874,152 @@ describe("B2-01 Batch Paper Intake, Single-Split & Response Archiving", () => {
     expect(fullRes.archivedStudentCount).toBe(activeStudents.length);
     expect(fullRes.ledger.batch.status).toBe("archived");
   });
+
+  it("locks studentId and fileAssetId on receipts that already have archived responses", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const { klass, session, activeStudents } = await seedRosterContext(suffix);
+    const [s1, s2] = activeStudents;
+
+    const diagramPng = await makePng(80, 60, { r: 210, g: 225, b: 245 });
+    const ing = await ingestSourceMaterial({
+      title: `锁卷校验-${suffix}`,
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      buffer: buildChemistryPaperDocx(diagramPng, suffix),
+    });
+    const scanPng1 = (await makePng(80, 100, { r: 235, g: 235, b: 235 })).toString("base64");
+    const scanPng2 = (await makePng(80, 100, { r: 220, g: 240, b: 220 })).toString("base64");
+
+    const batchRes = await createPaperIntakeBatch({
+      idempotencyKey: `lock-batch-${suffix}`,
+      title: `归档锁定-${suffix}`,
+      sourceMaterialId: ing.material.id,
+      classId: klass.id,
+      sessionId: session.id,
+      receipts: [
+        {
+          studentId: s1.id,
+          status: "received",
+          fileBase64: scanPng1,
+          fileMimeType: "image/png",
+          receivedPages: [1, 2],
+        },
+        { studentId: s2.id, status: "missing_paper", issueNote: "缺卷" },
+      ],
+    });
+    const batchId = batchRes.ledger.batch.id;
+    const s1ReceiptBefore = batchRes.ledger.receipts.find((r) => r.studentId === s1.id)!;
+    expect(s1ReceiptBefore.fileAssetId).toBeTruthy();
+
+    await splitPaperIntakeBatch(batchId);
+    const archiveRes = await archiveBatchStudentResponses(batchId, {
+      items: [
+        {
+          studentId: s1.id,
+          responses: [
+            { questionNo: "1", submissionStatus: "submitted", outcome: "correct", initialAnswerText: "B" },
+          ],
+        },
+      ],
+    });
+    expect(archiveRes.archivedStudentCount).toBe(1);
+
+    // Attempt to rebind studentId s1 -> s2 -> rejected with 409
+    await expect(
+      updatePaperIntakeReceipts(batchId, {
+        updates: [{ receiptId: s1ReceiptBefore.id, studentId: s2.id }],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Attempt to swap fileAssetId (via new upload or null) -> rejected with 409
+    await expect(
+      updatePaperIntakeReceipts(batchId, {
+        updates: [{ receiptId: s1ReceiptBefore.id, fileBase64: scanPng2, fileMimeType: "image/png" }],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      updatePaperIntakeReceipts(batchId, {
+        updates: [{ receiptId: s1ReceiptBefore.id, fileAssetId: null }],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Verify s1's receipt & archived responses remain untouched
+    const ledgerAfter = await getPaperIntakeLedger(batchId);
+    const s1ReceiptAfter = ledgerAfter.receipts.find((r) => r.id === s1ReceiptBefore.id)!;
+    expect(s1ReceiptAfter.studentId).toBe(s1.id);
+    expect(s1ReceiptAfter.fileAssetId).toBe(s1ReceiptBefore.fileAssetId);
+    expect(s1ReceiptAfter.archivedResponseCount).toBe(1);
+    expect(
+      await prisma.studentQuestionResponse.count({
+        where: { studentId: s1.id, idempotencyKey: { startsWith: `batch:${batchId}:s:${s1.id}:q:` } },
+      }),
+    ).toBe(1);
+    expect(
+      await prisma.studentQuestionResponse.count({
+        where: { studentId: s2.id, idempotencyKey: { startsWith: `batch:${batchId}:` } },
+      }),
+    ).toBe(0);
+  });
+
+  it("downgrades batch.status from archived to split_complete when a receipt changes away from received", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const { klass, session, activeStudents } = await seedRosterContext(suffix);
+
+    const diagramPng = await makePng(80, 60, { r: 205, g: 225, b: 240 });
+    const ing = await ingestSourceMaterial({
+      title: `降级重算卷-${suffix}`,
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      buffer: buildChemistryPaperDocx(diagramPng, suffix),
+    });
+
+    const batchRes = await createPaperIntakeBatch({
+      idempotencyKey: `downgrade-batch-${suffix}`,
+      title: `状态降级-${suffix}`,
+      sourceMaterialId: ing.material.id,
+      classId: klass.id,
+      sessionId: session.id,
+      receipts: activeStudents.map((st) => ({
+        studentId: st.id,
+        status: "received" as const,
+        receivedPages: [1, 2],
+      })),
+    });
+    const batchId = batchRes.ledger.batch.id;
+    await splitPaperIntakeBatch(batchId);
+
+    const archiveRes = await archiveBatchStudentResponses(batchId, {
+      items: activeStudents.map((st) => ({
+        studentId: st.id,
+        responses: [
+          { questionNo: "1", submissionStatus: "submitted" as const, outcome: "correct" as const, initialAnswerText: "B" },
+          { questionNo: "15(1)", submissionStatus: "submitted" as const, outcome: "correct" as const, initialAnswerText: "4FeS2+11O2=2Fe2O3+8SO2" },
+          { questionNo: "15(2)", submissionStatus: "submitted" as const, outcome: "correct" as const, initialAnswerText: "防止酸雾" },
+        ],
+      })),
+    });
+    expect(archiveRes.batchComplete).toBe(true);
+    expect(archiveRes.ledger.batch.status).toBe("archived");
+
+    const targetReceipt = archiveRes.ledger.receipts[0]!;
+    const downgraded = await updatePaperIntakeReceipts(batchId, {
+      updates: [
+        {
+          receiptId: targetReceipt.id,
+          status: "missing_pages",
+          receivedPages: [1],
+          missingPages: [2],
+          issueNote: "复核发现第2页缺失",
+        },
+      ],
+    });
+    expect(downgraded.ledger.batch.status).toBe("split_complete");
+    const updatedReceipt = downgraded.ledger.receipts.find((r) => r.id === targetReceipt.id)!;
+    expect(updatedReceipt.status).toBe("missing_pages");
+    expect(updatedReceipt.archivedResponseCount).toBe(3);
+
+    const dbBatch = await prisma.paperIntakeBatch.findUnique({
+      where: { id: batchId },
+      select: { status: true },
+    });
+    expect(dbBatch?.status).toBe("split_complete");
+  });
 });

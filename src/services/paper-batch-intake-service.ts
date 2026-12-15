@@ -1,4 +1,4 @@
-import { Prisma } from "@/generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import {
   ArchiveBatchResponsesInputSchema,
   BatchCorrectSplitQuestionsInputSchema,
@@ -75,6 +75,139 @@ const ALL_RECEIPT_STATUSES: PaperReceiptStatus[] = [
   "unclaimed",
   "missing_paper",
 ];
+
+type BatchIntakeDb = PrismaClient | Prisma.TransactionClient;
+
+async function getPersistedBatchSlotQuestionIdsForStudent(
+  db: BatchIntakeDb,
+  batchId: string,
+  studentId: string,
+  splitSlots: SplitCheckpointSlotDto[],
+): Promise<Set<string>> {
+  if (splitSlots.length === 0) {
+    return new Set();
+  }
+  const slotQuestionIds = new Set(splitSlots.map((s) => s.questionId));
+  const slotVersionIds = new Set(splitSlots.map((s) => s.questionVersionId));
+  const rows = await db.studentQuestionResponse.findMany({
+    where: {
+      studentId,
+      idempotencyKey: { startsWith: `batch:${batchId}:s:${studentId}:q:` },
+    },
+    select: {
+      questionId: true,
+      questionVersionId: true,
+    },
+  });
+  const persisted = new Set<string>();
+  for (const row of rows) {
+    if (slotQuestionIds.has(row.questionId) || slotVersionIds.has(row.questionVersionId)) {
+      persisted.add(row.questionId);
+    }
+  }
+  return persisted;
+}
+
+async function countPersistedBatchResponsesForStudent(
+  db: BatchIntakeDb,
+  batchId: string,
+  studentId: string,
+  splitSlots: SplitCheckpointSlotDto[],
+): Promise<number> {
+  const persisted = await getPersistedBatchSlotQuestionIdsForStudent(
+    db,
+    batchId,
+    studentId,
+    splitSlots,
+  );
+  return persisted.size;
+}
+
+async function recomputeBatchArchiveStatus(
+  db: BatchIntakeDb,
+  batchId: string,
+): Promise<{
+  isSplitComplete: boolean;
+  batchComplete: boolean;
+  targetBatchStatus: "open" | "split_partial" | "split_complete" | "archived";
+}> {
+  const batch = await db.paperIntakeBatch.findUnique({
+    where: { id: batchId },
+    select: {
+      id: true,
+      status: true,
+      splitCheckpointJson: true,
+      receipts: {
+        select: {
+          id: true,
+          studentId: true,
+          status: true,
+          archivedResponseCount: true,
+        },
+      },
+    },
+  });
+  if (!batch) {
+    throw new ServiceError(`收卷批次不存在: ${batchId}`, 404);
+  }
+
+  const checkpoint = parseStoredCheckpoint(batch.splitCheckpointJson);
+  const completedList = Object.values(checkpoint.completedSlots);
+
+  const persistedByStudentId = new Map<string, Set<string>>();
+  for (const r of batch.receipts) {
+    const persisted = r.studentId
+      ? await getPersistedBatchSlotQuestionIdsForStudent(db, batchId, r.studentId, completedList)
+      : new Set<string>();
+    if (r.studentId) {
+      persistedByStudentId.set(r.studentId, persisted);
+    }
+    if (r.archivedResponseCount !== persisted.size) {
+      await db.studentPaperReceipt.update({
+        where: { id: r.id },
+        data: { archivedResponseCount: persisted.size },
+      });
+    }
+  }
+
+  const persistedSlotsFor = (studentId: string): Set<string> =>
+    persistedByStudentId.get(studentId) ?? new Set<string>();
+
+  const isSplitComplete =
+    checkpoint.slotPlan.length > 0
+    && Object.keys(checkpoint.failedSlots).length === 0
+    && completedList.length >= checkpoint.slotPlan.length;
+
+  const hasSplitWork =
+    completedList.length > 0 || Object.keys(checkpoint.failedSlots).length > 0;
+
+  const batchComplete =
+    isSplitComplete
+    && batch.receipts.length > 0
+    && batch.receipts.every(
+      (r) =>
+        r.status === "received"
+        && r.studentId !== null
+        && persistedSlotsFor(r.studentId).size >= completedList.length,
+    );
+
+  const targetBatchStatus = batchComplete
+    ? "archived"
+    : isSplitComplete
+      ? "split_complete"
+      : hasSplitWork
+        ? "split_partial"
+        : "open";
+
+  if (batch.status !== targetBatchStatus) {
+    await db.paperIntakeBatch.update({
+      where: { id: batchId },
+      data: { status: targetBatchStatus },
+    });
+  }
+
+  return { isSplitComplete, batchComplete, targetBatchStatus };
+}
 
 function emptySplitCheckpoint(): StoredSplitCheckpoint {
   return { version: 1, slotPlan: [], completedSlots: {}, failedSlots: {} };
@@ -580,6 +713,13 @@ export async function updatePaperIntakeReceipts(
   );
 
   await prisma.$transaction(async (tx) => {
+    const batchRow = await tx.paperIntakeBatch.findUnique({
+      where: { id: batchId },
+      select: { splitCheckpointJson: true },
+    });
+    const checkpoint = parseStoredCheckpoint(batchRow?.splitCheckpointJson);
+    const completedList = Object.values(checkpoint.completedSlots);
+
     for (let i = 0; i < parsed.updates.length; i += 1) {
       const u = parsed.updates[i];
       const existing = await tx.studentPaperReceipt.findUnique({
@@ -587,6 +727,18 @@ export async function updatePaperIntakeReceipts(
       });
       if (!existing || existing.batchId !== batchId) {
         throw new ServiceError(`收件记录不存在或不属于该批次: ${u.receiptId}`, 404);
+      }
+
+      const persistedCount = existing.studentId
+        ? await countPersistedBatchResponsesForStudent(tx, batchId, existing.studentId, completedList)
+        : 0;
+      if (persistedCount > 0 || existing.archivedResponseCount > 0) {
+        if (u.studentId !== undefined && u.studentId !== existing.studentId) {
+          throw new ServiceError("该收件记录已有归档作答，禁止直接改绑学生，请走人工纠错流程", 409);
+        }
+        if (resolvedAssets[i] !== undefined && resolvedAssets[i] !== existing.fileAssetId) {
+          throw new ServiceError("该收件记录已有归档作答，禁止直接替换原卷文件，请走人工纠错流程", 409);
+        }
       }
 
       const nextStudentId = u.studentId !== undefined ? u.studentId : existing.studentId;
@@ -626,9 +778,14 @@ export async function updatePaperIntakeReceipts(
           ...(u.receivedPages !== undefined ? { receivedPagesJson: JSON.stringify(dedupePages(u.receivedPages)) } : {}),
           ...(u.missingPages !== undefined ? { missingPagesJson: JSON.stringify(dedupePages(u.missingPages)) } : {}),
           ...(u.issueNote !== undefined ? { issueNote: u.issueNote } : {}),
+          archivedResponseCount: nextStudentId
+            ? await countPersistedBatchResponsesForStudent(tx, batchId, nextStudentId, completedList)
+            : 0,
         },
       });
     }
+
+    await recomputeBatchArchiveStatus(tx, batchId);
   });
 
   return { ledger: await getPaperIntakeLedger(batchId) };
@@ -1275,6 +1432,7 @@ export interface ArchiveBatchResponsesSummary {
   deduplicatedCount: number;
   conflictCount: number;
   errorCount: number;
+  /** Number of students whose submitted responses all succeeded in THIS call (`callStatus` scope, distinct from `batchComplete`). */
   archivedStudentCount: number;
   partialStudentCount: number;
   failedStudentCount: number;
@@ -1290,6 +1448,7 @@ export async function archiveBatchStudentResponses(
 ): Promise<{
   callStatus: "completed" | "partial" | "failed";
   batchComplete: boolean;
+  /** Number of students whose submitted responses all succeeded in THIS call (`callStatus` scope, distinct from `batchComplete`). */
   archivedStudentCount: number;
   partialStudentCount: number;
   failedStudentCount: number;
@@ -1506,44 +1665,19 @@ export async function archiveBatchStudentResponses(
       failedStudentCount += 1;
     }
 
-    const persistedCount = await prisma.studentQuestionResponse.count({
-      where: {
-        studentId: item.studentId,
-        idempotencyKey: { startsWith: `batch:${batch.id}:s:${item.studentId}:q:` },
-      },
-    });
+    const persistedCount = await countPersistedBatchResponsesForStudent(
+      prisma,
+      batch.id,
+      item.studentId,
+      completedList,
+    );
     await prisma.studentPaperReceipt.update({
       where: { id: receipt.id },
       data: { archivedResponseCount: persistedCount },
     });
   }
 
-  const reloadedReceipts = await prisma.studentPaperReceipt.findMany({
-    where: { batchId },
-    select: { status: true, archivedResponseCount: true },
-  });
-  const isSplitComplete =
-    checkpoint.slotPlan.length > 0
-    && Object.keys(checkpoint.failedSlots).length === 0
-    && completedList.length >= checkpoint.slotPlan.length;
-  const batchComplete =
-    isSplitComplete
-    && reloadedReceipts.length > 0
-    && reloadedReceipts.every(
-      (r) => r.status === "received" && r.archivedResponseCount >= completedList.length,
-    );
-  const targetBatchStatus = batchComplete
-    ? "archived"
-    : isSplitComplete
-      ? "split_complete"
-      : completedList.length > 0 || Object.keys(checkpoint.failedSlots).length > 0
-        ? "split_partial"
-        : "open";
-
-  await prisma.paperIntakeBatch.update({
-    where: { id: batchId },
-    data: { status: targetBatchStatus },
-  });
+  const { batchComplete } = await recomputeBatchArchiveStatus(prisma, batchId);
 
   const summary: ArchiveBatchResponsesSummary = {
     totalResponses: responseReceipts.length,
