@@ -22,15 +22,48 @@ import {
 } from "@/services/student-profile-analytics-service";
 
 let runtimeRoot = "";
+const cleanup = {
+  questionIds: [] as string[],
+  materialIds: [] as string[],
+  studentIds: [] as string[],
+  semesterIds: [] as string[],
+};
 
 beforeEach(async () => {
+  cleanup.questionIds = [];
+  cleanup.materialIds = [];
+  cleanup.studentIds = [];
+  cleanup.semesterIds = [];
   runtimeRoot = await fs.mkdtemp(path.join(os.tmpdir(), "student-track-m24-"));
   vi.stubEnv("STUDENT_TRACK_RUNTIME_ROOT", runtimeRoot);
 });
 
 afterEach(async () => {
-  vi.unstubAllEnvs();
-  if (runtimeRoot) await fs.rm(runtimeRoot, { recursive: true, force: true });
+  try {
+    if (cleanup.questionIds.length > 0) {
+      await prisma.studentQuestionResponse.deleteMany({ where: { questionId: { in: cleanup.questionIds } } });
+      await prisma.lessonQuestionShortlistItem.deleteMany({ where: { questionId: { in: cleanup.questionIds } } });
+      await prisma.questionUsageRecord.deleteMany({ where: { questionId: { in: cleanup.questionIds } } });
+      await prisma.questionAnnotation.deleteMany({ where: { questionId: { in: cleanup.questionIds } } });
+      await prisma.question.deleteMany({ where: { id: { in: cleanup.questionIds } } });
+    }
+    if (cleanup.materialIds.length > 0) {
+      await prisma.sourceMaterial.deleteMany({ where: { id: { in: cleanup.materialIds } } });
+    }
+    if (cleanup.studentIds.length > 0) {
+      await prisma.teachingMemory.deleteMany({ where: { scopeType: "student", scopeId: { in: cleanup.studentIds } } });
+      await prisma.teacherObservation.deleteMany({ where: { studentId: { in: cleanup.studentIds } } });
+      await prisma.student.deleteMany({ where: { id: { in: cleanup.studentIds } } });
+    }
+    if (cleanup.semesterIds.length > 0) {
+      await prisma.classSession.deleteMany({ where: { semesterId: { in: cleanup.semesterIds } } });
+      await prisma.class.deleteMany({ where: { semesterId: { in: cleanup.semesterIds } } });
+      await prisma.semester.deleteMany({ where: { id: { in: cleanup.semesterIds } } });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    if (runtimeRoot) await fs.rm(runtimeRoot, { recursive: true, force: true });
+  }
 });
 
 async function createPaperWithQuestions(params: {
@@ -58,6 +91,7 @@ async function createPaperWithQuestions(params: {
       pagesJson: JSON.stringify([{ page: 1, text: params.title }]),
     },
   });
+  cleanup.materialIds.push(material.id);
 
   const createdQuestions = [];
   for (let i = 0; i < params.questions.length; i += 1) {
@@ -69,6 +103,7 @@ async function createPaperWithQuestions(params: {
         analysisStatus: "complete",
       },
     });
+    cleanup.questionIds.push(q.id);
     const v = await prisma.questionVersion.create({
       data: {
         questionId: q.id,
@@ -134,6 +169,7 @@ async function seedTwoClassesAndStudents(suffix: string) {
       endDate: "2099-12-31",
     },
   });
+  cleanup.semesterIds.push(semester.id);
   const classA = await prisma.class.create({
     data: { semesterId: semester.id, code: `M24-A-${suffix}`, name: "高三(1)班" },
   });
@@ -179,6 +215,7 @@ async function seedTwoClassesAndStudents(suffix: string) {
     prisma.student.create({ data: { name: "李四", studentId: `m24-a2-${suffix}`, gender: "女" } }),
     prisma.student.create({ data: { name: "王五", studentId: `m24-b1-${suffix}`, gender: "男" } }),
   ]);
+  cleanup.studentIds.push(stuA1.id, stuA2.id, stuB1.id);
 
   await prisma.studentClassEnrollment.createMany({
     data: [
