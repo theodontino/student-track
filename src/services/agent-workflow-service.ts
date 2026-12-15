@@ -223,7 +223,9 @@ export async function runAgentOperation(input: AgentOperation) {
     || input.operation === "get_session_shortlist" || input.operation === "remove_shortlist_item"
     || input.operation === "reorder_shortlist" || input.operation === "replace_shortlist_item"
     || input.operation === "get_question_matrix" || input.operation === "create_report_selection"
-    || input.operation === "resolve_report_selection") {
+    || input.operation === "resolve_report_selection" || input.operation === "find_duplicate_questions"
+    || input.operation === "resolve_duplicate_question" || input.operation === "create_adapted_question"
+    || input.operation === "get_question_lineage" || input.operation === "batch_edit_annotations") {
     return runAgentQuestionBankOperation(input);
   }
   if (input.operation === "step_usb_status" || input.operation === "step_usb_pull_and_ingest"

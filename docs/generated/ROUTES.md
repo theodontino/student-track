@@ -36,6 +36,7 @@
 | `/api/questions/[id]/annotations` | `GET`, `POST` |
 | `/api/questions/[id]` | `GET` |
 | `/api/questions/capture` | `POST` |
+| `/api/questions/duplicates` | `GET`, `POST` |
 | `/api/questions/library` | `GET`, `POST` |
 | `/api/questions/library/word` | `POST` |
 | `/api/questions/materials` | `GET`, `POST` |

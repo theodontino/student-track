@@ -128,6 +128,11 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `get_question_matrix` | 无（按需传筛选条件） | 生成班级逐题作答矩阵，并严格分离“按已交”与“按已布置”两种分母及证据可信度分布。 |
 | `create_report_selection` | 无（按需传 `filters` 等） | 为当前报表选区生成可复制的 `sel_...` 短引用与数据指纹快照。 |
 | `resolve_report_selection` | `selectionId` | 在授权范围内解析 `sel_...` 引用，返回原快照、当前矩阵与自快照以来的变更摘要。 |
+| `find_duplicate_questions` | 无（可传 `questionId`、`materialId`） | 基于归一化题干与选项计算相似度并并排返回候选重复题对；绝不静默合并，自动排除已标记 `kept_separate` 或已有父子改编关系的题对。 |
+| `resolve_duplicate_question` | `keepQuestionId`, `mergeQuestionId`, `decision`, `teacherConfirmed: true` | 在教师确认后执行重复题处理（`merge_appearances` 合并出处与记录且保留历史作答原 `questionVersionId`、`link_as_adaptation` 关联为改编题、`keep_separate` 标记为独立题）。 |
+| `create_adapted_question` | `parentQuestionId`, `stemText` | 基于原题创建独立的改编新题（`parentQuestionId` 指向原题，`changeKind: "adaptation"`），与原题严格区分。 |
+| `get_question_lineage` | `questionId` | 沿 `parentQuestionId` 向上追溯至根原题（`rootOriginal`）并列出全部祖先、同级、后代改编题及各自出处与使用记录，支持从改编题取回原题。 |
+| `batch_edit_annotations` | `questionIds`（及新增或停用项） | 批量新增或停用多道题目的结构化标注，返回逐题回执；非 `teacher` 来源不覆盖或停用已有活跃 `teacher` 标注。 |
 
 `type` 使用现有 `class_update`、`event_micro`、`stage_trend`、`course_end`；`generationApproach` 只能是 `restricted` 或 `free`。`confirm_intake` 不接受 agent 自行解决冲突：材料身份、评分、考勤或 PDF 有异常时返回 `needs_attention`，由教师在现有页面复核。如果事实确认已成功而反馈对象范围仍未确认，响应会保留已完成状态并提示重读运行后继续，不能把已写入的事实当作失败重做。创建计划时使用该运行已确认的学生范围；不得把另一班学生加入计划。
 
@@ -186,4 +191,4 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 
 `preview_reward` 按 `classId`、`period`（YYYY-MM）、`ruleVersion` 读取当月试算或已冻结结算。用 `get_class_rewards`、`list_rewards` 查账，入账和冲正由教师在本机终端复核。
 
-题库与逐题矩阵操作（`ingest_source_material` 至 `resolve_report_selection`）独立于反馈计划运行，不强制创建 `FeedbackPlan`，也不要求 Student Track 配置内部 LLM 密钥。`ingest_source_material` 必须传入真实原件的 Base64 内容，禁止用占位符代替试卷；识别纠错或内容修订通过 `revise_question_version` 形成新版本，历史作答继续指向当时版本。`record_question_responses` 保留首次作答、提示与修订，不把提示后答对合并为独立答对。报表与对话通过 `create_report_selection` 生成受控 `sel_...` 引用，`resolve_report_selection` 由服务端限制访问范围，不接受调用方提供的授权列表。所有返回均不暴露 `relativeLocator` 或本机绝对路径，图片统一通过 `/api/question-assets/<id>/content` 受控读取。
+题库与逐题矩阵操作（`ingest_source_material` 至 `batch_edit_annotations`）独立于反馈计划运行，不强制创建 `FeedbackPlan`，也不要求 Student Track 配置内部 LLM 密钥。`ingest_source_material` 必须传入真实原件的 Base64 内容，禁止用占位符代替试卷；识别纠错或内容修订通过 `revise_question_version` 形成新版本，历史作答继续指向当时版本。`find_duplicate_questions` 只并排展示候选重复题，绝不静默合并；仅在教师确认（`teacherConfirmed: true`）后通过 `resolve_duplicate_question` 合并出处（合并时保留历史作答原有 `questionVersionId` 不变）、关联为改编题或标记为独立题（`kept_separate`）。改编新题通过 `create_adapted_question` 独立建题并由 `get_question_lineage` 追溯 `rootOriginal`（支持从改编题取回原题）。`record_question_responses` 保留首次作答、提示与修订，不把提示后答对合并为独立答对。报表与对话通过 `create_report_selection` 生成受控 `sel_...` 引用，`resolve_report_selection` 由服务端限制访问范围，不接受调用方提供的授权列表。所有返回均不暴露 `relativeLocator` 或本机绝对路径，图片统一通过 `/api/question-assets/<id>/content` 受控读取。

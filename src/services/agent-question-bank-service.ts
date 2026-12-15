@@ -19,6 +19,13 @@ import {
   resolveReportSelectionSnapshot,
 } from "@/services/question-matrix-service";
 import {
+  batchEditQuestionAnnotations,
+  createAdaptedQuestion,
+  findDuplicateQuestionCandidates,
+  getQuestionLineage,
+  resolveDuplicateCandidate,
+} from "@/services/question-maintenance-service";
+import {
   getQuestionDetail,
   getSessionQuestionShortlist,
   queryQuestions,
@@ -52,7 +59,12 @@ export type QuestionBankAgentOperation = Extract<
       | "replace_shortlist_item"
       | "get_question_matrix"
       | "create_report_selection"
-      | "resolve_report_selection";
+      | "resolve_report_selection"
+      | "find_duplicate_questions"
+      | "resolve_duplicate_question"
+      | "create_adapted_question"
+      | "get_question_lineage"
+      | "batch_edit_annotations";
   }
 >;
 
@@ -367,6 +379,67 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
       case "resolve_report_selection": {
         const resolved = await resolveReportSelectionSnapshot(input.selectionId);
         return completed(input.operation, resolved, ["get_question_detail", "shortlist_question"]);
+      }
+
+      case "find_duplicate_questions": {
+        const result = await findDuplicateQuestionCandidates({
+          questionId: input.questionId,
+          materialId: input.materialId,
+          minSimilarity: input.minSimilarity,
+          limit: input.limit,
+        });
+        return completed(input.operation, result, ["resolve_duplicate_question", "get_question_detail"]);
+      }
+
+      case "resolve_duplicate_question": {
+        const result = await resolveDuplicateCandidate({
+          keepQuestionId: input.keepQuestionId,
+          mergeQuestionId: input.mergeQuestionId,
+          decision: input.decision,
+          teacherConfirmed: input.teacherConfirmed,
+          note: input.note,
+        });
+        await audit(input.operation, "Question", input.keepQuestionId);
+        return completed(input.operation, result, [
+          "find_duplicate_questions",
+          "get_question_detail",
+          "get_question_lineage",
+        ]);
+      }
+
+      case "create_adapted_question": {
+        const result = await createAdaptedQuestion({
+          parentQuestionId: input.parentQuestionId,
+          stemText: input.stemText,
+          sharedStemText: input.sharedStemText,
+          options: input.options,
+          answerText: input.answerText,
+          analysisText: input.analysisText,
+          changeNote: input.changeNote,
+          level: input.level,
+        });
+        await audit(input.operation, "Question", result.question.id);
+        return completed(input.operation, result, ["get_question_lineage", "get_question_detail"]);
+      }
+
+      case "get_question_lineage": {
+        const result = await getQuestionLineage(input.questionId);
+        return completed(input.operation, result, [
+          "get_question_detail",
+          "create_adapted_question",
+          "shortlist_question",
+        ]);
+      }
+
+      case "batch_edit_annotations": {
+        const result = await batchEditQuestionAnnotations({
+          questionIds: input.questionIds,
+          addAnnotations: input.addAnnotations,
+          deactivateTags: input.deactivateTags,
+          source: input.source,
+        });
+        await audit(input.operation, "QuestionAnnotation", input.questionIds[0] ?? "batch");
+        return completed(input.operation, result, ["list_question_annotations", "query_questions"]);
       }
     }
   } catch (error) {

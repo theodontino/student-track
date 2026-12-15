@@ -271,6 +271,57 @@ export const ResolveReportSelectionOpSchema = z.object({
   selectionId,
 }).strict();
 
+export const FindDuplicateQuestionsOpSchema = z.object({
+  operation: z.literal("find_duplicate_questions"),
+  questionId: id.optional(),
+  materialId: id.optional(),
+  minSimilarity: z.number().finite().min(0).max(1).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+
+export const ResolveDuplicateQuestionOpSchema = z.object({
+  operation: z.literal("resolve_duplicate_question"),
+  keepQuestionId: id,
+  mergeQuestionId: id,
+  decision: z.enum(["merge_appearances", "link_as_adaptation", "keep_separate"]),
+  teacherConfirmed: z.literal(true),
+  note: z.string().trim().max(2000).nullable().optional(),
+});
+
+export const CreateAdaptedQuestionOpSchema = z.object({
+  operation: z.literal("create_adapted_question"),
+  parentQuestionId: id,
+  stemText: z.string().trim().min(1).max(10000),
+  sharedStemText: z.string().max(10000).nullable().optional(),
+  options: z.array(z.string().max(2000)).max(20).optional(),
+  answerText: z.string().max(10000).nullable().optional(),
+  analysisText: z.string().max(20000).nullable().optional(),
+  changeNote: z.string().trim().max(1000).nullable().optional(),
+  level: z.string().trim().min(1).max(40).optional(),
+});
+
+export const GetQuestionLineageOpSchema = z.object({
+  operation: z.literal("get_question_lineage"),
+  questionId: id,
+});
+
+export const BatchEditAnnotationsOpSchema = z.object({
+  operation: z.literal("batch_edit_annotations"),
+  questionIds: z.array(id).min(1).max(200),
+  addAnnotations: z.array(z.object({
+    dimension: z.string().trim().min(1).max(120),
+    tag: z.string().trim().min(1).max(200),
+    description: z.string().trim().max(2000).nullable().optional(),
+    evidence: z.string().trim().max(2000).nullable().optional(),
+    targetPart: z.string().trim().max(200).nullable().optional(),
+  }).strict()).max(50).optional(),
+  deactivateTags: z.array(z.object({
+    dimension: z.string().trim().min(1).max(120).optional(),
+    tag: z.string().trim().max(200).min(1),
+  }).strict()).max(50).optional(),
+  source: AnnotationSourceSchema.optional(),
+});
+
 export const questionBankAgentOpSchemas = [
   IngestSourceMaterialOpSchema,
   CaptureQuestionOpSchema,
@@ -291,4 +342,9 @@ export const questionBankAgentOpSchemas = [
   GetQuestionMatrixOpSchema,
   CreateReportSelectionOpSchema,
   ResolveReportSelectionOpSchema,
+  FindDuplicateQuestionsOpSchema,
+  ResolveDuplicateQuestionOpSchema,
+  CreateAdaptedQuestionOpSchema,
+  GetQuestionLineageOpSchema,
+  BatchEditAnnotationsOpSchema,
 ] as const;
