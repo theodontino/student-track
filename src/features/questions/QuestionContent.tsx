@@ -40,15 +40,22 @@ function QuestionImage({ image }: { image: SemanticImageRefBlock }) {
   );
 }
 
-export function QuestionAssetImage({
-  id,
-  alt,
-  unverified = false,
-}: {
+type QuestionAssetImageProps = {
   id: string | null;
   alt: string;
   unverified?: boolean;
-}) {
+};
+
+export function QuestionAssetImage(props: QuestionAssetImageProps) {
+  // A different asset gets a fresh loading state, including when returning to an earlier asset.
+  return <QuestionAssetImageContent key={props.id ?? ""} {...props} />;
+}
+
+function QuestionAssetImageContent({
+  id,
+  alt,
+  unverified = false,
+}: QuestionAssetImageProps) {
   const [failed, setFailed] = useState(false);
   if (!id || id === "." || id === ".." || failed) {
     return <p className="rounded border border-amber-300 p-2 text-sm">缺图，配图暂时无法显示，请补充或核对。</p>;
@@ -70,9 +77,9 @@ export function QuestionAssetImage({
 
 export function QuestionText({ text, part }: { text: string; part: "stem" | "shared_stem" | "analysis" }) {
   const blocks = splitTextAndTables(text, part);
-  // Preserve whitespace verbatim when there is no table to lay out.
+  // Use a block container in both cases so callers can safely render tables here.
   if (!blocks.some((block) => block.kind === "table"))
-    return <span className="whitespace-pre-wrap break-words">{text}</span>;
+    return <div className="whitespace-pre-wrap break-words">{text}</div>;
   return <QuestionContent ir={{ blocks, contentGaps: [] }} />;
 }
 

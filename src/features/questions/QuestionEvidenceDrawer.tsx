@@ -196,7 +196,8 @@ export function QuestionEvidenceDrawer({
 
               {currentVersion?.sharedStemText && (
                 <div className="rounded border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-2.5 text-xs text-[var(--color-ink-soft)]">
-                  <strong>共用题干：</strong><QuestionText part="shared_stem" text={displayText(currentVersion.sharedStemText)} />
+                  <strong>共用题干：</strong>
+                  <QuestionText part="shared_stem" text={displayText(currentVersion.sharedStemText)} />
                 </div>
               )}
 
@@ -220,8 +221,8 @@ export function QuestionEvidenceDrawer({
 
               {assetIds.length > 0 && (
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {assetIds.map((assetId) => (
-                    <QuestionAssetImage key={assetId} id={assetId} alt="题目原图或配图（加载失败时请补录）" />
+                  {assetIds.map((assetId, index) => (
+                    <QuestionAssetImage key={index} id={assetId} alt="题目原图或配图（加载失败时请补录）" />
                   ))}
                 </div>
               )}
