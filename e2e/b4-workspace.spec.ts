@@ -1,13 +1,17 @@
 import { expect, test } from "@playwright/test";
 import { TEST_FIXTURE } from "../scripts/test-fixture-data";
 
-test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维未知与窄屏兼容", async ({ page }) => {
+test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维未知与窄屏兼容", async ({ page, request }) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   page.on("console", (msg) => {
     if (msg.type() === "error") consoleErrors.push(msg.text());
   });
   page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  const emptyClassResponse = await request.post(`/api/semesters/${TEST_FIXTURE.semester.id}/classes`, { data: { code: "B4-EMPTY", name: "合成空班" } });
+  expect(emptyClassResponse.ok()).toBe(true);
+  const emptyClass = await emptyClassResponse.json();
 
   await page.goto(
     `/b4-workspace?semesterId=${TEST_FIXTURE.semester.id}&classId=${TEST_FIXTURE.class.id}&studentId=${TEST_FIXTURE.students[0].id}`,
@@ -34,6 +38,12 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
   await page.setViewportSize({ width: 390, height: 844 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
   expect(overflow).toBe(false);
+  await page.getByLabel("选择班级").selectOption(emptyClass.id);
+  await expect(page.getByText("当前班级暂无可选学生。")).toBeVisible();
+  await expect(page.locator('[data-testid="pop-six-dimensions"]')).toHaveCount(0);
+  await expect(page.getByText("实时核心教学指标总览")).toBeVisible();
+  await page.getByLabel("选择班级").selectOption(TEST_FIXTURE.class.id);
+  await expect(page.locator('[data-testid="pop-six-dimensions"]')).toBeVisible();
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

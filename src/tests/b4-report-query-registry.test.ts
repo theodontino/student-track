@@ -116,6 +116,7 @@ describe("B4-03 Trusted read-only report query registry", () => {
     );
     if (out.queryId !== "b4.metrics.overview") throw new Error("Unexpected queryId");
     expect(parseReportDefinition(out.definition).ok).toBe(true);
+    expect(out.definition.queryRef.params.studentIds).toEqual([`${P}stu-1`]);
     expect(out.metrics.find((m) => m.metricId === "active_students")?.value).toBe(1);
     expect(out.metrics.find((m) => m.metricId === "valid_attempts")?.value).toBe(1);
     expect(out.metrics.find((m) => m.metricId === "independent_correct_rate")?.value).toBe(1);
@@ -148,7 +149,6 @@ describe("B4-03 Trusted read-only report query registry", () => {
           studentId: `${P}stu-1`,
           from: "2026-01-01",
           through: "2026-04-01",
-          asOf: Date.now() + 60_000,
         },
       },
       auth,
@@ -157,7 +157,12 @@ describe("B4-03 Trusted read-only report query registry", () => {
     expect(parseReportDefinition(out.definition).ok).toBe(true);
     expect(out.evidenceStatus).toBe("partial");
     expect(out.replayEligible).toBe(false);
-    expect(out.popProps.elementPoints).toEqual({ availableBalance: 15, cumulativeEarned: 15, historicalCleared: 0 });
+    expect(out.popProps.elementPoints).toEqual({ availableBalance: null, cumulativeEarned: null, historicalCleared: null, legacyNet: 15 });
+    expect(out.definition.queryRef.queryId).toBe("b4.pop.student_live");
+    expect(out.definition.queryRef.params).toMatchObject({ semesterId: `${P}sem`, classId: `${P}cls-1`, studentId: `${P}stu-1` });
+    await expect(runRegisteredB4ReportQuery({
+      queryId: "b4.pop.student_live", params: { ...out.definition.queryRef.params, asOf: Date.UTC(2026, 0, 1) },
+    }, auth)).rejects.toThrow("历史属性及账本回放尚未接入");
     expect(out.popProps.credit).toEqual({ current: null, overdueDebt: null, onTimeRate: null });
     expect(out.popProps.dimensions.every((d) => d.status === "unknown" && d.score === null)).toBe(true);
     expect(out.popProps.events.length).toBe(1);
@@ -199,6 +204,7 @@ describe("B4-03 Trusted read-only report query registry", () => {
     expect(parseReportDefinition(restricted.definition).ok).toBe(true);
     expect(JSON.stringify(restricted.definition)).not.toContain("合成教师参考答案");
     expect(restricted.definition.actionRefs[0]?.requiresTeacherConfirm).toBe(true);
+    expect(restricted.queryId === "b4.question_bank.selection_to_lesson" && restricted.snapshotSummary.previewQuestionCount).toBe(1);
 
     const teacherOut = await runRegisteredB4ReportQuery(
       {

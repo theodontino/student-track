@@ -9,12 +9,13 @@ import { prisma } from "@/lib/prisma";
 import { buildQuestionSemanticIR, type SemanticAssetInfo } from "@/lib/question-bank/semantic-ir";
 import { canonicalSha256 } from "@/services/evaluation/canonical-hash";
 import { queryEvidenceEpisodes } from "@/services/evidence/episodes";
+import { validEvidenceDay } from "@/services/evidence/time";
 import { METRIC_REGISTRY, queryMetric, type MetricId } from "@/services/evidence/metrics";
 import { getQuestionDetail } from "@/services/question-capture-service";
 import { resolveReportSelectionSnapshot } from "@/services/question-matrix-service";
 
 const nonEmpty = z.string().trim().min(1);
-const dayString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const dayString = z.string().refine(validEvidenceDay, "Invalid calendar day");
 const instant = z.int().nonnegative().max(8_640_000_000_000_000);
 
 export const REGISTERED_UI_ACTIONS: Record<ActionRef["actionId"], { requiresTeacherConfirm: boolean }> = {
@@ -173,7 +174,12 @@ async function runMetricsOverview(
     generationPreference: "auto",
     queryRef: {
       queryId: "b4.metrics.overview",
-      params: { semesterId: params.semesterId, classIds: params.classIds },
+      params: {
+        semesterId: params.semesterId,
+        classIds: metricResults[0]!.scope.classIds,
+        ...(metricResults[0]!.scope.studentIds !== undefined ? { studentIds: metricResults[0]!.scope.studentIds } : {}),
+        ...(params.asOf !== undefined ? { asOf: params.asOf } : {}),
+      },
       asOf: asOfMs,
       ruleVersion,
     },
@@ -190,7 +196,7 @@ async function runMetricsOverview(
               : m.value
             : null,
         status: m.status === "available" ? ("ok" as const) : ("unknown" as const),
-        hint: m.denominator !== null ? `${m.numerator ?? 0}/${m.denominator} · ${m.capturePath}` : m.capturePath,
+        hint: m.denominator !== null ? `${m.numerator ?? "未知"}/${m.denominator} · ${m.capturePath}` : `${m.capturePath} · ${m.explanation}`,
       })),
       {
         id: "tbl-metrics-defs",
@@ -243,7 +249,9 @@ async function runPopStudentLive(
     throw new ServiceError("未找到该学生在当前学期班级的有效在籍记录", 404);
   }
 
-  const asOfMs = params.asOf ?? Date.now();
+  if (params.from > params.through) throw new ServiceError("证据时间范围无效", 400);
+  if (params.asOf !== undefined) throw new ServiceError("当前 POP 只支持实时查询，历史属性及账本回放尚未接入", 409);
+  const asOfMs = Date.now();
   const [episodesResult, rewardEntries] = await Promise.all([
     queryEvidenceEpisodes(
       {
@@ -257,15 +265,12 @@ async function runPopStudentLive(
       authorization,
     ),
     prisma.rewardEntry.findMany({
-      where: { studentId: params.studentId },
-      select: { points: true, reversalOf: true },
+      where: { studentId: params.studentId, createdAt: { lte: new Date(asOfMs) } },
+      select: { points: true },
     }),
   ]);
 
-  const availableBalance = rewardEntries.reduce((sum, r) => sum + r.points, 0);
-  const cumulativeEarned = rewardEntries
-    .filter((r) => r.points > 0 && !r.reversalOf)
-    .reduce((sum, r) => sum + r.points, 0);
+  const legacyNet = rewardEntries.reduce((sum, r) => sum + r.points, 0);
 
   // Formal persisted EventAssessment / CreditLedgerEntry are not wired yet: keep unknown, never fabricate scores.
   const unknownDimensions: DimensionEntry[] = dimensions.map((key) => ({
@@ -296,9 +301,10 @@ async function runPopStudentLive(
     },
     dimensions: unknownDimensions,
     elementPoints: {
-      availableBalance,
-      cumulativeEarned,
-      historicalCleared: 0,
+      availableBalance: null,
+      cumulativeEarned: null,
+      historicalCleared: null,
+      legacyNet,
     },
     credit: {
       current: null,
@@ -311,11 +317,17 @@ async function runPopStudentLive(
   };
 
   const definition = buildPopReportDefinition(popProps);
+  definition.queryRef = {
+    queryId: "b4.pop.student_live",
+    params: { semesterId: params.semesterId, classId: params.classId, studentId: params.studentId, from: params.from, through: params.through },
+    asOf: asOfMs,
+    ruleVersion,
+  };
   const dataFingerprint = canonicalSha256({
     studentId: enrollment.student.id,
-    availableBalance,
-    cumulativeEarned,
-    episodeKeys: episodesResult.episodes.map((e) => e.canonicalKey),
+    legacyNet,
+    events,
+    dimensions: unknownDimensions,
   });
 
   return {
@@ -338,12 +350,17 @@ async function runSelectionToLesson(
   });
 
   const allowAnswers = Boolean(authorization.allowTeacherAnswers && params.includeAnswer);
+  const previewIds = snapshot.selectedQuestionIds.slice(0, 10);
   const details = (
-    await Promise.all(snapshot.selectedQuestionIds.slice(0, 10).map((qId) => getQuestionDetail(qId)))
+    await Promise.all(previewIds.map((qId) => getQuestionDetail(qId)))
   ).filter((d): d is NonNullable<typeof d> => Boolean(d));
 
   if (!authorization.allowTeacherAnswers) {
-    const hasRestricted = details.some((d) =>
+    // Check the entire selection, not just the ten previewed items.
+    const restrictedCount = await prisma.questionSourceAppearance.count({
+      where: { questionId: { in: snapshot.selectedQuestionIds }, material: { usageScope: "teacher_only" } },
+    });
+    const hasRestricted = restrictedCount > 0 || details.some((d) =>
       d.appearances.some((a) => a.usageScope === "teacher_only"),
     );
     if (hasRestricted) {
@@ -416,6 +433,10 @@ async function runSelectionToLesson(
       })
     : null;
 
+  const previewBlocks = firstIr?.blocks.filter((block) =>
+    allowAnswers || block.kind !== "image_ref"
+  ) ?? [];
+  const withheldImages = (firstIr?.blocks.length ?? 0) - previewBlocks.length;
   const asOfMs = Date.now();
   const ruleVersion = "b4-selection-lesson-v1";
   const dataFingerprint = canonicalSha256({
@@ -452,7 +473,7 @@ async function runSelectionToLesson(
       {
         id: "sel-questions-table",
         kind: "data_table",
-        title: "选中题目清单",
+        title: `选中题目预览（已加载 ${details.length}/${snapshot.selectedQuestionIds.length} 题，最多10题）`,
         searchable: true,
         columns: [
           { key: "questionId", label: "题目 ID", sortable: true },
@@ -470,8 +491,8 @@ async function runSelectionToLesson(
             {
               id: `sel-first-ir-${first!.id}`,
               kind: "question_content" as const,
-              title: "代表题面预览",
-              ir: { blocks: firstIr.blocks, contentGaps: firstIr.contentGaps },
+              title: withheldImages ? "代表题面预览（未核实答案隔离的图片已隐藏）" : "代表题面预览",
+              ir: { blocks: previewBlocks, contentGaps: firstIr.contentGaps },
             },
           ]
         : []),
@@ -484,6 +505,8 @@ async function runSelectionToLesson(
       selectionId: snapshot.selectionId,
       selectedStudentCount: snapshot.selectedStudentIds.length,
       selectedQuestionCount: snapshot.selectedQuestionIds.length,
+      previewQuestionCount: details.length,
+      omittedQuestionCount: snapshot.selectedQuestionIds.length - details.length,
       dataChangedSinceSnapshot: snapshot.dataChangedSinceSnapshot,
     },
     definition,

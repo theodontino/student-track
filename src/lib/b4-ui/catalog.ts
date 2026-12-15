@@ -235,6 +235,7 @@ export type PopSummaryInput = {
     availableBalance: number | null;
     cumulativeEarned: number | null;
     historicalCleared: number | null;
+    legacyNet?: number;
   };
   credit: {
     current: number | null;
@@ -283,7 +284,7 @@ export function buildPopReportDefinition({
         label: "元素分可用余额",
         value: elementPoints.availableBalance,
         status: elementPoints.availableBalance === null ? "unknown" : "ok",
-        hint: `累计 ${elementPoints.cumulativeEarned ?? "未知"} · 已清算 ${elementPoints.historicalCleared ?? "未知"}`,
+        hint: elementPoints.legacyNet !== undefined ? `旧奖励流水净额 ${elementPoints.legacyNet}（新账本未接入）` : `累计 ${elementPoints.cumulativeEarned ?? "未知"} · 已清算 ${elementPoints.historicalCleared ?? "未知"}`,
       },
       {
         id: `pop-cr-${student.id}`,

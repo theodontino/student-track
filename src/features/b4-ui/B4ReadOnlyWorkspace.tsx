@@ -25,6 +25,7 @@ export function B4ReadOnlyWorkspace() {
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
   const [semesterId, setSemesterId] = useState("");
   const [classes, setClasses] = useState<ClassRow[]>([]);
+  const [loadedSemesterId, setLoadedSemesterId] = useState("");
   const [classId, setClassId] = useState("");
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [studentId, setStudentId] = useState("");
@@ -81,9 +82,10 @@ export function B4ReadOnlyWorkspace() {
         setClassId(resolvedClassId);
         const matchingStu =
           stuList.find((s) => s.id === studentId && (!resolvedClassId || s.classId === resolvedClassId)) ??
-          stuList.find((s) => s.classId === resolvedClassId) ??
-          stuList[0];
+          stuList.find((s) => s.classId === resolvedClassId);
         setStudentId(matchingStu?.id ?? "");
+        setLoadedSemesterId(semesterId);
+        if (!clsList.length) { setMetricsResult(null); setPopResult(null); setLoading(false); }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -103,7 +105,7 @@ export function B4ReadOnlyWorkspace() {
   );
 
   useEffect(() => {
-    if (!semesterId || !classes.length || !activeSemester) return;
+    if (!semesterId || loadedSemesterId !== semesterId || !classes.length || !activeSemester) return;
     let cancelled = false;
     setLoading(true);
     setError("");
@@ -151,7 +153,7 @@ export function B4ReadOnlyWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [semesterId, classes, classId, studentId, activeSemester]);
+  }, [semesterId, loadedSemesterId, classes, classId, studentId, activeSemester]);
 
   const { tabs, reportsById, liveMetaByReportId } = useMemo(() => {
     const builtTabs: HomeTab[] = [];
@@ -202,7 +204,18 @@ export function B4ReadOnlyWorkspace() {
               <Select
                 aria-label="选择学期"
                 value={semesterId}
-                onChange={(e) => setSemesterId(e.target.value)}
+                onChange={(e) => {
+                  setLoading(true);
+                  setError("");
+                  setMetricsResult(null);
+                  setPopResult(null);
+                  setClasses([]);
+                  setStudents([]);
+                  setClassId("");
+                  setStudentId("");
+                  setLoadedSemesterId("");
+                  setSemesterId(e.target.value);
+                }}
                 className="mt-1"
               >
                 {semesters.map((s) => (
@@ -220,7 +233,9 @@ export function B4ReadOnlyWorkspace() {
                 onChange={(e) => {
                   const nextClass = e.target.value;
                   setClassId(nextClass);
-                  const first = students.find((s) => s.classId === nextClass) ?? students[0];
+                  const first = students.find((s) => s.classId === nextClass);
+                  setLoading(true);
+                  setPopResult(null);
                   setStudentId(first?.id ?? "");
                 }}
                 className="mt-1"
@@ -237,7 +252,7 @@ export function B4ReadOnlyWorkspace() {
               <Select
                 aria-label="选择学生"
                 value={studentId}
-                onChange={(e) => setStudentId(e.target.value)}
+                onChange={(e) => { setLoading(true); setPopResult(null); setStudentId(e.target.value); }}
                 className="mt-1"
               >
                 {filteredStudents.map((st) => (
@@ -255,6 +270,8 @@ export function B4ReadOnlyWorkspace() {
         <LoadingState label="正在加载 Beta 4 只读指标与 POP 纵切…" />
       ) : error ? (
         <ErrorState message={error} />
+      ) : !classes.length ? (
+        <p className="text-sm">当前学期暂无可用班级。</p>
       ) : (
         <div className="space-y-6">
           <HomeFavoriteGrid
@@ -262,7 +279,7 @@ export function B4ReadOnlyWorkspace() {
             reportsById={reportsById}
             liveMetaByReportId={liveMetaByReportId}
           />
-          {popResult?.popProps && <StudentPopOverview {...popResult.popProps} />}
+          {popResult?.popProps ? <StudentPopOverview {...popResult.popProps} /> : <p className="text-sm">当前班级暂无可选学生。</p>}
         </div>
       )}
     </div>
