@@ -122,3 +122,37 @@ test("B5 学校考试事实独立录入并投影到外部属性", async ({page,r
   expect(external.score).toBeCloseTo(0.1+(99-0.1)*90/99,8);
   expect(data.evidence.exams[0]).toMatchObject({rank:10,participantCount:100,rawScore:80});
 });
+
+test("B5 续班与独立教学真实业务入口",async({page,request})=>{
+  test.setTimeout(90000);
+  await page.goto(url);
+  const renewal=page.locator("#b5-renewal");
+  await expect(renewal).toBeVisible();
+  await renewal.getByRole("button",{name:"核对当前班级续班名单"}).click();
+  await renewal.getByLabel("周期名称").fill("E2E 合成续班周期");
+  await renewal.getByLabel("开始",{exact:true}).fill("2026-12-01");
+  await renewal.getByLabel("结束",{exact:true}).fill("2027-01-15");
+  await renewal.getByRole("button",{name:"确认冻结周期"}).click();
+  await confirm(page);
+  await expect(renewal.getByText("E2E 合成续班周期",{exact:false}).first()).toBeVisible();
+  const work=page.locator("#b5-student-work");
+  await work.getByText("登记独立辅导 / 确认新干预计划",{exact:true}).click();
+  await work.getByLabel("业务类型").selectOption("independent_teaching");
+  await work.getByLabel("标题",{exact:true}).fill("E2E 合成独立辅导");
+  await work.getByLabel("实际教学内容").fill("合成化学辅导");
+  await work.getByLabel("实际开始",{exact:true}).fill("2026-11-01T09:00");
+  await work.getByLabel("实际结束",{exact:true}).fill("2026-11-01T10:00");
+  await work.getByLabel("落实证据",{exact:true}).fill("example-e2e-independent-notes");
+  await work.getByLabel("确认依据").fill("example-e2e-confirmed");
+  await work.getByRole("button",{name:"确认登记",exact:true}).click();
+  await confirm(page);
+  await expect(work.locator("summary").filter({hasText:"E2E 合成独立辅导"})).toBeVisible();
+  const response=await request.get("/api/b4/business?"+new URLSearchParams({
+    semesterId:TEST_FIXTURE.semester.id,classId:TEST_FIXTURE.class.id,studentId:TEST_FIXTURE.students[0].id,
+  }));
+  expect(response.ok()).toBe(true);
+  const data=await response.json();
+  expect(data.renewal[0].totals.paid).toBe(0);
+  expect(data.renewal[0].totals.eligible).toBe(data.overview.rosterCount);
+  expect(data.work.current.some((r:{title:string;kind:string;status:string})=>r.title==="E2E 合成独立辅导"&&r.kind==="independent_teaching"&&r.status==="closed")).toBe(true);
+});

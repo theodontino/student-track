@@ -614,6 +614,44 @@ erDiagram
     TEXT transcript
     DATETIME createdAt
   }
+  RenewalCycle {
+    TEXT id PK
+    TEXT requestKey UK
+    TEXT requestHash
+    TEXT semesterId
+    TEXT name
+    TEXT startsOn
+    TEXT endsOn
+    INTEGER targetCount
+    TEXT scopeJson
+    TEXT rosterFingerprint
+    TEXT confirmedBy
+    DATETIME confirmedAt
+  }
+  RenewalRecord {
+    TEXT id PK
+    TEXT cycleId FK
+    TEXT studentId FK
+    TEXT classId
+    INTEGER revision
+    BOOLEAN included
+    TEXT intent
+    TEXT paymentStatus
+    TEXT intentRef
+    TEXT paymentRef
+    TEXT changeReason
+    TEXT confirmedBy
+    DATETIME confirmedAt
+  }
+  RenewalTargetRevision {
+    TEXT id PK
+    TEXT cycleId FK
+    INTEGER revision
+    INTEGER targetCount
+    TEXT reason
+    TEXT confirmedBy
+    DATETIME confirmedAt
+  }
   ReportSelectionSnapshot {
     TEXT id PK
     TEXT reportKind
@@ -1056,6 +1094,27 @@ erDiagram
     DATETIME createdAt
     DATETIME updatedAt
   }
+  TeachingWorkRecord {
+    TEXT id PK
+    TEXT workKey
+    INTEGER revision
+    TEXT semesterId
+    TEXT studentId FK
+    TEXT kind
+    TEXT status
+    TEXT title
+    TEXT plan
+    DATETIME dueAt
+    DATETIME actualStart
+    DATETIME actualEnd
+    TEXT executionRef
+    TEXT reviewRef
+    TEXT outcome
+    TEXT changeReason
+    TEXT actorKind
+    TEXT actorId
+    DATETIME recordedAt
+  }
   WeComHandoffPackage {
     TEXT id PK
     TEXT sourceId
@@ -1260,6 +1319,8 @@ erDiagram
   QuestionVersion o|--o{ QuestionAnnotation : "questionVersionId"
   QuestionVersion o|--o{ QuestionUsageRecord : "questionVersionId"
   QuestionVersion ||--o{ StudentQuestionResponse : "questionVersionId"
+  RenewalCycle ||--o{ RenewalRecord : "cycleId"
+  RenewalCycle ||--o{ RenewalTargetRevision : "cycleId"
   ReportSelectionSnapshot o|--o{ SavedReportView : "selectionSnapshotId"
   RewardSettlement o|--o{ RewardEntry : "settlementId"
   SavedReportView o|--o{ WorkspaceDashboardTile : "savedViewId"
@@ -1293,6 +1354,7 @@ erDiagram
   Student ||--o{ EvaluationOpportunityWindow : "studentId"
   Student ||--o{ Event : "studentId"
   Student ||--o{ EventAssessment : "studentId"
+  Student ||--o{ RenewalRecord : "studentId"
   Student ||--o{ RewardEntry : "studentId"
   Student ||--o{ SchoolExamResult : "studentId"
   Student ||--o{ SessionMetric : "studentId"
@@ -1303,6 +1365,7 @@ erDiagram
   Student ||--o{ StudentSchoolIdentity : "studentId"
   Student ||--o{ TeacherObservation : "studentId"
   Student ||--o{ TeachingCommitment : "studentId"
+  Student ||--o{ TeachingWorkRecord : "studentId"
   Student ||--o| CommunicationPreference : "studentId"
   StudentQuestionResponse o|--o{ EventAssessment : "responseId"
   StudentSchoolIdentity ||--o{ SchoolExamResult : "identityId"
@@ -2139,6 +2202,58 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 
+### RenewalCycle
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `requestKey` | `TEXT` | 是 | unique |
+| `requestHash` | `TEXT` | 是 |  |
+| `semesterId` | `TEXT` | 是 |  |
+| `name` | `TEXT` | 是 |  |
+| `startsOn` | `TEXT` | 是 |  |
+| `endsOn` | `TEXT` | 是 |  |
+| `targetCount` | `INTEGER` | 是 |  |
+| `scopeJson` | `TEXT` | 是 |  |
+| `rosterFingerprint` | `TEXT` | 是 |  |
+| `confirmedBy` | `TEXT` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+
+### RenewalRecord
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `cycleId` | `TEXT` | 是 | FK |
+| `studentId` | `TEXT` | 是 | FK |
+| `classId` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `included` | `BOOLEAN` | 是 |  |
+| `intent` | `TEXT` | 是 |  |
+| `paymentStatus` | `TEXT` | 是 |  |
+| `intentRef` | `TEXT` | 否 |  |
+| `paymentRef` | `TEXT` | 否 |  |
+| `changeReason` | `TEXT` | 是 |  |
+| `confirmedBy` | `TEXT` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`cycleId + studentId + revision`。
+
+### RenewalTargetRevision
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `cycleId` | `TEXT` | 是 | FK |
+| `revision` | `INTEGER` | 是 |  |
+| `targetCount` | `INTEGER` | 是 |  |
+| `reason` | `TEXT` | 是 |  |
+| `confirmedBy` | `TEXT` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`cycleId + revision`。
+
 ### ReportSelectionSnapshot
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -2721,6 +2836,32 @@ erDiagram
 | `updatedAt` | `DATETIME` | 是 |  |
 
 复合唯一约束：`scopeType + scopeKey + includeCommunications`。
+
+### TeachingWorkRecord
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `workKey` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `semesterId` | `TEXT` | 是 |  |
+| `studentId` | `TEXT` | 是 | FK |
+| `kind` | `TEXT` | 是 |  |
+| `status` | `TEXT` | 是 |  |
+| `title` | `TEXT` | 是 |  |
+| `plan` | `TEXT` | 是 |  |
+| `dueAt` | `DATETIME` | 否 |  |
+| `actualStart` | `DATETIME` | 否 |  |
+| `actualEnd` | `DATETIME` | 否 |  |
+| `executionRef` | `TEXT` | 否 |  |
+| `reviewRef` | `TEXT` | 否 |  |
+| `outcome` | `TEXT` | 否 |  |
+| `changeReason` | `TEXT` | 是 |  |
+| `actorKind` | `TEXT` | 是 |  |
+| `actorId` | `TEXT` | 是 |  |
+| `recordedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`workKey + revision`。
 
 ### WeComHandoffPackage
 

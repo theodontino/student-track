@@ -1,5 +1,7 @@
 "use client";
 
+import { B5BusinessPanels } from "./B5BusinessPanels";
+
 import { B5ConfirmedEvidencePanel, type ConfirmedEvidenceData, type EvaluationRuleOption } from "./B5ConfirmedEvidencePanel";
 import { useEffect, useRef, useState } from "react";
 import { requestJson } from "@/lib/api-client";
@@ -8,7 +10,7 @@ import { creditDeliverableKinds, experimentalCreditFaceValues, type CreditDelive
 
 type Scope = { semesterId: string; studentId: string; classId: string };
 type Pending = {
-  endpoint: "ledgers" | "approvals" | "assessments";
+  endpoint: "ledgers" | "approvals" | "assessments" | "business";
   body: Record<string, unknown>;
   label: string;
   review?: unknown;
@@ -278,6 +280,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
       </section>
       {assessments && <B5ConfirmedEvidencePanel facts={assessments.evidence} rules={assessments.rules}
         activeVersion={assessments.effective.ruleVersion} semesterId={semesterId} studentId={studentId} classId={classId} stage={stage}/>}
+      <B5BusinessPanels key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} stage={stage} refresh={refresh}/>
       <ElementResetPanel key={classId} classId={classId} stage={stage}/>
       <section className={panel} id="b5-approvals">
         <h3 className="text-sm font-semibold">冻结教师审批批次与执行门禁</h3>

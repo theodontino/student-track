@@ -1,3 +1,4 @@
+import { readClassBusinessOverview, listTeachingWork, reviseTeachingWork } from "@/services/evaluation/business-workflows";
 import {planLesson} from "@/services/lesson-plan-service";
 import {reviewLesson} from "@/services/lesson-review-service";
 import {getLessonContext} from "@/services/lesson-context-service";
@@ -199,6 +200,16 @@ async function audit(operation: string, targetType: string, targetId: string) {
 
 export async function runAgentOperation(input: AgentOperation) {
   switch (input.operation) {
+    case "b5_class_overview":
+      return response(input.operation,"completed",await readClassBusinessOverview(prisma,input.semesterId,input.classId),["b5_student_work"]);
+    case "b5_student_work":
+      return response(input.operation,"completed",await listTeachingWork(prisma,input.semesterId,input.studentId,input.classId),["b5_propose_intervention"]);
+    case "b5_propose_intervention": {
+      await listTeachingWork(prisma,input.semesterId,input.studentId,input.classId);
+      const {semesterId,studentId,workKey,title,plan,dueAt}=input;
+      return response(input.operation,"needs_attention",await reviseTeachingWork(prisma,{semesterId,studentId,workKey,title,plan,
+        dueAt:dueAt??null,expectedRevision:0,kind:"intervention",status:"candidate",changeReason:"Agent 提案，尚未审批"},{role:"agent",actorId:"local_agent"}),["b5_student_work"]);
+    }
     case "get_lesson_context": {
       const context = await getLessonContext(input);
       return response(input.operation, context.issues.length ? "needs_attention":"completed", context, ["prepare_lesson"]);

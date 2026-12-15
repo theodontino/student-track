@@ -9,6 +9,7 @@
 | `/api/attendance` | `GET`, `PUT` |
 | `/api/b4/approvals` | `GET`, `POST` |
 | `/api/b4/assessments` | `DELETE`, `GET`, `POST` |
+| `/api/b4/business` | `GET`, `POST` |
 | `/api/b4/ledgers` | `GET`, `POST` |
 | `/api/b4/lesson-prep/actions` | `GET`, `POST` |
 | `/api/b4/lesson-prep/preview` | `GET`, `POST` |

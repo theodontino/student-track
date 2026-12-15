@@ -83,6 +83,8 @@ model StudentLabel {
 
 // 1. 学生基础档案
 model Student {
+  renewalRecords RenewalRecord[]
+  teachingWorkRecords TeachingWorkRecord[]
   schoolIdentities StudentSchoolIdentity[]
   schoolExamResults SchoolExamResult[]
   evaluationOpportunityWindows EvaluationOpportunityWindow[]
@@ -1924,4 +1926,80 @@ model EvaluationOpportunityWindow {
   student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
   @@unique([studentId, dimension, revision])
   @@index([studentId, dimension, confirmedAt])
+}
+
+// Renewal membership is a teacher-reviewed frozen cohort, not live ACTIVE status.
+model RenewalCycle {
+  id String @id @default(cuid())
+  requestKey String @unique
+  requestHash String
+  semesterId String
+  name String
+  startsOn String
+  endsOn String
+  targetCount Int
+  scopeJson String
+  rosterFingerprint String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  records RenewalRecord[]
+  targetRevisions RenewalTargetRevision[]
+  @@index([semesterId, confirmedAt])
+}
+model RenewalRecord {
+  id String @id @default(cuid())
+  cycleId String
+  studentId String
+  classId String
+  revision Int
+  included Boolean
+  intent String
+  paymentStatus String
+  intentRef String?
+  paymentRef String?
+  changeReason String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  cycle RenewalCycle @relation(fields:[cycleId],references:[id],onDelete:Restrict)
+  student Student @relation(fields:[studentId],references:[id],onDelete:Restrict)
+  @@unique([cycleId,studentId,revision])
+  @@index([cycleId,revision])
+}
+// Independent teaching is not a ClassSession. Intervention evidence is kept
+// separately from feedback-plan tasks and never implies automatic scoring.
+model TeachingWorkRecord {
+  id String @id @default(cuid())
+  workKey String
+  revision Int
+  semesterId String
+  studentId String
+  kind String
+  status String
+  title String
+  plan String
+  dueAt DateTime?
+  actualStart DateTime?
+  actualEnd DateTime?
+  executionRef String?
+  reviewRef String?
+  outcome String?
+  changeReason String
+  actorKind String
+  actorId String
+  recordedAt DateTime @default(now())
+  student Student @relation(fields:[studentId],references:[id],onDelete:Cascade)
+  @@unique([workKey,revision])
+  @@index([semesterId,studentId,recordedAt])
+}
+
+model RenewalTargetRevision {
+  id String @id @default(cuid())
+  cycleId String
+  revision Int
+  targetCount Int
+  reason String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  cycle RenewalCycle @relation(fields:[cycleId],references:[id],onDelete:Restrict)
+  @@unique([cycleId,revision])
 }

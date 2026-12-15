@@ -141,7 +141,7 @@ export async function saveOutlinerPreferences(
 }
 
 export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
-  const [approvals, commitments, tasks, savedViews] = await Promise.all([
+  const [approvals, commitments, tasks, workIds, savedViews] = await Promise.all([
     db.approvalBatch.findMany({
       where: { status: { in: ["frozen", "approved"] } },
       orderBy: { frozenAt: "desc" },
@@ -160,6 +160,13 @@ export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
       take: limit,
       select: { id: true, action: true, status: true, dueDate: true },
     }),
+    db.$queryRaw<Array<{id:string}>>`SELECT w.id FROM TeachingWorkRecord w
+      WHERE w.kind='intervention' AND w.status IN ('candidate','planned','in_progress','awaiting_review')
+      AND NOT EXISTS (SELECT 1 FROM TeachingWorkRecord newer WHERE newer.workKey=w.workKey AND newer.revision>w.revision)
+      AND EXISTS (SELECT 1 FROM StudentClassEnrollment e JOIN "Class" c ON c.id=e.classId
+        JOIN Semester s ON s.id=e.semesterId WHERE e.studentId=w.studentId AND e.semesterId=w.semesterId
+        AND e.rosterStatus='ACTIVE' AND c.deletedAt IS NULL AND s.deletedAt IS NULL)
+      ORDER BY w.recordedAt DESC,w.id ASC LIMIT ${limit}`,
     db.savedReportView.findMany({
       where: { viewMode: "live" },
       orderBy: { updatedAt: "desc" },
@@ -168,7 +175,20 @@ export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
     }),
   ]);
 
+  const work = workIds.length ? await db.teachingWorkRecord.findMany({
+    where:{id:{in:workIds.map(w=>w.id)}},
+    include:{student:{select:{name:true,enrollments:{where:{rosterStatus:"ACTIVE",class:{deletedAt:null},semester:{deletedAt:null}},
+      select:{semesterId:true,classId:true}}}}},orderBy:{recordedAt:"desc"},take:limit,
+  }):[];
+  const independent = work.flatMap(w=>{
+    const enrollment=w.student.enrollments.find(e=>e.semesterId===w.semesterId);
+    if(!enrollment)return [];
+    return [{id:w.id,title:w.student.name+" · "+w.title,meta:({candidate:"未批准候选",planned:"待落实",in_progress:"落实中",awaiting_review:"待效果评估"} as Record<string,string>)[w.status]??w.status,
+      dueAt:w.dueAt?.getTime()??null,manualBlocked:w.status==="candidate"||w.status==="awaiting_review",
+      href:"/b4-workspace?"+new URLSearchParams({semesterId:w.semesterId,classId:enrollment.classId,studentId:w.studentId})+"#b5-student-work"}];
+  });
   return {
+    independent_interventions:independent,
     approvals: approvals.map((a) => ({
       id: a.id,
       title: a.title,
@@ -179,7 +199,7 @@ export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
       title: `${c.student.name}: ${c.action}`,
       dueAt: c.effectiveDueAt?.getTime() ?? Date.parse(c.dueDate.length === 10 ? c.dueDate + "T23:59:59.999Z" : c.dueDate),
       studentId: c.studentId,
-      meta: `截止 ${c.effectiveDueAt?.toISOString().slice(0, 10) ?? c.dueDate}${c.faceValue ? ` · 面值 ${c.faceValue}` : ""}`,
+      meta: `截止 ${c.effectiveDueAt?.toISOString().slice(0, 10) ?? c.dueDate}${c.promiseConfirmedAt ? ` · 已确认承诺 · 面值 ${c.faceValue ?? "未知"}` : " · 旧候选未确认"}`,
     })),
     alerts: tasks.map((t) => ({
       id: t.id,

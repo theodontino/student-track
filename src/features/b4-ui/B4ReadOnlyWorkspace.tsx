@@ -39,6 +39,7 @@ type WorkspaceStateResponse = {
   outlinerPrefs: SavedOutlinerPrefs;
   outlinerFeed: {
     approvals: Array<{ id: string; title: string; meta: string }>;
+    independent_interventions: Array<{id:string;title:string;meta:string;dueAt:number|null;manualBlocked:boolean;href:string}>;
     commitments: Array<{ studentId: string; dueAt: number | null; id: string; title: string; meta: string }>;
     alerts: Array<{ dueAt: number | null; id: string; title: string; meta: string }>;
     saved_views: Array<{ id: string; title: string; meta: string }>;
@@ -384,7 +385,7 @@ export function B4ReadOnlyWorkspace() {
 
     return {
       agent_tasks: agentTaskEntries,
-      teacher_interventions: [...approvalEntries, ...taskEntries, ...interventionEntries],
+      teacher_interventions: [...approvalEntries, ...(workspaceState?.outlinerFeed.independent_interventions??[]).map(t=>({...t,overdue:t.dueAt!==null&&t.dueAt<clock})), ...taskEntries, ...interventionEntries],
       service_commitments: commitmentEntries,
       upcoming_lessons: lessonEntries,
       fixed_live_reports: reportEntries,
@@ -514,11 +515,24 @@ export function B4ReadOnlyWorkspace() {
                 </button>
               </div>
             </div>
+            <nav aria-label="六大业务入口" className="flex flex-wrap gap-3 rounded border px-3 py-2 text-xs">
+              <a className="underline" href="#b5-student-work">学生与 POP</a>
+              <a className="underline" href="#b5-class-overview">班级与课堂</a>
+              <a className="underline" href="#b5-teaching-tools">教学工作台</a>
+              <Link className="underline" href="/questions">题库与作答矩阵</Link>
+              <a className="underline" href="#b5-renewal">客户与续班</a>
+              <Link className="underline" href="/system/configuration">偏好与设置</Link>
+            </nav>
             <HomeFavoriteGrid tabs={tabs} reportsById={reportsById} liveMetaByReportId={liveMetaByReportId}
               activeTabId={activeTab} onSelectTab={setActiveTab}
               onRemovePlacement={activeTab.startsWith("saved-") && tabs.some(t => t.tabId === activeTab)
                 ? (_, id) => updateWorkspace({ action: "remove_tile", id }, "已移除收藏")
                 : undefined} />
+            <section id="b5-teaching-tools" className="rounded border p-3 space-y-2 text-xs">
+              <h3 className="font-medium">教学工作台 · 复用现有工具</h3>
+              <div className="flex flex-wrap gap-3"><Link className="underline" href="/questions">试卷分析与作答</Link><Link className="underline" href="/feedback">反馈与落实</Link><Link className="underline" href="/step-inbox">课堂证据</Link><Link className="underline" href="/report">确定性报表</Link><button type="button" className="underline" onClick={copyScopedTask}>复制教学范围给 Agent</button></div>
+              <p>教学方法：VPS、断点四判据、停钉探递退、ChemReview。具体步骤与 Skill 由教师维护，未登记不自动执行。</p>
+            </section>
             <B4LessonPrepSlice
               semesterId={semesterId}
               sessions={prepSources.sessions}

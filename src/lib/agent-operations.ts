@@ -36,6 +36,10 @@ const studentRosterRow = z.object({
 }).strict();
 
 export const AgentOperationSchema = z.discriminatedUnion("operation", [
+  z.strictObject({operation:z.literal("b5_class_overview"),semesterId:id,classId:id}),
+  z.strictObject({operation:z.literal("b5_student_work"),semesterId:id,classId:id,studentId:id}),
+  z.strictObject({operation:z.literal("b5_propose_intervention"),semesterId:id,classId:id,studentId:id,workKey:id,
+    title:id,plan:z.string().trim().min(1).max(4000),dueAt:z.iso.datetime({offset:true}).nullable().optional()}),
   z.object({ operation: z.literal("list_semesters") }),
   z.object({ operation: z.literal("get_semester"), semesterId: id }),
   z.object({ operation: z.literal("get_class"), classId: id }),
@@ -169,6 +173,9 @@ export const agentCapabilities = {
     internal_error: "read the current resource by ID before deciding whether to retry; report diagnosticId if present",
   },
   operations: [
+    {name:"b5_class_overview",input:{semesterId:"required",classId:"required"},effect:"read comparable class dimension coverage, credit and actual session evidence",next:["b5_student_work"]},
+    {name:"b5_student_work",input:{semesterId:"required",classId:"required",studentId:"required"},effect:"read independent teaching and intervention history",next:["b5_propose_intervention"]},
+    {name:"b5_propose_intervention",input:{semesterId:"required",classId:"required",studentId:"required",workKey:"stable candidate identity",title:"required",plan:"required",dueAt:"optional ISO instant"},effect:"record an unapproved candidate only; teacher must approve and confirm execution/effect",next:["b5_student_work"]},
     ...afterClassCatalog,
     { name: "list_semesters", input: {}, effect: "read", next: ["create_semester", "get_semester", "list_classes", "list_students", "list_sessions", "list_work"] },
     { name: "get_semester", input: { semesterId: "required" }, effect: "read", next: ["update_semester", "create_class", "list_classes", "list_students", "list_sessions"] },
