@@ -569,7 +569,7 @@ npm run -s bank:bundle -- verify /path/to/bundle-dir
 DATABASE_URL=file:/path/to/empty.db STUDENT_TRACK_MEDIA_ROOT=/path/to/student-media npm run -s bank:bundle -- restore /path/to/bundle-dir
 ```
 
-`export` 支持三种显式模式，默认 `shareable_approved`：仅导出 `usageScope` 明确核准可分享（`shareable` / `public` / `open_teaching` / `team_shared`）的材料与完全出自核准材料的题目，剥离 `originNote`、`pagesJson`、`page_raster`、`sessionId`、学生档案、作答与选集，未核准（如 `private_teaching`）条目进入 `heldForManualReview` 并在全部挂起时 fail closed；`private_local_backup` 明确标记为本地私有迁移备份（保留全部本地材料、原始图片、`originNote` 与 `pagesJson`，剔除学生作答与 `response_crop`）；`authorized_student_subset` 需显式传入 `authorizedStudentIds` 才导出对应授权学生数据。`verify` 核对 `manifest.json` 路径边界、SHA-256 校验和及隐私模式策略违规（`policyViolations`）；`restore` 先执行完整校验，发现缺失、损坏或策略违规时直接列出明细并拒绝写库，校验通过后幂等恢复媒体与数据库记录。
+`export` 要求目标路径为新路径或空目录（若目标非目录或目录非空直接拒绝，防止与既有私有文件混杂残留）。`export` 支持三种显式模式，默认 `shareable_approved`：仅按来源作用域过滤并导出 `usageScope` 明确核准可分享（`shareable` / `public` / `open_teaching` / `team_shared`）的材料与完全出自核准材料的题目，剥离 `originNote`、`changeNote`、`pagesJson`、`page_raster`、`sessionId`、学生档案、作答与选集，并在清单与回执中附带 `manualReviewNotice`（提示 `shareable_approved` 为作用域过滤而非自动脱敏，外部共享前仍须人工复核 `title`、`description`、`evidence` 等自由文本与资产）；未核准（如 `private_teaching`）条目进入 `heldForManualReview` 并在全部挂起时 fail closed；`private_local_backup` 明确标记为本地私有迁移备份（保留全部本地材料、原始图片、`originNote`、`changeNote` 与 `pagesJson`，剔除学生作答与 `response_crop`）；`authorized_student_subset` 需显式传入 `authorizedStudentIds` 才导出对应授权学生数据。`verify` 核对 `manifest.json` 路径边界、SHA-256 校验和及隐私模式策略违规（`policyViolations`）；`restore` 先执行完整校验，发现缺失、损坏或策略违规时直接列出明细并拒绝写库，校验通过后幂等恢复媒体与数据库记录。
 
 首次整库合并时，在前述 --apply 命令后加 --merge 可保留未拆题材料及原始题目记录。仅在首次迁移阶段使用，不用它同步人工修订。另有 Sprint 0 数据时，先运行 node --import tsx scripts/bank-sprint.ts "$SOURCE_ROOT" 预览，核对后追加 --apply。仅导入已启用且原卷已在 ST 中的记录。
 

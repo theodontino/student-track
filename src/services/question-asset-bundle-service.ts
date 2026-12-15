@@ -66,10 +66,14 @@ const BundleCountsSchema = z.object({
   lessonQuestionShortlistItems: z.number().int().nonnegative(),
 });
 
+export const SHAREABLE_MANUAL_REVIEW_NOTICE =
+  "shareable_approved mode performs scope-filtering (not automatic anonymization). Manually review free-text fields (title, description, evidence, stem/analysis) and bundled assets before external sharing.";
+
 const ManifestSchema = z.object({
   format: z.literal(QUESTION_BANK_BUNDLE_FORMAT),
   privacyMode: z.enum(["shareable_approved", "private_local_backup", "authorized_student_subset"]),
   exportedAt: isoDateSchema,
+  manualReviewNotice: z.string().nullable().optional(),
   counts: BundleCountsSchema,
   assets: z.array(ManifestAssetSchema),
 });
@@ -335,6 +339,7 @@ export interface ExportBundleResult {
   targetDir: string;
   manifest: QuestionBankBundleManifest;
   heldForManualReview: HeldForManualReviewSummary;
+  manualReviewNotice?: string | null;
 }
 
 export interface VerifyBundleResult {
@@ -504,6 +509,25 @@ function toBundleAssetRelativePath(relativeLocator: string): string {
   return path.posix.join("assets", subPath);
 }
 
+async function assertEmptyOrMissingTargetDir(targetDir: string): Promise<void> {
+  let stat: Awaited<ReturnType<typeof fs.stat>> | null = null;
+  try {
+    stat = await fs.stat(targetDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  if (!stat.isDirectory()) {
+    throw new ServiceError("导出目标路径不是目录", 400);
+  }
+  const entries = await fs.readdir(targetDir);
+  if (entries.length > 0) {
+    throw new ServiceError("导出目标目录非空，请指定全新或空目录以避免旧文件残留", 409);
+  }
+}
+
 export async function exportQuestionBankBundle(input: ExportBundleInput): Promise<ExportBundleResult> {
   const db = await resolvePrismaClient(input.prismaClient);
   const mediaRoot = path.resolve(input.mediaRoot ?? studentMediaRoot());
@@ -536,6 +560,8 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
   if (includeStudentData && authorizedStudentIds.length === 0) {
     throw new ServiceError("Authorized export (authorized_student_subset) requires non-empty authorizedStudentIds", 400);
   }
+
+  await assertEmptyOrMissingTargetDir(targetDir);
 
   let questionRows = await db.question.findMany({
     where: requestedQuestionIds.length > 0 ? { id: { in: requestedQuestionIds } } : undefined,
@@ -892,6 +918,7 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
     });
   }
 
+  await assertEmptyOrMissingTargetDir(targetDir);
   await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
   for (const payload of assetPayloads) {
     const destPath = resolveSafeBundleAssetPath(targetDir, payload.relativePath);
@@ -960,7 +987,7 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
       originalImageAssetId: v.originalImageAssetId,
       diagramAssetIdsJson: v.diagramAssetIdsJson,
       createdBy: v.createdBy,
-      changeNote: v.changeNote,
+      changeNote: privacyMode === "shareable_approved" ? null : v.changeNote,
       createdAt: v.createdAt.toISOString(),
     })),
     questionSourceAppearances: appearances.map((a) => ({
@@ -1018,10 +1045,12 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
     lessonQuestionShortlistItems: records.lessonQuestionShortlistItems.length,
   };
 
+  const manualReviewNotice = privacyMode === "shareable_approved" ? SHAREABLE_MANUAL_REVIEW_NOTICE : null;
   const manifest: QuestionBankBundleManifest = {
     format: QUESTION_BANK_BUNDLE_FORMAT,
     privacyMode,
     exportedAt: new Date().toISOString(),
+    ...(manualReviewNotice ? { manualReviewNotice } : {}),
     counts,
     assets: assetPayloads.map(({ row, relativePath }) => ({
       assetId: row.id,
@@ -1038,7 +1067,12 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
   await fs.writeFile(path.join(targetDir, "records.json"), JSON.stringify(records, null, 2), { mode: 0o600 });
   await fs.writeFile(path.join(targetDir, "manifest.json"), JSON.stringify(manifest, null, 2), { mode: 0o600 });
 
-  return { targetDir, manifest, heldForManualReview };
+  return {
+    targetDir,
+    manifest,
+    heldForManualReview,
+    ...(manualReviewNotice ? { manualReviewNotice } : {}),
+  };
 }
 
 async function loadAndVerifyBundle(bundleDir: string): Promise<{
@@ -1077,6 +1111,14 @@ async function loadAndVerifyBundle(bundleDir: string): Promise<{
         policyViolations.push({
           reason: "non_empty_pages_json",
           detail: `SourceMaterial ${m.id} retains non-empty pagesJson`,
+        });
+      }
+    }
+    for (const v of records.questionVersions) {
+      if (v.changeNote !== null) {
+        policyViolations.push({
+          reason: "non_null_change_note",
+          detail: `QuestionVersion ${v.id} retains non-null changeNote`,
         });
       }
     }
