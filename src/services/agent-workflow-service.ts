@@ -1,3 +1,6 @@
+import {planLesson} from "@/services/lesson-plan-service";
+import {reviewLesson} from "@/services/lesson-review-service";
+import {getLessonContext} from "@/services/lesson-context-service";
 import { prepareLesson } from "@/services/lesson-preparation-service";
 import { createFeedbackGroupIntake } from "@/services/feedback-group-intake-service";
 import { runAfterClass } from "@/services/after-class-service";
@@ -196,9 +199,19 @@ async function audit(operation: string, targetType: string, targetId: string) {
 
 export async function runAgentOperation(input: AgentOperation) {
   switch (input.operation) {
+    case "get_lesson_context": {
+      const context = await getLessonContext(input);
+      return response(input.operation, context.issues.length ? "needs_attention":"completed", context, ["prepare_lesson"]);
+    }
+    case "plan_lesson": {
+      const plan = await planLesson(input);
+      return response(input.operation, plan.lesson.issues.length ? "needs_attention":"completed", plan, ["plan_lesson","review_lesson"]);
+    }
+    case "review_lesson":
+      return response(input.operation,"completed",await reviewLesson(input),["record_question_responses","get_lesson_context"]);
     case "prepare_lesson": {
       const draft = await prepareLesson(input);
-      return response(input.operation, draft.proposal.issues.length ? "needs_attention" : "completed", draft, ["get_question_detail", "shortlist_question", "prepare_lesson"]);
+      return response(input.operation, draft.proposal.issues.length ? "needs_attention" : "completed", draft, ["plan_lesson", "get_question_detail", "shortlist_question", "prepare_lesson"]);
     }
     case "get_feedback_history":
     case "review_feedback_recording":

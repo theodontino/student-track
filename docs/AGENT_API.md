@@ -117,6 +117,9 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `batch_annotate_questions` | `items` | 幂等批量写入 `source: "ai"` 候选标注；严格跳过已有活跃 `teacher` 锁定的同维度同标签标注。 |
 | `list_question_annotations` | `questionId` | 按维度、来源与活跃状态读取题目标注列表。 |
 | `record_question_responses` | `items` | 按幂等键批量记录四层分离作答（首答、提示过程、修订后作答；评分；模型诊断；教师意见），无需创建 `FeedbackPlan`。 |
+| `get_lesson_context` | `targetSessionId` | 读取班级名单、校内进度、近期作答、上次教学与缺失条件；可传 `responseId` 或 `selectionSnapshotId`。 |
+| `plan_lesson` | `targetSessionId`, `action` | 按修订号（首次 `0`）`preview`/`save`/`read` 版本化教案，支持题目/模块锁定、替换与 `walkMinutes`/`carryMinutes` 预留；`save` 须附 `requestKey`。 |
+| `review_lesson` | `targetSessionId`, `revision`, `action` | 读取（`get`）或经教师确认（`confirm`、`teacherConfirmed: true`、`requestKey`）一次性记录逐题实际使用、跳过或换题；学生作答另走 `record_question_responses`。 |
 | `prepare_lesson` | `targetSessionId`, `semesterGoal`, `focusTags` | 只读备课建议，返回班级历史证据、已确认学期记忆、按分钟分配的题目及备选提交参数。默认排除已见题，仅采用教师核验的前置知识。 |
 | `get_fixed_report` | `reportKind` | 提供 viewId 时按收藏视图解析，类型须一致。可选 format 导出。 |
 | `query_questions` | 无（按需传筛选条件） | 无计划、无内部 LLM 直接检索题库；支持 `materialIds`、`requiredTags`、`excludedKnowledgeTags` 硬排除、前置知识校验（显式返回 `unverifiedQuestions`）、`targetCount` 缺口说明（`shortfall`）及出处/作答证据位置。 |
@@ -203,9 +206,9 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 {"operation":"prepare_lesson","targetSessionId":"test-session","semesterGoal":"能独立分析氧化还原反应","focusTags":["价态推导"],"schoolProgress":"已学氧化还原，尚未学电化学","coveredPrerequisites":["氧化还原"],"excludedKnowledgeTags":["电化学"],"minutes":45,"targetCount":3}
 ```
 
-1. 先由宿主把目标转成需同时匹配的 focusTags，把已学范围转成 coveredPrerequisites 或用 excludedKnowledgeTags 排除未学内容。进度文字只作为上下文，不能靠关键词推断“已学”。省略允许清单时不按清单过滤。默认仅使用教师核验的前置知识。
-2. 检查 confirmedMemories、evidence、proposal.issues 和 shortfall。记忆只读取同学期、已确认、指定 semesterKey 的记录。历史限目标课次日期之前本学期本班的最近 500 条相关提交，候选限首 200 道。缺记录不能推断学情。按需调用 get_question_detail 查看完整题面。
-3. 用 omitQuestionIds 排除不合适的题后重新请求。targetCount 是新增题数，已有备选单独列出。课时分配仅针对本轮新增题。逐题采纳 activities 内的 shortlistRequest 可固定版本，再用 reorder_shortlist、replace_shortlist_item 调整。备选为整班共享，studentIds 只缩小分析范围。
-4. 对照 get_session_shortlist 核对顺序。运行 `npm run bank -- shortlist-word student test-student.docx test-session` 导出学生版，换用 teacher 和另一文件名导出教师版。清单及导出均不代表已上课。
+1. 先调用 `get_lesson_context`（传 `targetSessionId`，可选 `responseId`、`selectionSnapshotId`、`materialIds`）读取名单、校内进度、近期作答与缺失条件。再调用 `prepare_lesson`：把目标转为需同时匹配的 `focusTags`，已学范围转为 `coveredPrerequisites` 或用 `excludedKnowledgeTags` 排除未学内容；可按需设置 `lessonMode`（`sync` 或 `preview`）、`progressByStudent`（按学生覆写 `coveredPrerequisites`）及 `avoidMasteredTypes`（排除已独立掌握的题型）。进度文字只作上下文，默认仅采用教师核验的前置知识。
+2. 检查 `confirmedMemories`、`evidence`、`proposal.issues` 和 `shortfall`。记忆只读取同学期、已确认、指定 `semesterKey` 的记录；历史限目标课次日期之前本学期本班最近 500 条相关提交，候选限首 200 道。缺记录不能推断学情；可按需调用 `get_question_detail` 查看完整题面，并用 `omitQuestionIds` 排除不合适的题后重算。
+3. 使用 `plan_lesson` 生成和迭代版本化教案：`action: "preview"` 预演（返回 `previewHash`），`action: "save"` 带 `revision`（首次 `0`）和唯一 `requestKey` 落盘，`action: "read"` 读取已保存修订。局部修改可通过 `edits` 按原题号 `number` 设置 `lock`（`none`/`question`/`module`）、`replacement`、`minutes`、`role`、`instruction`、`remove`，通过 `add` 追加模块，并用 `walkMinutes` / `carryMinutes` 预留巡堂与旧题讲评时间。若只维护课次备选，仍可采纳 `shortlistRequest` 并用 `get_session_shortlist`、`reorder_shortlist`、`replace_shortlist_item` 调整。
+4. 运行 `npm run bank -- lesson-word student|teacher <output.docx> <sessionId> [revision]` 导出已保存教案的学生版或教师版（备选清单另用 `shortlist-word`）。教案保存与导出均不代表已上课；课后需先用 `review_lesson`（`action: "get"`）核对计划槽位，经教师确认后再用 `action: "confirm"`（必须提供 `teacherConfirmed: true`、`items` 和 `requestKey`）一次性记录实际使用、跳过或换题，学生作答另走 `record_question_responses`。
 
 本机 HTTP 和 Agent 共用单教师权限。get_fixed_report 提供 viewId 时使用收藏范围，不能用临时 filters 缩小授权。受限服务调用拒绝冻结快照和不能安全重算的实时视图。
