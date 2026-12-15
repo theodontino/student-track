@@ -289,6 +289,8 @@ export async function getLessonContext(input: LessonContextInput) {
     operation: "prepare_lesson",
     studentIds: ids,
     focusTags,
+    ...(selectionSnapshotId ? { selectionSnapshotId } : {}),
+    ...(responseId ? { responseId } : {}),
   });
   return {
     session,

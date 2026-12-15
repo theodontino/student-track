@@ -451,7 +451,15 @@ describe("M3 lesson preparation", () => {
     });
     expect(
       await run({ targetCount: 1, schoolProgress: "已学氧化还原" }),
-    ).toMatchObject({ state: "completed" });
+    ).toMatchObject({
+      state: "needs_attention",
+      resource: {
+        proposal: {
+          deliverable: false,
+          issues: expect.arrayContaining(["prerequisite_scope_unconfirmed"]),
+        },
+      },
+    });
     expect(
       await prisma.lessonQuestionShortlistItem.count({
         where: { targetSessionId: req.targetSessionId },

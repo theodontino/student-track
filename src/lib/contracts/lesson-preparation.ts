@@ -29,6 +29,8 @@ export const PrepareLessonSchema = z
       .enum(["teacher_only", "any_active"])
       .default("teacher_only"),
     omitQuestionIds: z.array(id).max(200).default([]),
+    responseId: id.optional(),
+    selectionSnapshotId: id.optional(),
   })
   .strict();
 export type LessonInput = z.infer<typeof PrepareLessonSchema>;

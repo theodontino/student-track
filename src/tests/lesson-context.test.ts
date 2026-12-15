@@ -179,6 +179,7 @@ it("starts a lesson from a scoped response or snapshot without treating plans, u
       studentIds: [studentId],
       focusTags: ["推导"],
       materialIds: [materialId],
+      responseId,
     });
     // Timed individual practice starts at the original response. Another
     // independent success excludes that type even on an unseen question.
@@ -296,7 +297,122 @@ it("starts a lesson from a scoped response or snapshot without treating plans, u
     ]);
     expect(fromReport.suggestedRequest).toMatchObject({
       studentIds: [studentId],
+      selectionSnapshotId: snapshotId,
     });
+    const preparedFromSnapshot = await prepareLesson(
+      PrepareLessonSchema.parse({
+        ...fromReport.suggestedRequest,
+        focusTags: ["推导"],
+        coveredPrerequisites: [],
+      }),
+    );
+    expect(preparedFromSnapshot.origin).toEqual({
+      selectionSnapshotId: snapshotId,
+      responseId: null,
+      sourceResponseIds: [responseId],
+      denominatorMode: "submitted",
+    });
+    expect(
+      preparedFromSnapshot.evidence.some((e) => e.id === responseId),
+    ).toBe(true);
+    await expect(
+      prepareLesson(
+        PrepareLessonSchema.parse({
+          ...fromAnswer.suggestedRequest,
+          selectionSnapshotId: snapshotId,
+        }),
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    // Regression (a): two students where one succeeds and one fails -> NOT excluded
+    await prisma.studentQuestionResponse.create({
+      data: {
+        studentId: other,
+        questionId: samples[0],
+        questionVersionId: samples[0] + "-v",
+        sessionId,
+        classId,
+        idempotencyKey: prefix + "-other-wrong",
+        occurredAt: "2098-12-31",
+        submissionStatus: "submitted",
+        classification: "independent_wrong",
+        assistLevel: "independent",
+        outcome: "wrong",
+      },
+    });
+    const twoStudents = await prepareLesson(
+      PrepareLessonSchema.parse({
+        operation: "prepare_lesson",
+        targetSessionId,
+        semesterGoal: "期末复习",
+        focusTags: ["推导"],
+        materialIds: [materialId],
+        studentIds: [studentId, other],
+        minutes: 50,
+        targetCount: 3,
+        avoidMasteredTypes: true,
+      }),
+    );
+    expect(twoStudents.proposal.duplicateTypes).not.toContain(samples[1]);
+    expect(
+      twoStudents.proposal.activities.map((a) => a.question.questionId),
+    ).toContain(samples[1]);
+    expect(twoStudents.proposal.typeMasteryEvidence).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          typeTag: "计算",
+          allMastered: false,
+        }),
+      ]),
+    );
+    // Regression (b): single student succeeds earlier then regresses later -> NOT excluded
+    await prisma.studentQuestionResponse.create({
+      data: {
+        studentId,
+        questionId: samples[0],
+        questionVersionId: samples[0] + "-v",
+        sessionId,
+        classId,
+        idempotencyKey: prefix + "-regress",
+        occurredAt: "2099-01-01",
+        submissionStatus: "submitted",
+        classification: "independent_wrong",
+        assistLevel: "independent",
+        outcome: "wrong",
+      },
+    });
+    const regressed = await prepareLesson(
+      PrepareLessonSchema.parse({
+        operation: "prepare_lesson",
+        targetSessionId,
+        semesterGoal: "期末复习",
+        focusTags: ["推导"],
+        materialIds: [materialId],
+        studentIds: [studentId],
+        minutes: 50,
+        targetCount: 3,
+        avoidMasteredTypes: true,
+      }),
+    );
+    expect(regressed.proposal.duplicateTypes).not.toContain(samples[1]);
+    expect(
+      regressed.proposal.activities.map((a) => a.question.questionId),
+    ).toContain(samples[1]);
+    expect(regressed.proposal.typeMasteryEvidence).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          typeTag: "计算",
+          allMastered: false,
+          students: [
+            expect.objectContaining({
+              studentId,
+              mastered: false,
+              latestClassification: "independent_wrong",
+              latestOccurredAt: "2099-01-01",
+            }),
+          ],
+        }),
+      ]),
+    );
     await expect(
       getLessonContext({
         ...req,

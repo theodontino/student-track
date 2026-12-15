@@ -15,6 +15,38 @@ type Activity = {
   minutes: number;
   lock: "none" | "question" | "module";
 };
+type OriginSummary = {
+  selectionSnapshotId: string | null;
+  responseId: string | null;
+  sourceResponseIds: string[];
+  denominatorMode: string | null;
+};
+type EntryOption = {
+  when: string;
+  number: number;
+  role: string;
+  instruction: string;
+  alternativeQuestionId: string | null;
+  alternativeVersionId: string | null;
+};
+type BackupCandidate = {
+  questionId: string;
+  versionId: string;
+  triggerCondition: string;
+};
+type StaleSlot = {
+  number: number;
+  questionId: string;
+  pinnedVersionId: string;
+  currentVersionId: string;
+  reason: string;
+};
+type SlotConflict = {
+  number: number;
+  questionId: string;
+  versionId: string;
+  reason: string;
+};
 type Lesson = {
   title: string;
   brief: LessonInput;
@@ -28,9 +60,47 @@ type Lesson = {
   issues: string[];
   classId: string;
   semesterId: string;
+  origin: OriginSummary;
+  entryOptions: EntryOption[];
+  backupCandidates: BackupCandidate[];
+  staleSlots: StaleSlot[];
 };
-const conflict = (message: string, choices?: string[]): never => {
-  throw new ApiError(message, 409, "conflict", false, { choices });
+const PREREQUISITE_DIMENSIONS = new Set([
+  "prerequisite",
+  "prerequisite_knowledge",
+  "前置知识",
+]);
+function normalizeTag(value: string) {
+  return value.trim().normalize("NFKC").toLowerCase();
+}
+function tagMatches(candidate: string, target: string) {
+  const nc = normalizeTag(candidate);
+  const nt = normalizeTag(target);
+  return Boolean(nt) && (nc === nt || nc.includes(nt));
+}
+function hasExcludedTag(
+  annotations: Array<{ tag: string; questionVersionId: string | null }>,
+  versionId: string,
+  excludedTags: string[],
+) {
+  if (!excludedTags.length) return false;
+  return excludedTags.some((excl) =>
+    annotations.some(
+      (ann) =>
+        (!ann.questionVersionId || ann.questionVersionId === versionId) &&
+        tagMatches(ann.tag, excl),
+    ),
+  );
+}
+const conflict = (
+  message: string,
+  choices?: string[],
+  extra?: Record<string, unknown>,
+): never => {
+  throw new ApiError(message, 409, "conflict", false, {
+    ...(choices ? { choices } : {}),
+    ...(extra ?? {}),
+  });
 };
 function invalid(message: string): never {
   throw new ApiError(message, 400, "invalid_request", false);
@@ -163,32 +233,70 @@ export async function planLesson(input: PlanInput) {
     ...proposal.activities.map((a) => a.question),
     ...proposal.alternatives,
   ];
-  const lesson: Lesson = prev ?? {
-    brief,
-    title: "课堂练习",
-    classId: session.classId,
-    semesterId: session.semesterId,
-    studentIds: draft.studentIds,
-    walkMinutes: 0,
-    carryMinutes: 0,
-    issues: [],
-    memoryIds: [],
-    annotationIds: {},
-    evidenceIds: [],
-    activities: proposal.activities.map((a) => ({
-      role: a.role,
-      instruction: a.instruction,
-      minutes: a.minutes ?? 1,
-      questionId: a.question.questionId,
-      versionId: a.question.currentVersionId,
-      lock: "none",
-    })),
-  };
+  const prevAnnotationIds = prev?.annotationIds ?? {};
+  const lesson: Lesson = prev
+    ? {
+        ...prev,
+        origin: prev.origin ?? draft.origin,
+        entryOptions: prev.entryOptions ?? [],
+        backupCandidates: prev.backupCandidates ?? [],
+        staleSlots: prev.staleSlots ?? [],
+      }
+    : {
+        brief,
+        title: "课堂练习",
+        classId: session.classId,
+        semesterId: session.semesterId,
+        studentIds: draft.studentIds,
+        walkMinutes: 0,
+        carryMinutes: 0,
+        issues: [],
+        memoryIds: [],
+        annotationIds: {},
+        evidenceIds: [],
+        origin: draft.origin,
+        entryOptions: [],
+        backupCandidates: [],
+        staleSlots: [],
+        activities: proposal.activities.map((a) => ({
+          role: a.role,
+          instruction: a.instruction,
+          minutes: a.minutes ?? 1,
+          questionId: a.question.questionId,
+          versionId: a.question.currentVersionId,
+          lock: "none",
+        })),
+      };
   lesson.title = input.title ?? lesson.title;
   lesson.walkMinutes = input.walkMinutes ?? lesson.walkMinutes;
   lesson.carryMinutes = input.carryMinutes ?? lesson.carryMinutes;
-  lesson.memoryIds = draft.confirmedMemories.map((m) => m.memoryId);
-  lesson.evidenceIds = draft.evidence.map((r) => r.id);
+  lesson.memoryIds = [
+    ...new Set([
+      ...(prev?.memoryIds ?? []),
+      ...draft.confirmedMemories.map((m) => m.memoryId),
+    ]),
+  ];
+  lesson.evidenceIds = [
+    ...new Set([
+      ...(prev?.evidenceIds ?? []),
+      ...draft.evidence.map((r) => r.id),
+    ]),
+  ];
+  lesson.origin = prev?.origin
+    ? {
+        selectionSnapshotId:
+          prev.origin.selectionSnapshotId ?? draft.origin.selectionSnapshotId,
+        responseId: prev.origin.responseId ?? draft.origin.responseId,
+        sourceResponseIds: [
+          ...new Set([
+            ...prev.origin.sourceResponseIds,
+            ...draft.origin.sourceResponseIds,
+          ]),
+        ],
+        denominatorMode:
+          prev.origin.denominatorMode ?? draft.origin.denominatorMode,
+      }
+    : draft.origin;
   if (!prev && lesson.activities.length) {
     const available = brief.minutes - lesson.walkMinutes - lesson.carryMinutes;
     const count = lesson.activities.length;
@@ -209,6 +317,9 @@ export async function planLesson(input: PlanInput) {
     }
   }
   const fixed = new Set<Activity>();
+  const changedActivities = new Set<Activity>(
+    prev ? [] : lesson.activities,
+  );
   const seen = new Set<number>();
   const removed = new Set<Activity>();
   for (const e of input.edits ?? []) {
@@ -230,7 +341,10 @@ export async function planLesson(input: PlanInput) {
       continue;
     }
     if (e.lock) a.lock = e.lock;
-    if (e.replacement) Object.assign(a, e.replacement);
+    if (e.replacement) {
+      Object.assign(a, e.replacement);
+      changedActivities.add(a);
+    }
     if (e.minutes) {
       a.minutes = e.minutes;
       fixed.add(a);
@@ -246,6 +360,7 @@ export async function planLesson(input: PlanInput) {
     );
     lesson.activities.splice(exit < 0 ? lesson.activities.length : exit, 0, a);
     fixed.add(a);
+    changedActivities.add(a);
   }
   if (
     lesson.activities.length > 30 ||
@@ -253,32 +368,183 @@ export async function planLesson(input: PlanInput) {
       lesson.activities.length
   )
     invalid("每节课最多 30 道，不能重复选题");
-  for (const a of lesson.activities) {
-    if (
-      !pool.some(
-        (q) =>
-          q.questionId === a.questionId && q.currentVersionId === a.versionId,
-      )
-    )
-      conflict("所选题目版本或约束已变化，请检查题源、先备知识与已做排除", [
-        "在原范围内换题",
-        "核对当前版本",
-      ]);
-  }
-  lesson.annotationIds = Object.fromEntries(
-    lesson.activities.map((a) => [
-      a.questionId,
-      pool
-        .find((q) => q.questionId === a.questionId)!
-        .matchEvidence.map((m) => m.id)
-        .sort(),
-    ]),
+  const retainedActivities = lesson.activities.filter(
+    (a) => !changedActivities.has(a),
   );
+  const retainedVersions = retainedActivities.length
+    ? await prisma.questionVersion.findMany({
+        where: {
+          OR: retainedActivities.map((a) => ({
+            id: a.versionId,
+            questionId: a.questionId,
+          })),
+        },
+        select: {
+          id: true,
+          questionId: true,
+          question: {
+            select: {
+              currentVersionId: true,
+              annotations: {
+                where: { isActive: true },
+                select: {
+                  id: true,
+                  tag: true,
+                  dimension: true,
+                  source: true,
+                  questionVersionId: true,
+                },
+              },
+            },
+          },
+        },
+      })
+    : [];
+  const retainedVersionMap = new Map(
+    retainedVersions.map((v) => [`${v.questionId}:${v.id}`, v]),
+  );
+  const slotConflicts: SlotConflict[] = [];
+  const staleSlots: StaleSlot[] = [];
+  lesson.activities.forEach((a, idx) => {
+    const number = idx + 1;
+    const poolItem = pool.find(
+      (q) => q.questionId === a.questionId && q.currentVersionId === a.versionId,
+    );
+    if (changedActivities.has(a)) {
+      if (!poolItem) {
+        slotConflicts.push({
+          number,
+          questionId: a.questionId,
+          versionId: a.versionId,
+          reason: "not_in_current_pool_or_version_mismatch",
+        });
+      }
+      return;
+    }
+    const dbVer = retainedVersionMap.get(`${a.questionId}:${a.versionId}`);
+    if (!dbVer) {
+      slotConflicts.push({
+        number,
+        questionId: a.questionId,
+        versionId: a.versionId,
+        reason: "version_missing",
+      });
+      return;
+    }
+    if (
+      hasExcludedTag(
+        dbVer.question.annotations,
+        a.versionId,
+        brief.excludedKnowledgeTags,
+      )
+    ) {
+      slotConflicts.push({
+        number,
+        questionId: a.questionId,
+        versionId: a.versionId,
+        reason: "excluded_knowledge_tag",
+      });
+      return;
+    }
+    if (!poolItem) {
+      const currentVersionId = dbVer.question.currentVersionId ?? a.versionId;
+      const reason =
+        currentVersionId !== a.versionId
+          ? "question_revised"
+          : "outside_candidate_pool";
+      if (a.lock === "module" || a.lock === "question") {
+        staleSlots.push({
+          number,
+          questionId: a.questionId,
+          pinnedVersionId: a.versionId,
+          currentVersionId,
+          reason,
+        });
+      } else {
+        slotConflicts.push({
+          number,
+          questionId: a.questionId,
+          versionId: a.versionId,
+          reason,
+        });
+      }
+    }
+  });
+  if (slotConflicts.length) {
+    conflict(
+      `第 ${slotConflicts.map((c) => c.number).join("、")} 题槽位版本或约束已变化，请检查具体槽位`,
+      ["在原范围内换题", "核对当前版本", "解锁或调整冲突槽位"],
+      { slotConflicts },
+    );
+  }
+  lesson.staleSlots = staleSlots;
+  lesson.annotationIds = Object.fromEntries(
+    lesson.activities.map((a) => {
+      if (!changedActivities.has(a) && prevAnnotationIds[a.questionId]) {
+        return [a.questionId, prevAnnotationIds[a.questionId]];
+      }
+      const poolItem = pool.find((q) => q.questionId === a.questionId);
+      if (poolItem) {
+        return [
+          a.questionId,
+          poolItem.matchEvidence.map((m) => m.id).sort(),
+        ];
+      }
+      const dbVer = retainedVersionMap.get(`${a.questionId}:${a.versionId}`);
+      const ids = dbVer
+        ? dbVer.question.annotations
+            .filter(
+              (ann) =>
+                (!ann.questionVersionId ||
+                  ann.questionVersionId === a.versionId) &&
+                brief.focusTags.some((t) => tagMatches(ann.tag, t)),
+            )
+            .map((ann) => ann.id)
+            .sort()
+        : [];
+      return [a.questionId, ids];
+    }),
+  );
+  const explicitPrerequisiteScope = Boolean(
+    brief.coveredPrerequisites !== undefined ||
+      brief.progressByStudent !== undefined,
+  );
+  const requiredPrerequisites = [
+    ...new Set(
+      lesson.activities.flatMap((a) => {
+        const poolItem = pool.find((q) => q.questionId === a.questionId) as
+          | { prerequisites?: string[] }
+          | undefined;
+        if (poolItem?.prerequisites) return poolItem.prerequisites;
+        const dbVer = retainedVersionMap.get(`${a.questionId}:${a.versionId}`);
+        if (!dbVer) return [];
+        return dbVer.question.annotations
+          .filter(
+            (ann) =>
+              (!ann.questionVersionId || ann.questionVersionId === a.versionId) &&
+              (brief.verificationMode === "any_active" ||
+                ann.source === "teacher") &&
+              PREREQUISITE_DIMENSIONS.has(normalizeTag(ann.dimension)),
+          )
+          .map((ann) => ann.tag);
+      }),
+    ),
+  ];
+  const isSync = (brief.lessonMode ?? "sync") === "sync";
+  const unconfirmedSync =
+    isSync && !explicitPrerequisiteScope && requiredPrerequisites.length > 0;
+  const deliverable = !unconfirmedSync;
   lesson.issues = proposal.issues.filter(
-    (i) => !["question_shortfall", "insufficient_minutes"].includes(i),
+    (i) =>
+      ![
+        "question_shortfall",
+        "insufficient_minutes",
+        "prerequisite_scope_unconfirmed",
+      ].includes(i),
   );
   if (lesson.activities.length < brief.targetCount)
     lesson.issues.push("question_shortfall");
+  if (unconfirmedSync) lesson.issues.push("prerequisite_scope_unconfirmed");
   if (!lesson.activities.length) {
     if (action === "save")
       conflict("无满足条件的题目", ["补充指定材料", "核对标签和先备知识"]);
@@ -288,6 +554,30 @@ export async function planLesson(input: PlanInput) {
       (q) => !lesson.activities.some((a) => a.questionId === q.questionId),
     )
     .slice(0, 5);
+  lesson.backupCandidates = alternatives.map((q, idx) => ({
+    questionId: q.questionId,
+    versionId: q.currentVersionId,
+    triggerCondition:
+      idx === 0
+        ? "第2题独立通过或需要同目标快速替补时启用"
+        : "课堂节奏偏快、原题超纲或需要补充迁移练习时启用",
+  }));
+  lesson.entryOptions =
+    lesson.activities.length >= 3 && lesson.activities[1].lock !== "module"
+      ? proposal.entryOptions.map((option) => ({
+          ...option,
+          alternativeQuestionId:
+            option.when === "independent" &&
+            lesson.activities[1].lock === "none"
+              ? (alternatives[0]?.questionId ?? null)
+              : null,
+          alternativeVersionId:
+            option.when === "independent" &&
+            lesson.activities[1].lock === "none"
+              ? (alternatives[0]?.currentVersionId ?? null)
+              : null,
+        }))
+      : [];
   const previewHash = createHash("sha256")
     .update(JSON.stringify(lesson))
     .digest("hex");
@@ -297,26 +587,43 @@ export async function planLesson(input: PlanInput) {
     return {
       ...present(lesson, base, false),
       previewHash,
+      deliverable,
+      unconfirmedPrerequisites: unconfirmedSync ? requiredPrerequisites : [],
+      introducedPrerequisites:
+        !isSync && !explicitPrerequisiteScope ? requiredPrerequisites : [],
       tradeoff: proposal.tradeoff,
       hypotheses: proposal.hypotheses,
       knownDifficulties: proposal.knownDifficulties,
       candidateWindowTruncated: proposal.candidateWindowTruncated,
-      entryOptions:
-        lesson.activities.length >= 3 && lesson.activities[1].lock !== "module"
-          ? proposal.entryOptions.map((option) => ({
-              ...option,
-              alternativeQuestionId:
-                option.when === "independent" &&
-                lesson.activities[1].lock === "none"
-                  ? (alternatives[0]?.questionId ?? null)
-                  : null,
-            }))
-          : [],
+      origin: lesson.origin,
+      entryOptions: lesson.entryOptions,
+      backupCandidates: lesson.backupCandidates,
+      staleSlots: lesson.staleSlots,
       alternatives,
       excluded: proposal.excluded,
       unverified: proposal.unverified,
       shortfall: Math.max(0, brief.targetCount - lesson.activities.length),
     };
+  if (unconfirmedSync) {
+    conflict(
+      "同步授课教案必须先确认已学前置知识范围，当前未确认不可保存交付",
+      [
+        "补充 coveredPrerequisites 或 progressByStudent 后保存",
+        "改用 lessonMode: \"preview\" 先备搭桥预习",
+        "改选无前置知识依赖（checked_none）的题目",
+      ],
+      {
+        deliverable: false,
+        unconfirmedPrerequisites: requiredPrerequisites,
+      },
+    );
+  }
+  const changedList = lesson.activities.filter((a) =>
+    changedActivities.has(a),
+  );
+  const retainedList = lesson.activities.filter(
+    (a) => !changedActivities.has(a),
+  );
   return prisma.$transaction(async (tx) => {
     const saved = await findPriorSave(tx, jobId, requestKey!, hash);
     if (saved) return saved;
@@ -331,15 +638,29 @@ export async function planLesson(input: PlanInput) {
       })
     )
       conflict("本课已确认实际教学记录");
-    const valid = await tx.question.count({
-      where: {
-        OR: lesson.activities.map((a) => ({
-          id: a.questionId,
-          currentVersionId: a.versionId,
-        })),
-      },
-    });
-    if (valid !== lesson.activities.length) conflict("题目已改版");
+    if (changedList.length) {
+      const validChanged = await tx.question.count({
+        where: {
+          OR: changedList.map((a) => ({
+            id: a.questionId,
+            currentVersionId: a.versionId,
+          })),
+        },
+      });
+      if (validChanged !== changedList.length) conflict("题目已改版");
+    }
+    if (retainedList.length) {
+      const validRetained = await tx.questionVersion.count({
+        where: {
+          OR: retainedList.map((a) => ({
+            id: a.versionId,
+            questionId: a.questionId,
+          })),
+        },
+      });
+      if (validRetained !== retainedList.length)
+        conflict("锁定题目的历史版本已不存在");
+    }
     await tx.agentCheckpoint.create({
       data: {
         jobId,
@@ -362,6 +683,63 @@ export async function exportLesson(
     targetSessionId,
     revision,
   });
+  const brief = lesson.brief;
+  const explicitPrerequisiteScope = Boolean(
+    brief?.coveredPrerequisites !== undefined ||
+      brief?.progressByStudent !== undefined,
+  );
+  const isSync = (brief?.lessonMode ?? "sync") === "sync";
+  if (isSync && !explicitPrerequisiteScope) {
+    const verificationMode = brief?.verificationMode ?? "teacher_only";
+    const annotations = lesson.activities.length
+      ? await prisma.questionAnnotation.findMany({
+          where: {
+            questionId: { in: lesson.activities.map((a) => a.questionId) },
+            isActive: true,
+            ...(verificationMode === "teacher_only"
+              ? { source: "teacher" }
+              : {}),
+          },
+          select: {
+            questionId: true,
+            questionVersionId: true,
+            dimension: true,
+            tag: true,
+          },
+        })
+      : [];
+    const unconfirmedPrerequisites = [
+      ...new Set(
+        lesson.activities.flatMap((a) =>
+          annotations
+            .filter(
+              (ann) =>
+                ann.questionId === a.questionId &&
+                (!ann.questionVersionId ||
+                  ann.questionVersionId === a.versionId) &&
+                PREREQUISITE_DIMENSIONS.has(normalizeTag(ann.dimension)),
+            )
+            .map((ann) => ann.tag),
+        ),
+      ),
+    ];
+    if (
+      lesson.issues?.includes("prerequisite_scope_unconfirmed") ||
+      unconfirmedPrerequisites.length > 0
+    ) {
+      conflict(
+        "同步授课教案尚未确认已学前置知识范围，不能导出交付打印件",
+        [
+          "补充 coveredPrerequisites 或 progressByStudent 重新规划保存",
+          "改用 lessonMode: \"preview\" 保存后导出",
+        ],
+        {
+          deliverable: false,
+          unconfirmedPrerequisites,
+        },
+      );
+    }
+  }
   return bankWordForTargets({
     mode,
     lesson: {
