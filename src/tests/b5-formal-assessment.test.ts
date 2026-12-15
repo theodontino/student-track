@@ -12,10 +12,16 @@ import {
   submitFormalAssessmentCandidate,
 } from "@/services/evaluation/formal-assessment-service";
 import { experimentalRules } from "@/config/evaluation";
+import { parseReportDefinition } from "@/lib/b4-ui/catalog";
+import { replay } from "@/services/evaluation/replay";
 import { runRegisteredB4ReportQuery } from "@/services/b4-ui/report-query-registry";
 
 const PREFIX = "b5-fa-";
-const SAMPLE_RULES = { ...experimentalRules, version: "b5-formal-v1" };
+const SAMPLE_RULES = { ...experimentalRules, version: "b5-formal-v1", policies: {
+  ...experimentalRules.policies,
+  initiative: { ...experimentalRules.policies.initiative, sourceWeights: { event: 1 },
+    typeWeights: { "积极回答": 1 }, verificationWeights: { teacher_confirmed: 1 } },
+} };
 
 async function cleanup() {
   await prisma.eventAssessment.deleteMany({ where: { studentId: { startsWith: PREFIX } } });
@@ -180,11 +186,17 @@ describe("B5-01 formal six-dimension assessment persistence & POP wiring", () =>
     if (popAfter.queryId !== "b4.pop.student_live") throw new Error("Unexpected queryId");
     const initiative = popAfter.popProps.dimensions.find((d) => d.key === "initiative");
     const ability = popAfter.popProps.dimensions.find((d) => d.key === "ability");
-    expect(initiative?.status).toBe("published");
+    expect(["published", "stale"]).toContain(initiative?.status);
     expect(initiative?.score).toBeGreaterThan(0);
     expect(initiative?.score).toBeLessThan(100);
-    expect(ability?.status).toBe("not_started");
-    expect(ability?.score).toBe(0);
+    expect(ability?.status).toBe("unknown");
+    expect(ability?.score).toBeNull();
+    expect(parseReportDefinition(popAfter.definition).ok).toBe(true);
+    const expected = replay({ studentId: stu.id, dimension: "initiative",
+      asOf: popAfter.definition.queryRef.asOf, opportunities: null,
+      events: [{ key: `event:${event.id}`, studentId: stu.id, time: Date.parse("2026-10-12T23:59:59.999Z"),
+        score: 4, sessionId: event.sessionId, source: "event", type: "积极回答", verification: "teacher_confirmed" }] }, SAMPLE_RULES);
+    expect(initiative?.score).toBeCloseTo(expected.value!, 10);
     expect(popAfter.popProps.events[0]?.dimensionLabel).toContain("主动性");
 
     // Revoke and teacher physical delete

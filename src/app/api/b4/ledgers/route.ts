@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { requireB5Actor } from "@/lib/b5-teacher-access";
 import { prisma } from "@/lib/prisma";
+import { prepareReset } from "@/services/evaluation/persisted-reset";
 import { ServiceError } from "@/services/service-error";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
 import { resolveLocalTeacherB4Authorization } from "@/services/b4-ui/report-query-registry";
@@ -8,25 +10,17 @@ import {
   cancelCommitment,
   confirmCommitmentDeliveryAndSettleCredit,
   createFormalCommitment,
-  executeElementResetLedger,
   queryStudentCreditSummary,
   queryStudentElementPointsSummary,
   renegotiateCommitment,
   reverseCreditLedgerEntry,
   reverseElementResetStudentEntry,
-  type LedgerActor,
 } from "@/services/evaluation/formal-ledger-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function resolveActor(request: NextRequest): LedgerActor {
-  const callerKind = request.headers.get("x-st-caller-kind")?.trim();
-  if (callerKind === "agent") {
-    return { role: "agent", actorId: request.headers.get("x-st-actor-id")?.trim() || "agent" };
-  }
-  return { role: "teacher", actorId: "local_teacher" };
-}
+
 
 const ledgerActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -48,8 +42,8 @@ const ledgerActionSchema = z.discriminatedUnion("action", [
     action: z.literal("confirm_delivery_settle"),
     commitmentId: z.string().min(1),
     deliveredAt: z.string().datetime(),
+    deliveryEvidenceRef: z.string().trim().min(1),
     idempotencyKey: z.string().min(1),
-    approvalBatchId: z.string().optional(),
     note: z.string().optional(),
   }),
   z.object({
@@ -58,6 +52,7 @@ const ledgerActionSchema = z.discriminatedUnion("action", [
     reason: z.string().min(1),
     idempotencyKey: z.string().min(1),
   }),
+  z.object({ action: z.literal("preview_element_reset"), payload: z.unknown() }),
   z.object({
     action: z.literal("execute_element_reset"),
     quarterKey: z.string().min(1),
@@ -122,9 +117,9 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const actor = resolveActor(request);
     const body = await request.json().catch(() => ({}));
     const parsed = ledgerActionSchema.parse(body);
+    const actor = await requireB5Actor(request.headers);
 
     switch (parsed.action) {
       case "create_commitment": {
@@ -152,8 +147,8 @@ export async function POST(request: NextRequest) {
         const result = await confirmCommitmentDeliveryAndSettleCredit(prisma, {
           commitmentId: parsed.commitmentId,
           deliveredAt: new Date(parsed.deliveredAt),
+          deliveryEvidenceRef: parsed.deliveryEvidenceRef,
           idempotencyKey: parsed.idempotencyKey,
-          approvalBatchId: parsed.approvalBatchId,
           note: parsed.note,
           actor,
         });
@@ -168,24 +163,12 @@ export async function POST(request: NextRequest) {
         });
         return NextResponse.json(result);
       }
-      case "execute_element_reset": {
-        const result = await executeElementResetLedger(prisma, {
-          quarterKey: parsed.quarterKey,
-          nodeId: parsed.nodeId,
-          scopeKey: parsed.scopeKey,
-          studentIds: parsed.studentIds,
-          mode: parsed.mode,
-          cutoffAt: new Date(parsed.cutoffAt),
-          completedAt: parsed.completedAt ? new Date(parsed.completedAt) : undefined,
-          configHash: parsed.configHash,
-          previewHash: parsed.previewHash,
-          idempotencyKey: parsed.idempotencyKey,
-          authorizedAt: new Date(parsed.authorizedAt),
-          approvalBatchId: parsed.approvalBatchId,
-          actor,
-        });
-        return NextResponse.json(result);
+      case "preview_element_reset": {
+        const preview = await prisma.$transaction(tx => prepareReset(tx, parsed.payload));
+        return NextResponse.json({ payload: preview.payload });
       }
+      case "execute_element_reset":
+        throw new ServiceError("直接清算入口已关闭，须通过服务端冻结计划和教师审批执行", 409);
       case "reverse_element_reset": {
         const result = await reverseElementResetStudentEntry(prisma, {
           entryId: parsed.entryId,

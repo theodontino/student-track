@@ -1,6 +1,10 @@
+import { inTransaction, type LedgerDatabase } from "./transaction";
 import { z } from "zod";
 import type { PrismaClient } from "@/generated/prisma/client";
-import { experimentalCreditFaceValues } from "@/config/credit-rules";
+import { creditDeliverableKinds, experimentalCreditFaceValues, experimentalCreditRule } from "@/config/credit-rules";
+import { projectStudentCreditSummary } from "@/services/evaluation/credit-commitments";
+import { validEvidenceDay } from "@/services/evidence/time";
+import type { TeachingCommitment } from "@/generated/prisma/client";
 import { ServiceError } from "@/services/service-error";
 
 export type LedgerActor = {
@@ -18,6 +22,7 @@ function assertTeacher(actor: LedgerActor, actionLabel: string) {
 
 function parseIsoOrDayEnd(dueDate: string): Date {
   if (/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+    if (!validEvidenceDay(dueDate)) throw new ServiceError("无效截止日期", 400);
     return new Date(`${dueDate}T23:59:59.999Z`);
   }
   const d = new Date(dueDate);
@@ -30,8 +35,12 @@ const createCommitmentSchema = z.strictObject({
   studentId: z.string().trim().min(1),
   action: z.string().trim().min(1),
   dueDate: z.string().trim().min(1),
-  faceValue: z.int().refine((v) => ALLOWED_FACE_VALUES.has(v), "面值必须属于配置允许档位 (1/3/5/8/13)"),
-  ruleVersion: z.string().trim().min(1).default(experimentalCreditFaceValues.version),
+  deliverableKind: z.enum(creditDeliverableKinds),
+  recipientKind: z.enum(["parent", "student"]),
+  promiseEvidenceRef: z.string().trim().min(1),
+  promisedAt: z.iso.datetime({ offset: true }).optional(),
+  faceValue: z.int().positive().optional(),
+  ruleVersion: z.literal(experimentalCreditFaceValues.version).default(experimentalCreditFaceValues.version),
 });
 
 export async function createFormalCommitment(
@@ -43,28 +52,34 @@ export async function createFormalCommitment(
   const input = createCommitmentSchema.parse(rawInput);
   const student = await db.student.findUnique({ where: { id: input.studentId }, select: { id: true } });
   if (!student) throw new ServiceError("目标学生不存在", 404);
+  const now = new Date();
+  const promisedAt = input.promisedAt ? new Date(input.promisedAt) : now;
   const effectiveDueAt = parseIsoOrDayEnd(input.dueDate);
-
-  const existing = await db.teachingCommitment.findUnique({ where: { sourceKey: input.sourceKey } });
-  if (existing) {
-    if (existing.studentId !== input.studentId) {
-      throw new ServiceError("sourceKey 已被其他学生的承诺占用，禁止跨生混用", 409);
+  const faceValue = experimentalCreditFaceValues.values[input.deliverableKind];
+  if (input.faceValue !== undefined && input.faceValue !== faceValue)
+    throw new ServiceError("交付物类型与规则面值不一致", 400);
+  if (promisedAt > now || effectiveDueAt < promisedAt)
+    throw new ServiceError("承诺发生及到期时间不合法", 400);
+  return db.$transaction(async (tx) => {
+    const existing = await tx.teachingCommitment.findUnique({ where: { sourceKey: input.sourceKey } });
+    if (existing) {
+      if (!existing.promiseConfirmedAt || existing.studentId !== input.studentId ||
+          existing.action !== input.action || existing.dueDate !== input.dueDate ||
+          existing.faceValue !== faceValue || existing.ruleVersion !== input.ruleVersion ||
+          existing.deliverableKind !== input.deliverableKind || existing.recipientKind !== input.recipientKind ||
+          existing.promiseEvidenceRef !== input.promiseEvidenceRef ||
+          (input.promisedAt && existing.promisedAt?.getTime() !== promisedAt.getTime()))
+        throw new ServiceError("sourceKey 已绑定其他承诺事实或未经确认的旧候选", 409);
+      return existing;
     }
-    return existing;
-  }
-
-  return db.teachingCommitment.create({
-    data: {
-      sourceKey: input.sourceKey,
-      studentId: input.studentId,
-      action: input.action,
-      dueDate: input.dueDate,
-      status: "active",
-      faceValue: input.faceValue,
-      ruleVersion: input.ruleVersion,
-      effectiveDueAt,
-      renegotiationHistoryJson: "[]",
-    },
+    return tx.teachingCommitment.create({ data: {
+      sourceKey: input.sourceKey, studentId: input.studentId, action: input.action,
+      dueDate: input.dueDate, status: "active", faceValue, ruleVersion: input.ruleVersion,
+      effectiveDueAt, renegotiationHistoryJson: "[]",
+      deliverableKind: input.deliverableKind, recipientKind: input.recipientKind,
+      promisedAt, promiseConfirmedAt: now, promiseConfirmedBy: actor.actorId,
+      promiseEvidenceRef: input.promiseEvidenceRef,
+    } });
   });
 }
 
@@ -75,6 +90,16 @@ export interface RenegotiationRecord {
   reason: string;
   wasAlreadyOverdue: boolean;
   actorId: string;
+}
+
+function isConfirmedPromise(row: TeachingCommitment) {
+  return row.promiseConfirmedAt !== null && row.promisedAt !== null &&
+    Boolean(row.promiseConfirmedBy && row.promiseEvidenceRef && row.deliverableKind && row.recipientKind) &&
+    row.ruleVersion === experimentalCreditFaceValues.version && row.faceValue !== null;
+}
+
+function requireConfirmedPromise(row: TeachingCommitment) {
+  if (!isConfirmedPromise(row)) throw new ServiceError("承诺缺少教师确认或原始交付事实，不能进入正式账本", 409);
 }
 
 export async function renegotiateCommitment(
@@ -90,17 +115,20 @@ export async function renegotiateCommitment(
   assertTeacher(input.actor, "改期服务承诺");
   const reason = input.reason.trim();
   if (!reason) throw new ServiceError("改期必须提供原因", 400);
-  const row = await db.teachingCommitment.findUnique({ where: { id: input.commitmentId } });
+  return db.$transaction(async (tx) => {
+  const row = await tx.teachingCommitment.findUnique({ where: { id: input.commitmentId } });
   if (!row) throw new ServiceError("承诺不存在", 404);
+  requireConfirmedPromise(row);
   if (row.status === "fulfilled" || row.status === "cancelled") {
     throw new ServiceError(`承诺当前状态为 ${row.status}，无法改期`, 409);
   }
   const at = input.renegotiatedAt ?? new Date();
   const prevDue = row.effectiveDueAt ?? parseIsoOrDayEnd(row.dueDate);
-  if (input.newDueAt.getTime() <= prevDue.getTime()) {
+  if (!Number.isFinite(at.getTime()) || !Number.isFinite(input.newDueAt.getTime()) || at < row.promisedAt! || at > new Date() || input.newDueAt <= at || input.newDueAt <= prevDue) {
     throw new ServiceError("新截止时间必须晚于当前截止时间", 400);
   }
   const history: RenegotiationRecord[] = JSON.parse(row.renegotiationHistoryJson || "[]");
+  if (history.some((h) => new Date(h.renegotiatedAt) >= at)) throw new ServiceError("改期时序不合法", 409);
   history.push({
     previousDueAt: prevDue.toISOString(),
     newDueAt: input.newDueAt.toISOString(),
@@ -110,13 +138,14 @@ export async function renegotiateCommitment(
     actorId: input.actor.actorId,
   });
 
-  return db.teachingCommitment.update({
+  return tx.teachingCommitment.update({
     where: { id: row.id },
     data: {
       effectiveDueAt: input.newDueAt,
       status: "active",
       renegotiationHistoryJson: JSON.stringify(history),
     },
+  });
   });
 }
 
@@ -132,25 +161,37 @@ export async function cancelCommitment(
   assertTeacher(input.actor, "取消服务承诺");
   const reason = input.reason.trim();
   if (!reason) throw new ServiceError("取消承诺必须提供原因", 400);
-  const row = await db.teachingCommitment.findUnique({ where: { id: input.commitmentId } });
+  return db.$transaction(async (tx) => {
+  const row = await tx.teachingCommitment.findUnique({ where: { id: input.commitmentId } });
   if (!row) throw new ServiceError("承诺不存在", 404);
+  requireConfirmedPromise(row);
+  const at = input.cancelledAt ?? new Date();
+  const history: RenegotiationRecord[] = JSON.parse(row.renegotiationHistoryJson || "[]");
+  if (!Number.isFinite(at.getTime()) || at < row.promisedAt! || at > new Date() ||
+      history.some(h => new Date(h.renegotiatedAt) > at)) throw new ServiceError("取消时间不合法", 409);
   if (row.status === "fulfilled") throw new ServiceError("已履约结算的承诺不可取消，请走冲正流程", 409);
-  if (row.status === "cancelled") return row;
-  return db.teachingCommitment.update({
+  if (row.status === "cancelled") {
+    if (row.cancelReason !== reason) throw new ServiceError("承诺已按其他理由取消", 409);
+    return row;
+  }
+  return tx.teachingCommitment.update({
     where: { id: row.id },
     data: {
       status: "cancelled",
-      cancelledAt: input.cancelledAt ?? new Date(),
+      cancelledAt: at,
+      cancelledBy: input.actor.actorId,
       cancelReason: reason,
     },
+  });
   });
 }
 
 export async function confirmCommitmentDeliveryAndSettleCredit(
-  db: PrismaClient,
+  db: LedgerDatabase,
   input: {
     commitmentId: string;
     deliveredAt: Date;
+    deliveryEvidenceRef: string;
     idempotencyKey: string;
     approvalBatchId?: string;
     note?: string;
@@ -159,9 +200,10 @@ export async function confirmCommitmentDeliveryAndSettleCredit(
 ) {
   assertTeacher(input.actor, "确认履约并结算 Credit");
   const key = input.idempotencyKey.trim();
-  if (!key) throw new ServiceError("必须提供幂等键 idempotencyKey", 400);
+  const evidenceRef = input.deliveryEvidenceRef?.trim();
+  if (!key || !evidenceRef) throw new ServiceError("履约确认必须提供幂等键及实际交付证据", 400);
 
-  return db.$transaction(async (tx) => {
+  return inTransaction(db, async (tx) => {
     const existingLedger = await tx.creditLedgerEntry.findUnique({
       where: { idempotencyKey: key },
     });
@@ -169,11 +211,21 @@ export async function confirmCommitmentDeliveryAndSettleCredit(
       const commitment = await tx.teachingCommitment.findUniqueOrThrow({
         where: { id: input.commitmentId },
       });
+      if (existingLedger.entryKind !== "delivery_settlement" ||
+          existingLedger.commitmentId !== commitment.id || existingLedger.studentId !== commitment.studentId ||
+          existingLedger.occurredAt.getTime() !== input.deliveredAt.getTime() ||
+          commitment.deliveryEvidenceRef !== evidenceRef ||
+          existingLedger.approvalBatchId !== (input.approvalBatchId ?? null))
+        throw new ServiceError("幂等键已绑定其他履约请求", 409);
       return { commitment, ledgerEntry: existingLedger, idempotentReplay: true };
     }
 
     const commitment = await tx.teachingCommitment.findUnique({ where: { id: input.commitmentId } });
     if (!commitment) throw new ServiceError("承诺不存在", 404);
+    requireConfirmedPromise(commitment);
+    const now = new Date();
+    if (!Number.isFinite(input.deliveredAt.getTime()) || input.deliveredAt < commitment.promisedAt! || input.deliveredAt > now)
+      throw new ServiceError("实际交付时间早于承诺或晚于确认时点", 400);
     if (commitment.status === "cancelled") {
       throw new ServiceError("已取消的承诺不能结算 Credit", 409);
     }
@@ -188,14 +240,17 @@ export async function confirmCommitmentDeliveryAndSettleCredit(
     const history: RenegotiationRecord[] = JSON.parse(commitment.renegotiationHistoryJson || "[]");
     const hadPriorOverdue = history.some((h) => h.wasAlreadyOverdue);
     const isOnTime = input.deliveredAt.getTime() <= dueAt.getTime() && !hadPriorOverdue;
-    const delta = isOnTime ? commitment.faceValue : -commitment.faceValue;
-    const confirmedAt = new Date();
+    if (history.some(h => new Date(h.renegotiatedAt) > input.deliveredAt))
+      throw new ServiceError("实际交付早于已登记改期，需先更正承诺事实", 409);
+    const delta = commitment.faceValue; // Late fulfillment earns Credit once; debt is independent.
+    const confirmedAt = now;
 
     const updatedCommitment = await tx.teachingCommitment.update({
       where: { id: commitment.id },
       data: {
         status: "fulfilled",
         deliveredAt: input.deliveredAt,
+        deliveryEvidenceRef: evidenceRef,
         confirmedAt,
         confirmedBy: input.actor.actorId,
       },
@@ -213,7 +268,7 @@ export async function confirmCommitmentDeliveryAndSettleCredit(
         occurredAt: input.deliveredAt,
         confirmedBy: input.actor.actorId,
         confirmedAt,
-        note: input.note ?? (isOnTime ? "按时交付结算" : "逾期交付扣减"),
+        note: input.note ?? (isOnTime ? "按时交付结算" : "逾期补救完成，历史逾期保留"),
         approvalBatchId: input.approvalBatchId ?? null,
       },
     });
@@ -238,10 +293,17 @@ export async function reverseCreditLedgerEntry(
 
   return db.$transaction(async (tx) => {
     const replay = await tx.creditLedgerEntry.findUnique({ where: { idempotencyKey: key } });
-    if (replay) return { entry: replay, idempotentReplay: true };
+    if (replay) {
+      if (replay.entryKind !== "reversal" || replay.reversalOfId !== input.entryId ||
+          replay.note !== `冲正(${input.entryId}): ${reason}`)
+        throw new ServiceError("幂等键已绑定其他冲正请求", 409);
+      return { entry: replay, idempotentReplay: true };
+    }
 
     const original = await tx.creditLedgerEntry.findUnique({ where: { id: input.entryId } });
     if (!original) throw new ServiceError("待冲正的 Credit 账本记录不存在", 404);
+    if (original.entryKind !== "delivery_settlement" || original.delta <= 0)
+      throw new ServiceError("只能冲正正式正向履约分录", 409);
     const existingRev = await tx.creditLedgerEntry.findUnique({ where: { reversalOfId: original.id } });
     if (existingRev) throw new ServiceError("该 Credit 账本记录已被冲正，禁止重复冲正", 409);
 
@@ -272,6 +334,11 @@ export interface StudentCreditSummary {
   activeOverdueCount: number;
   cancelledCount: number;
   overdueHistoryCount: number;
+  projectionRuleVersion?: string;
+  halfLifeDays?: number;
+  historicalGranted?: number;
+  historicalReversed?: number;
+  historyStatus?: "partial" | "confirmed_subset";
 }
 
 export async function queryStudentCreditSummary(
@@ -279,181 +346,67 @@ export async function queryStudentCreditSummary(
   input: { studentId: string; asOf?: Date },
 ): Promise<StudentCreditSummary> {
   const asOf = input.asOf ?? new Date();
-  const [commitments, ledgerEntries] = await Promise.all([
-    db.teachingCommitment.findMany({
-      where: { studentId: input.studentId, faceValue: { not: null } },
-      orderBy: { createdAt: "asc" },
-    }),
+  const [allCommitments, ledgerEntries] = await Promise.all([
+    db.teachingCommitment.findMany({ where: { studentId: input.studentId }, orderBy: { createdAt: "asc" } }),
     db.creditLedgerEntry.findMany({
-      where: { studentId: input.studentId, occurredAt: { lte: asOf } },
-      orderBy: { occurredAt: "asc" },
+      where: { studentId: input.studentId, confirmedAt: { lte: asOf } },
+      orderBy: { confirmedAt: "asc" },
     }),
   ]);
-
-  if (commitments.length === 0 && ledgerEntries.length === 0) {
-    return {
-      current: null,
-      overdueDebt: null,
-      onTimeRate: null,
-      fulfilledCount: 0,
-      activeOverdueCount: 0,
-      cancelledCount: 0,
-      overdueHistoryCount: 0,
-    };
-  }
-
-  let fulfilledCount = 0;
-  let fulfilledOnTime = 0;
-  let activeOverdueCount = 0;
-  let overdueDebt = 0;
-  let cancelledCount = 0;
-  let overdueHistoryCount = 0;
-
-  for (const c of commitments) {
+  const unknown: StudentCreditSummary = { current: null, overdueDebt: null, onTimeRate: null,
+    fulfilledCount: 0, activeOverdueCount: 0, cancelledCount: 0, overdueHistoryCount: 0 };
+  const commitments = allCommitments.filter(c => isConfirmedPromise(c) && c.promiseConfirmedAt! <= asOf);
+  if (!commitments.length && !ledgerEntries.length) return unknown;
+  // Old candidate promises and old nonconforming entries are never backfilled by inference.
+  const validIds = new Set(commitments.map(c => c.id));
+  if (ledgerEntries.some(e => !e.commitmentId || !validIds.has(e.commitmentId) ||
+      !["delivery_settlement", "reversal"].includes(e.entryKind) ||
+      (e.entryKind === "delivery_settlement" && (e.delta <= 0 || e.delta !== e.faceValue)))) return unknown;
+  const obligations = commitments.map(c => {
     const history: RenegotiationRecord[] = JSON.parse(c.renegotiationHistoryJson || "[]");
-    const priorOverdueCount = history.filter((h) => h.wasAlreadyOverdue).length;
-    overdueHistoryCount += priorOverdueCount;
-    const dueAt = c.effectiveDueAt ?? parseIsoOrDayEnd(c.dueDate);
-
-    if (c.status === "cancelled") {
-      cancelledCount += 1;
-      continue;
-    }
-    if (c.status === "fulfilled" && c.deliveredAt) {
-      fulfilledCount += 1;
-      const onTime = c.deliveredAt.getTime() <= dueAt.getTime() && priorOverdueCount === 0;
-      if (onTime) fulfilledOnTime += 1;
-      else overdueHistoryCount += 1;
-      continue;
-    }
-    if (asOf.getTime() > dueAt.getTime()) {
-      activeOverdueCount += 1;
-      overdueDebt += c.faceValue ?? 0;
-    }
-  }
-
-  const current = ledgerEntries.reduce((sum, e) => sum + e.delta, 0);
-  const denom = fulfilledCount + activeOverdueCount;
-  const onTimeRate = denom > 0 ? Number((fulfilledOnTime / denom).toFixed(4)) : null;
-
-  return {
-    current,
-    overdueDebt,
-    onTimeRate,
-    fulfilledCount,
-    activeOverdueCount,
-    cancelledCount,
-    overdueHistoryCount,
-  };
-}
-
-export async function executeElementResetLedger(
-  db: PrismaClient,
-  input: {
-    quarterKey: string;
-    nodeId: string;
-    scopeKey: string;
-    studentIds: string[];
-    mode: "manual_confirm" | "preauthorized_auto";
-    cutoffAt: Date;
-    completedAt?: Date;
-    configHash: string;
-    previewHash: string;
-    idempotencyKey: string;
-    authorizedAt: Date;
-    approvalBatchId?: string;
-    actor: LedgerActor;
-  },
-) {
-  if (input.mode === "manual_confirm") {
-    assertTeacher(input.actor, "执行元素分双节点清算");
-  } else if (!input.actor.actorId.trim()) {
-    throw new ServiceError("预授权清算必须记录授权主体", 403);
-  }
-
-  const completedAt = input.completedAt ?? new Date();
-  if (completedAt.getTime() < input.cutoffAt.getTime()) {
-    throw new ServiceError("清算完成时间 completedAt 不得早于截止时间 cutoffAt", 400);
-  }
-  if (!/^\d{4}-Q[1-4]$/.test(input.quarterKey)) {
-    throw new ServiceError("quarterKey 必须符合 YYYY-Q[1-4] 格式", 400);
-  }
-
-  return db.$transaction(async (tx) => {
-    const replay = await tx.elementResetExecution.findUnique({
-      where: { idempotencyKey: input.idempotencyKey },
-      include: { entries: true },
-    });
-    if (replay) return { execution: replay, idempotentReplay: true };
-
-    const laterExecution = await tx.elementResetExecution.findFirst({
-      where: {
-        quarterKey: input.quarterKey,
-        scopeKey: input.scopeKey,
-        cutoffAt: { gt: input.cutoffAt },
-      },
-      select: { id: true, nodeId: true },
-    });
-    if (laterExecution) {
-      throw new ServiceError(`同季度已存在更晚的清算节点 (${laterExecution.nodeId})，禁止倒序清算`, 409);
-    }
-
-    const execution = await tx.elementResetExecution.create({
-      data: {
-        quarterKey: input.quarterKey,
-        nodeId: input.nodeId,
-        scopeKey: input.scopeKey,
-        mode: input.mode,
-        cutoffAt: input.cutoffAt,
-        completedAt,
-        configHash: input.configHash,
-        previewHash: input.previewHash,
-        idempotencyKey: input.idempotencyKey,
-        authorizedBy: input.actor.actorId,
-        authorizedAt: input.authorizedAt,
-        approvalBatchId: input.approvalBatchId ?? null,
-      },
-    });
-
-    const uniqueStudents = Array.from(new Set(input.studentIds));
-    const createdEntries = [];
-    for (const studentId of uniqueStudents) {
-      const [rewards, priorClears] = await Promise.all([
-        tx.rewardEntry.findMany({
-          where: { studentId, createdAt: { lte: input.cutoffAt } },
-          select: { points: true },
-        }),
-        tx.elementResetStudentEntry.findMany({
-          where: { studentId },
-          select: { clearedAmount: true },
-        }),
-      ]);
-      const earnedNet = rewards.reduce((s, r) => s + r.points, 0);
-      const alreadyCleared = priorClears.reduce((s, c) => s + c.clearedAmount, 0);
-      const balanceBefore = earnedNet - alreadyCleared;
-      const clearedAmount = balanceBefore > 0 ? balanceBefore : 0;
-      const balanceAfter = balanceBefore - clearedAmount;
-      const entryKind = balanceBefore > 0 ? "reset_clear" : "zero_balance_complete";
-
-      const entry = await tx.elementResetStudentEntry.create({
-        data: {
-          executionId: execution.id,
-          studentId,
-          entryKind,
-          balanceBefore,
-          clearedAmount,
-          balanceAfter,
-          idempotencyKey: `${input.idempotencyKey}:${studentId}`,
-        },
-      });
-      createdEntries.push(entry);
-    }
-
+    const delivered = c.status === "fulfilled" && c.deliveredAt && c.confirmedAt &&
+      c.confirmedAt <= asOf && c.deliveryEvidenceRef && c.confirmedBy;
+    const cancelled = c.status === "cancelled" && c.cancelledAt && c.cancelledAt <= asOf && c.cancelledBy;
     return {
-      execution: { ...execution, entries: createdEntries },
-      idempotentReplay: false,
+      id: c.id, studentId: c.studentId, deliverableKind: c.deliverableKind,
+      recipientKind: c.recipientKind, faceValue: c.faceValue, settlementRuleVersion: c.ruleVersion,
+      promisedAt: c.promisedAt!.getTime(), dueAt: parseIsoOrDayEnd(c.dueDate).getTime(),
+      confirmedBy: "teacher", confirmationRef: c.promiseEvidenceRef,
+      status: delivered ? "fulfilled" : cancelled ? "cancelled" : c.status === "partial_delivered" ? "partial_delivered" : "active",
+      renegotiations: history.map((r,i) => ({ id: `${c.id}:reneg:${i}`, dueAt: Date.parse(r.newDueAt),
+        confirmedBy: "teacher", confirmationRef: `${r.actorId}:${r.reason}`, recordedAt: Date.parse(r.renegotiatedAt) })),
+      ...(delivered ? { delivery: { deliveredAt: c.deliveredAt!.getTime(), deliveryConfirmedBy: "teacher",
+        deliveryConfirmationRef: c.deliveryEvidenceRef } } : {}),
+      ...(cancelled ? { cancellation: { cancelledAt: c.cancelledAt!.getTime(), cancelledBy: "teacher",
+        confirmationRef: `${c.cancelledBy}:${c.cancelReason}`, reason: c.cancelReason ?? undefined } } : {}),
     };
   });
+  const byId = new Map(commitments.map(c => [c.id,c]));
+  const entries = ledgerEntries.map(e => {
+    const common = { id: e.id, studentId: e.studentId, commitmentId: e.commitmentId!,
+      recordedAt: e.confirmedAt.getTime(), confirmationRef: e.entryKind === "reversal" ? e.note : byId.get(e.commitmentId!)?.deliveryEvidenceRef };
+    return e.entryKind === "reversal" ? { ...common, kind: "reversal", reversesId: e.reversalOfId }
+      : { ...common, kind: "award", points: e.delta, deliveredAt: e.occurredAt.getTime(), settlementRuleVersion: e.ruleVersion };
+  });
+  try {
+    const projected = projectStudentCreditSummary(
+      { studentId: input.studentId, asOf: asOf.getTime(), periodStart: 0, entries },
+      { studentId: input.studentId, asOf: asOf.getTime(), commitments: obligations }, experimentalCreditRule);
+    return { current: projected.ledger.current, overdueDebt: projected.obligations.overdueDebt,
+      onTimeRate: projected.obligations.onTimeRate,
+      fulfilledCount: projected.obligations.fulfilledCount,
+      activeOverdueCount: projected.obligations.overdueIds.length,
+      cancelledCount: projected.obligations.commitments.filter(c => c.state === "cancelled").length,
+      overdueHistoryCount: projected.obligations.overdueHistoryCount,
+      projectionRuleVersion: projected.ledger.projectionRuleVersion,
+      halfLifeDays: projected.ledger.halfLifeDays,
+      historicalGranted: projected.ledger.historicalGranted, historicalReversed: projected.ledger.historicalReversed,
+      historyStatus: allCommitments.length > commitments.length ? "partial" : "confirmed_subset",
+    };
+  } catch {
+    // Invalid or incomplete ledger lineage cannot be shown as an official balance.
+    return unknown;
+  }
 }
 
 export async function reverseElementResetStudentEntry(
@@ -469,13 +422,17 @@ export async function reverseElementResetStudentEntry(
     const replay = await tx.elementResetStudentEntry.findUnique({
       where: { idempotencyKey: input.idempotencyKey },
     });
-    if (replay) return { entry: replay, idempotentReplay: true };
+    if (replay) {
+      if (replay.reversalOfId !== input.entryId) throw new ServiceError("清算冲正幂等键已绑定其他分录", 409);
+      return { entry: replay, idempotentReplay: true };
+    }
 
     const orig = await tx.elementResetStudentEntry.findUnique({ where: { id: input.entryId } });
     if (!orig) throw new ServiceError("待冲正的元素分清算记录不存在", 404);
     const existingRev = await tx.elementResetStudentEntry.findUnique({
       where: { reversalOfId: orig.id },
     });
+    if (orig.reversalOfId || orig.clearedAmount <= 0) throw new ServiceError("仅可冲正原始正额清算", 409);
     if (existingRev) throw new ServiceError("该清算记录已被冲正", 409);
 
     const reversal = await tx.elementResetStudentEntry.create({
@@ -506,12 +463,13 @@ export async function queryStudentElementPointsSummary(
     }),
     db.elementResetStudentEntry.findMany({
       where: { studentId: input.studentId, createdAt: { lte: asOf } },
-      select: { clearedAmount: true },
+      select: { clearedAmount: true, execution: { select: { approvalBatch: { select: { status: true, batchType: true } } } } },
     }),
   ]);
 
   const legacyNet = rewardEntries.reduce((sum, r) => sum + r.points, 0);
-  if (resetEntries.length === 0) {
+  if (resetEntries.length === 0 || resetEntries.some(e => e.execution.approvalBatch?.status !== "executed" ||
+      e.execution.approvalBatch.batchType !== "element_reset")) {
     return {
       availableBalance: null,
       cumulativeEarned: null,

@@ -8,6 +8,7 @@ const nonEmpty = z.string().trim().min(1);
 
 export const placementInputSchema = z.strictObject({
   placementId: nonEmpty,
+  slotIndex: z.int().min(0).max(3).optional(),
   reportId: nonEmpty,
   mode: z.enum(["live", "snapshot"]),
   layoutSize: z.enum(REPORT_LAYOUT_SIZES),
@@ -57,6 +58,7 @@ function packInOrder(
 
     for (let r = 0; r <= GRID_ROWS - rowSpan && !placed; r++) {
       for (let c = 0; c <= GRID_COLS - colSpan && !placed; c++) {
+        if (placement.slotIndex !== undefined && placement.slotIndex !== r * GRID_COLS + c) continue;
         let free = true;
         for (let dr = 0; dr < rowSpan && free; dr++) {
           for (let dc = 0; dc < colSpan; dc++) {
@@ -212,4 +214,31 @@ export function sortOutlinerItems<T extends OutlinerSortableItem>(items: readonl
     }
     return a.id.localeCompare(b.id);
   });
+}
+
+export type SavedOutlinerPrefs = {
+  collapsedGroups: string[];
+  hiddenGroups: string[];
+  groupOrder: string[];
+};
+
+// Older rows used separate approval/task keys for the same intervention group.
+export function restoreOutlinerPrefs(saved: SavedOutlinerPrefs): OutlinerPrefs {
+  const aliases = new Map<string, OutlinerGroupKey>([
+    ["approvals", "teacher_interventions"], ["alerts", "teacher_interventions"],
+    ["commitments", "service_commitments"], ["saved_views", "fixed_live_reports"],
+  ]);
+  function groups(keys: string[]) {
+    const result = new Set<OutlinerGroupKey>();
+    for (const key of keys) {
+      const group = aliases.get(key) ?? OUTLINER_GROUPS.find(g => g === key);
+      if (group) result.add(group);
+    }
+    return [...result];
+  }
+  return {
+    order: groups([...saved.groupOrder, ...OUTLINER_GROUPS]),
+    collapsed: groups(saved.collapsedGroups),
+    hidden: groups(saved.hiddenGroups),
+  };
 }

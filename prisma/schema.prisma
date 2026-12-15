@@ -1504,6 +1504,15 @@ model TeachingCommitment {
   dueDate String
   status String @default("active") // "active" | "fulfilled" | "overdue" | "cancelled"
   faceValue Int?
+  // Null fields distinguish legacy/candidate commitments from confirmed formal promises.
+  deliverableKind String?
+  recipientKind String?
+  promisedAt DateTime?
+  promiseConfirmedAt DateTime?
+  promiseConfirmedBy String?
+  promiseEvidenceRef String?
+  deliveryEvidenceRef String?
+  cancelledBy String?
   ruleVersion String?
   effectiveDueAt DateTime?
   renegotiationHistoryJson String @default("[]")

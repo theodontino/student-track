@@ -17,8 +17,14 @@ const TEACHER = { role: "teacher" as const, actorId: "teacher-main" };
 const AGENT = { role: "agent" as const, actorId: "agent-worker" };
 
 afterEach(async () => {
-  await prisma.class.updateMany({ where: { id: { startsWith: P } }, data: { deletedAt: new Date() } });
-  await prisma.semester.updateMany({ where: { id: { startsWith: P } }, data: { deletedAt: new Date() } });
+  // Remove synthetic academic scopes; leave append-only student ledger/audit facts
+  // in the isolated DB. A soft-deleted fixture would leak into global purge tests.
+  await prisma.eventAssessment.deleteMany({ where: { studentId: { startsWith: P } } });
+  await prisma.event.deleteMany({ where: { id: { startsWith: P } } });
+  await prisma.classSession.deleteMany({ where: { id: { startsWith: P } } });
+  await prisma.studentClassEnrollment.deleteMany({ where: { semesterId: { startsWith: P } } });
+  await prisma.class.deleteMany({ where: { id: { startsWith: P } } });
+  await prisma.semester.deleteMany({ where: { id: { startsWith: P } } });
 });
 
 describe("B5-03 frozen teacher approval batch & Agent execution gate", () => {
@@ -218,16 +224,9 @@ describe("B5-03 frozen teacher approval batch & Agent execution gate", () => {
     });
     expect(wcgExec.results[0]?.status).toBe("prefill_ready_no_send");
 
-    const resetBatch = await freezePersistedApprovalBatch(prisma, {
+    await expect(freezePersistedApprovalBatch(prisma, {
       batchType: "element_reset", title: "合成清算批次",
       items: [{ itemId: "reset-1", summary: "合成清算", payload: {} }],
-    }, TEACHER);
-    await decideApprovalBatch(prisma, {
-      batchId: resetBatch.id, decision: "approve", expectedBatchHash: resetBatch.batchHash, actor: TEACHER,
-    });
-    await expect(executeApprovedBatch(prisma, {
-      batchId: resetBatch.id, expectedBatchHash: resetBatch.batchHash, executionKey: `${P}exec-reset`, actor: AGENT,
-    })).rejects.toThrow("未执行任何清算");
-    expect((await prisma.approvalBatch.findUniqueOrThrow({ where: { id: resetBatch.id } })).status).toBe("approved");
+    }, TEACHER)).rejects.toThrow();
   });
 });

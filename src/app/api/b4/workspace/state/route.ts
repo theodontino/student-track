@@ -15,7 +15,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const postSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("pin_tile"), tile: z.unknown() }),
+  z.object({ action: z.literal("pin_tile"), tile: z.record(z.string(), z.unknown()) }),
   z.object({ action: z.literal("remove_tile"), id: z.string().min(1) }),
   z.object({ action: z.literal("save_outliner_prefs"), prefs: z.unknown() }),
 ]);
@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
 
     switch (parsed.action) {
       case "pin_tile": {
-        const tile = await pinDashboardTile(prisma, parsed.tile);
+        const tile = await pinDashboardTile(prisma, { ...parsed.tile, ownerKey: "local_teacher" });
         return NextResponse.json({ tile }, { status: 201 });
       }
       case "remove_tile": {

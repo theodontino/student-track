@@ -114,6 +114,7 @@ describe("B5-04 intelligent lesson prep full loop (preview -> lock & save -> ver
           walkMinutes: 20,
           targetCount: 1,
           expectedRevision: 0,
+          previewHash: previewRes.preview.previewHash,
           requestKey: `${P}save-agent`,
         },
         auth,
@@ -132,6 +133,7 @@ describe("B5-04 intelligent lesson prep full loop (preview -> lock & save -> ver
         walkMinutes: 20,
         targetCount: 1,
         expectedRevision: 0,
+        previewHash: previewRes.preview.previewHash,
         requestKey: `${P}save-r1`,
       },
       auth,
@@ -142,6 +144,11 @@ describe("B5-04 intelligent lesson prep full loop (preview -> lock & save -> ver
     // 4. Teacher locks first activity module & saves r2
     const firstAct = saved1.saved.lesson.activities[0];
     expect(firstAct).toBeDefined();
+    const editedPreview = await previewB4LessonPrepSlice({
+      targetSessionId: session.id, lessonMode:"sync", semesterGoal:"掌握离子方程式书写",
+      focusTags:["离子方程式"], minutes:120, walkMinutes:20,targetCount:1,
+      edits:[{number:firstAct!.number,lock:"module"}],
+    }, auth);
     const saved2 = await saveB4LessonPlan(
       {
         targetSessionId: session.id,
@@ -152,6 +159,7 @@ describe("B5-04 intelligent lesson prep full loop (preview -> lock & save -> ver
         walkMinutes: 20,
         targetCount: 1,
         expectedRevision: 1,
+        previewHash: editedPreview.preview.previewHash,
         requestKey: `${P}save-r2`,
         edits: [{ number: firstAct!.number, lock: "module" }],
       },

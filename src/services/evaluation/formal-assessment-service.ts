@@ -1,3 +1,4 @@
+import { inTransaction, type LedgerDatabase } from "./transaction";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
@@ -14,7 +15,8 @@ const FORMAL_DIMENSION_META: Record<Dimension, { label: string; group: "upper" |
   internal: { label: "内部表现", group: "lower" },
   relationship: { label: "客户关系", group: "lower" },
 };
-import { positiveScore } from "@/services/evaluation/replay";
+import { replay } from "@/services/evaluation/replay";
+import { evidenceTimeAtOrBefore } from "@/services/evidence/time";
 import { registerSimulationRules } from "@/services/evaluation/candidates";
 import type { EvidenceAuthorization } from "@/services/evidence/episodes";
 import { ServiceError } from "@/services/service-error";
@@ -41,8 +43,8 @@ const submitCandidateSchema = z.strictObject({
   expectedRevision: z.int().nonnegative(),
   expectedSourceHash: z.string().regex(/^[a-f0-9]{64}$/),
   signedGrade: z.int().min(-5).max(5).nullable(),
-  baseWeight: z.number().finite().positive().optional(),
-  proposedMultiplier: z.number().finite().nonnegative().nullable().optional(),
+  baseWeight: z.literal(1).optional(),
+  proposedMultiplier: z.literal(1).nullable().optional(),
   assessorKind: z.enum(["agent", "simulation"]).default("agent"),
 });
 
@@ -213,7 +215,7 @@ export async function submitFormalAssessmentCandidate(
 }
 
 export async function approveAssessmentCandidate(
-  db: PrismaClient,
+  db: LedgerDatabase,
   input: {
     assessmentId: string;
     approvalRef: string;
@@ -224,15 +226,19 @@ export async function approveAssessmentCandidate(
   },
 ) {
   assertTeacherActor(input.actor, "发布正式评价");
+  if (input.effectiveMultiplier != null && input.effectiveMultiplier !== 1)
+    throw new ServiceError("单事件倍率规则及理由审批尚未配置，仅允许默认倍率", 409);
   const approvalRef = input.approvalRef.trim();
   if (!approvalRef) throw new ServiceError("必须提供教师审批引用 approvalRef", 400);
 
-  return db.$transaction(async (tx) => {
+  return inTransaction(db, async (tx) => {
     const target = await tx.eventAssessment.findUnique({ where: { id: input.assessmentId } });
     if (!target) throw new ServiceError("待发布评价不存在", 404);
     if (target.status !== "pending") {
       throw new ServiceError(`当前评价状态为 ${target.status}，无法重复发布`, 409);
     }
+    if (target.baseWeight !== 1 || (target.proposedMultiplier != null && target.proposedMultiplier !== 1))
+      throw new ServiceError("评价候选包含未经规则批准的权重", 409);
     if (target.invalidated) {
       throw new ServiceError("源事件已漂移失效，无法发布过期评价候选", 409);
     }
@@ -388,7 +394,7 @@ export async function queryEffectiveStudentDimensions(
       where: { scopeKey },
       include: { rules: true },
     });
-    ruleRow = activation?.rules ?? null;
+    ruleRow = activation && activation.activatedAt.getTime() <= (input.asOfMs ?? Date.now()) ? activation.rules : null;
   }
 
   if (!ruleRow) {
@@ -410,6 +416,9 @@ export async function queryEffectiveStudentDimensions(
 
   const parsedRules: EvaluationRules = rulesSchema.parse(JSON.parse(ruleRow.configJson));
   const at = BigInt(input.asOfMs ?? Date.now());
+  if (ruleRow.algorithmVersion !== "b4-replay-v2" ||
+      ruleRow.contentHash !== sha256(ruleRow.algorithmVersion + "\n" + canonical(parsedRules)))
+    throw new ServiceError("正式评价规则版本摘要无效", 409);
   const rows = await db.eventAssessment.findMany({
     where: {
       studentId: input.studentId,
@@ -420,6 +429,10 @@ export async function queryEffectiveStudentDimensions(
       OR: [{ revokedAt: null }, { revokedAt: { gt: at } }],
     },
     orderBy: [{ effectiveAt: "asc" }, { revision: "asc" }],
+    include: {
+      event: { select: { type: true, createdAt: true, sessionId: true, session: { select: { date: true } } } },
+      response: { select: { occurredAt: true, createdAt: true, sessionId: true, submissionStatus: true, classification: true } },
+    },
   });
 
   const byDim = new Map<Dimension, typeof rows>();
@@ -434,33 +447,55 @@ export async function queryEffectiveStudentDimensions(
     episodeDimensionMap[row.episodeKey] = list;
   }
 
+  const asOf = new Date(Number(at));
   const entries: DimensionEntry[] = dimensions.map((key) => {
     const dimRows = byDim.get(key) ?? [];
-    if (dimRows.length === 0) {
-      return {
-        key,
-        label: FORMAL_DIMENSION_META[key].label,
-        group: FORMAL_DIMENSION_META[key].group,
-        score: 0,
-        status: "not_started",
-        evidenceCount: 0,
-      };
+    const meta = { key, ...FORMAL_DIMENSION_META[key] };
+    // Current sources do not establish a complete independent opportunity roster
+    // or comparable examination rank. Do not manufacture the denominators.
+    if (key === "ability" || key === "relationship" || key === "external") {
+      return { ...meta, score: null, status: dimRows.length ? "provisional" : "unknown",
+        evidenceCount: dimRows.length, explanation: "缺少经过核实的独立观察机会或可比考试排名，暂不发布属性" };
     }
-    const rawEnergy = dimRows.reduce((acc, r) => {
-      const grade = r.signedGrade ?? 0;
-      const mult = r.effectiveMultiplier ?? r.proposedMultiplier ?? 1;
-      return acc + grade * r.baseWeight * mult;
-    }, 0);
-    const bounded = Math.max(0, rawEnergy);
-    const score = Number(positiveScore(bounded, parsedRules.curve).toFixed(1));
-    return {
-      key,
-      label: FORMAL_DIMENSION_META[key].label,
-      group: FORMAL_DIMENSION_META[key].group,
-      score: score >= 100 ? 99.9 : score,
-      status: "published",
-      evidenceCount: dimRows.length,
-    };
+    const policy = parsedRules.policies[key];
+    const events = dimRows.flatMap((row) => {
+      const source = row.event ? "event" : "question_response";
+      const type = row.event?.type ?? row.response?.classification;
+      const occurredAt = row.event?.session.date ?? row.response?.occurredAt;
+      const recordedAt = row.event?.createdAt ?? row.response?.createdAt;
+      if (row.signedGrade === null || !type || !occurredAt || !recordedAt ||
+          recordedAt > asOf || !evidenceTimeAtOrBefore(occurredAt, asOf) ||
+          row.baseWeight !== 1 || (row.effectiveMultiplier !== null && row.effectiveMultiplier !== 1) ||
+          !Object.hasOwn(policy.sourceWeights, source) || !Object.hasOwn(policy.typeWeights, type) ||
+          !Object.hasOwn(policy.verificationWeights, "teacher_confirmed") ||
+          (row.response && row.response.submissionStatus !== "submitted")) return [];
+      // Date-only evidence is known only to day precision; use the conservative
+      // end of that day, not the later database insertion/approval timestamp.
+      const time = Date.parse(occurredAt.length === 10 ? occurredAt + "T23:59:59.999Z" : occurredAt);
+      return [{ key: row.episodeKey, studentId: row.studentId, time, score: row.signedGrade,
+        source, type, verification: "teacher_confirmed", sessionId: row.event?.sessionId ?? row.response?.sessionId ?? undefined }];
+    });
+    // A missing weight mapping must not silently turn a published assessment into a zero.
+    if (events.length !== dimRows.filter((r) => r.signedGrade !== null).length || !events.length) {
+      return { ...meta, score: null, status: "unknown", evidenceCount: events.length,
+        explanation: "缺少适用的规则权重、有效发生时点或已确认评价；历史机会覆盖尚未核实" };
+    }
+    // Repeat factors use chronological order within the same observed session/type.
+    const repeats = new Map<string, number>();
+    const ordered = events.sort((a,b) => a.time-b.time || a.key.localeCompare(b.key)).map((e) => {
+      const k = JSON.stringify([e.sessionId ?? e.key, e.source, e.type]);
+      const repeatIndex = repeats.get(k) ?? 0;
+      repeats.set(k, repeatIndex+1);
+      return { ...e, repeatIndex };
+    });
+    const result = replay({ studentId: input.studentId, dimension: key, asOf: Number(at),
+      opportunities: null, events: ordered }, parsedRules);
+    const status: DimensionEntry["status"] = result.status === "available" ? "published"
+      : result.status === "inactive" ? "unknown"
+      : result.status === "stale" ? "stale"
+      : result.status === "provisional" ? "provisional" : "unknown";
+    return { ...meta, score: result.value === 0 ? null : result.value, status,
+      evidenceCount: result.episodes, decayRecovery: result.negative < 0, explanation: result.reason };
   });
 
   return {

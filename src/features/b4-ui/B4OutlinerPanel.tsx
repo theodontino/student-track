@@ -1,16 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   OUTLINER_GROUPS,
-  outlinerPrefsSchema,
   sortOutlinerItems,
   type OutlinerGroupKey,
   type OutlinerPrefs,
   type OutlinerSortableItem,
 } from "@/lib/b4-ui/home-grid";
-
-const STORAGE_KEY = "st:b4:outliner-prefs:v1";
 
 const DEFAULT_PREFS: OutlinerPrefs = {
   order: [...OUTLINER_GROUPS],
@@ -33,31 +30,21 @@ export type B4OutlinerEntry = OutlinerSortableItem & {
 };
 
 export type B4OutlinerPanelProps = {
+  prefs?: OutlinerPrefs;
+  onSave?: (prefs: OutlinerPrefs) => void;
+  disabled?: boolean;
   itemsByGroup: Record<OutlinerGroupKey, readonly B4OutlinerEntry[]>;
 };
 
-export function B4OutlinerPanel({ itemsByGroup }: B4OutlinerPanelProps) {
-  const [prefs, setPrefs] = useState<OutlinerPrefs>(DEFAULT_PREFS);
+export function B4OutlinerPanel({ itemsByGroup, prefs: saved, onSave, disabled }: B4OutlinerPanelProps) {
+  const [local, setPrefs] = useState<OutlinerPrefs>(DEFAULT_PREFS);
   const [showHiddenManager, setShowHiddenManager] = useState(false);
 
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = outlinerPrefsSchema.safeParse(JSON.parse(raw));
-      if (parsed.success) setPrefs(parsed.data);
-    } catch {
-      // Ignore malformed client UI preferences.
-    }
-  }, []);
-
+  const prefs = saved ?? local;
   function savePrefs(next: OutlinerPrefs) {
-    setPrefs(next);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore quota errors in private browsing.
-    }
+    if (disabled) return;
+    if (onSave) onSave(next);
+    else setPrefs(next);
   }
 
   function toggleCollapse(group: OutlinerGroupKey) {
@@ -108,7 +95,7 @@ export function B4OutlinerPanel({ itemsByGroup }: B4OutlinerPanelProps) {
               <button
                 key={g}
                 type="button"
-                onClick={() => toggleHidden(g)}
+                disabled={disabled} onClick={() => toggleHidden(g)}
                 className="rounded border px-2 py-0.5"
               >
                 {isHidden ? `显示 ${GROUP_LABELS[g]}` : `隐藏 ${GROUP_LABELS[g]}`}
@@ -133,16 +120,16 @@ export function B4OutlinerPanel({ itemsByGroup }: B4OutlinerPanelProps) {
                   <button
                     type="button"
                     aria-expanded={!collapsed}
-                    onClick={() => toggleCollapse(group)}
+                    disabled={disabled} onClick={() => toggleCollapse(group)}
                     className="font-semibold text-left"
                   >
                     {collapsed ? "▸" : "▾"} {GROUP_LABELS[group]} ({sorted.length})
                   </button>
                   <div className="flex gap-1">
-                    <button type="button" aria-label={`上移 ${GROUP_LABELS[group]}`} onClick={() => moveGroup(group, -1)}>
+                    <button type="button" aria-label={`上移 ${GROUP_LABELS[group]}`} disabled={disabled} onClick={() => moveGroup(group, -1)}>
                       ↑
                     </button>
-                    <button type="button" aria-label={`下移 ${GROUP_LABELS[group]}`} onClick={() => moveGroup(group, 1)}>
+                    <button type="button" aria-label={`下移 ${GROUP_LABELS[group]}`} disabled={disabled} onClick={() => moveGroup(group, 1)}>
                       ↓
                     </button>
                   </div>
@@ -152,18 +139,15 @@ export function B4OutlinerPanel({ itemsByGroup }: B4OutlinerPanelProps) {
                   <div className="mt-2 space-y-1">
                     {visible.length === 0 ? (
                       <p className="opacity-70">
-                        {group === "agent_tasks" || group === "service_commitments"
-                          ? "待正式持久化任务/承诺表接入"
-                          : "当前范围无待办项"}
-                      </p>
+                        {group === "agent_tasks" ? "未接入权威实时任务状态" : "当前范围无待办项"}</p>
                     ) : (
                       visible.map((item) => (
                         <div key={item.id} className="flex items-start justify-between gap-2 border-t pt-1">
                           <span className="truncate">
                             {item.manualBlocked ? "[人工阻塞] " : item.overdue ? "[逾期] " : ""}
-                            {item.title}
+                            {item.href ? <a href={item.href} className="underline">{item.title}</a> : item.title}
                           </span>
-                          <span className="shrink-0 opacity-75">{item.meta}</span>
+                          <span className="max-w-1/2 break-all opacity-75">{item.meta}</span>
                         </div>
                       ))
                     )}

@@ -33,6 +33,8 @@ type PreviewResponse = {
     dataChangedSinceSnapshot: boolean;
   } | null;
   preview: {
+    revision: number;
+    previewHash: string;
     deliverable: boolean;
     unconfirmedPrerequisites: string[];
     exerciseMinutes: number;
@@ -70,15 +72,18 @@ export function B4LessonPrepSlice({
   const [walkMinutes, setWalkMinutes] = useState(20);
   const [lessonMode, setLessonMode] = useState<"sync" | "preview">("sync");
   const [loading, setLoading] = useState(false);
+  const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
   const [savedRevision, setSavedRevision] = useState<number>(0);
-  const [lockedNumbers, setLockedNumbers] = useState<number[]>([]);
+  const [lockDraft, setLockDraft] = useState<{scope:string; edits:Record<number,"none"|"module">}>({scope:"",edits:{}});
   const [result, setResult] = useState<PreviewResponse | null>(null);
 
   const selectedSessionId = sessions.some((s) => s.id === sessionId) ? sessionId : (sessions[0]?.id ?? "");
   const selectedSnapshotId = selectionSnapshots.some((s) => s.id === snapshotId) ? snapshotId : "";
-  const inputKey = JSON.stringify([selectedSessionId, selectedSnapshotId, minutes, walkMinutes, lessonMode]);
+  const scopeKey = JSON.stringify([selectedSessionId, selectedSnapshotId, minutes, walkMinutes, lessonMode]);
+  const edits = lockDraft.scope === scopeKey ? Object.entries(lockDraft.edits).map(([n,lock]) => ({number:Number(n),lock})) : [];
+  const inputKey = JSON.stringify([scopeKey, edits]);
   const [resultKey, setResultKey] = useState("");
 
   async function runPreview() {
@@ -96,9 +101,11 @@ export function B4LessonPrepSlice({
           minutes,
           walkMinutes,
           lessonMode,
+          ...(edits.length ? { edits } : {}),
         }),
       });
       setResult(data);
+      setSavedRevision(data.preview.revision);
       setResultKey(inputKey);
     } catch (err) {
       setError(err instanceof Error ? err.message : "生成备课预览失败");
@@ -206,6 +213,7 @@ export function B4LessonPrepSlice({
         </div>
       )}
 
+      {result && resultKey !== inputKey && <p className="text-xs">备课条件或锁定已变化，请重新预览后保存。</p>}
       {result && resultKey === inputKey && (
         <div data-testid="b4-lesson-prep-result" className="space-y-2 rounded border border-[var(--color-border)] p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -231,7 +239,7 @@ export function B4LessonPrepSlice({
           ) : (
             <ul className="space-y-1">
               {result.preview.lesson.activities.map((a) => {
-                const isLocked = lockedNumbers.includes(a.number) || a.lock !== "none";
+                const isLocked = a.lock !== "none";
                 return (
                   <li key={`${a.number}-${a.questionId}`} className="flex flex-wrap items-center justify-between gap-2 border-t pt-1">
                     <span>
@@ -242,9 +250,7 @@ export function B4LessonPrepSlice({
                       <button
                         type="button"
                         onClick={() =>
-                          setLockedNumbers((prev) =>
-                            prev.includes(a.number) ? prev.filter((n) => n !== a.number) : [...prev, a.number],
-                          )
+                          setLockDraft({scope:scopeKey,edits:{...(lockDraft.scope===scopeKey?lockDraft.edits:{}),[a.number]:isLocked?"none":"module"}})
                         }
                         className="rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[11px]"
                       >
@@ -257,19 +263,25 @@ export function B4LessonPrepSlice({
             </ul>
           )}
 
+          <label className="block text-xs">教师确认凭据（保存/导出时使用）
+            <input type="password" autoComplete="off" value={confirmation}
+              onChange={e => setConfirmation(e.target.value)} className="block rounded border px-2 py-1" />
+          </label>
           <div className="flex flex-wrap items-center gap-2 border-t pt-2">
             <button
               type="button"
-              disabled={!semesterId || loading}
+              disabled={!semesterId || loading || !confirmation || savedRevision !== result.preview.revision || !result.preview.deliverable || !result.preview.lesson.activities.length}
               onClick={async () => {
                 if (!semesterId || !selectedSessionId) return;
                 setLoading(true);
                 setError("");
                 setStatusMessage("");
+                const secret = confirmation;
+                setConfirmation("");
                 try {
                   const res = await requestJson<{ saved: { revision: number } }>("/api/b4/lesson-prep/actions", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: { "Content-Type": "application/json", "X-ST-Teacher-Confirmation": secret },
                     body: JSON.stringify({
                       action: "save",
                       semesterId,
@@ -279,11 +291,10 @@ export function B4LessonPrepSlice({
                         minutes,
                         walkMinutes,
                         lessonMode,
-                        expectedRevision: savedRevision,
-                        requestKey: `ui-save-${selectedSessionId}-${savedRevision}-${Date.now()}`,
-                        ...(lockedNumbers.length > 0
-                          ? { edits: lockedNumbers.map((n) => ({ number: n, lock: "module" })) }
-                          : {}),
+                        expectedRevision: result.preview.revision,
+                        previewHash: result.preview.previewHash,
+                        requestKey: `ui-save-${selectedSessionId}-${result.preview.revision}-${Date.now()}`,
+                        ...(edits.length ? { edits } : {}),
                       },
                     }),
                   });
@@ -339,15 +350,17 @@ export function B4LessonPrepSlice({
               <button
                 key={mode}
                 type="button"
-                disabled={!semesterId || savedRevision === 0 || loading}
+                disabled={!semesterId || savedRevision === 0 || loading || !confirmation}
                 onClick={async () => {
                   if (!semesterId || !selectedSessionId) return;
                   setLoading(true);
                   setError("");
+                  const secret = confirmation;
+                  setConfirmation("");
                   try {
                     const resp = await fetch("/api/b4/lesson-prep/actions", {
                       method: "POST",
-                      headers: { "Content-Type": "application/json" },
+                      headers: { "Content-Type": "application/json", "X-ST-Teacher-Confirmation": secret },
                       body: JSON.stringify({
                         action: "export",
                         semesterId,

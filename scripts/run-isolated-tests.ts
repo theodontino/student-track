@@ -1,3 +1,4 @@
+import { scryptSync } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,6 +8,7 @@ import {
   createIsolatedTestEnvironment,
   removeIsolatedTestEnvironment,
 } from "./test-environment";
+import { TEST_TEACHER_CONFIRMATION } from "./test-fixture-data";
 import { seedTestFixture } from "./test-fixture";
 import { seedCourseCycleFixture } from "./course-cycle-test-fixture";
 import { startE2ELlmStub } from "./e2e-llm-stub";
@@ -86,6 +88,9 @@ async function main() {
     testEnvironment.env.LLM_API_KEY = "test-course-cycle-key";
     testEnvironment.env.LLM_MODEL = "test-course-cycle-model";
     testEnvironment.env.E2E_LLM_STUB_URL = llmStub.baseUrl;
+    const teacherSalt = Buffer.alloc(16, 7);
+    testEnvironment.env.STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER =
+      `scrypt-v1$${teacherSalt.toString("hex")}$${scryptSync(TEST_TEACHER_CONFIRMATION,teacherSalt,32).toString("hex")}`;
     testEnvironment.env.STUDENT_TRACK_AGENT_ENABLED = "1";
     testEnvironment.env.STUDENT_TRACK_AGENT_TOKEN = "test-agent-token-0123456789abcdef0123456789";
   }

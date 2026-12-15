@@ -28,3 +28,6 @@ export const TEST_FIXTURE = {
   draft: { id: "test-draft-1", rawText: "E2E 草案：测试甲课堂表现积极" },
   feedbackHistory: { id: "test-feedback-history-1", title: "E2E 历史反馈" },
 } as const;
+
+// Synthetic fixture only, never used in a production runtime.
+export const TEST_TEACHER_CONFIRMATION = "example-e2e-teacher-confirmation";

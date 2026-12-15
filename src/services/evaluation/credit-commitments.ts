@@ -92,6 +92,8 @@ export function projectCommitmentObligations(raw: unknown) {
   let overdueHistoryCount = 0;
   let fulfilledCount = 0;
   let onTimeFulfilledCount = 0;
+  let dueFulfilledCount = 0;
+  let dueOnTimeCount = 0;
   let remediatedCount = 0;
   const overdueIds: string[] = [];
   const commitments: ProjectedCommitment[] = [];
@@ -174,6 +176,12 @@ export function projectCommitmentObligations(raw: unknown) {
       const overdueEver = overdueBeforeRenegotiation || row.delivery.deliveredAt > effectiveDueAt;
       const remediated = overdueEver;
       fulfilledCount += 1;
+      // Early fulfillment of a not-yet-due promise does not inflate the due denominator.
+      const due = effectiveDueAt <= input.asOf || overdueBeforeRenegotiation;
+      if (due) {
+        dueFulfilledCount += 1;
+        if (!overdueEver) dueOnTimeCount += 1;
+      }
       if (overdueEver) {
         overdueHistoryCount += 1;
         remediatedCount += 1;
@@ -223,8 +231,8 @@ export function projectCommitmentObligations(raw: unknown) {
     });
   }
 
-  const resolvedDenominator = fulfilledCount + activeOverdueCount;
-  const onTimeRate = resolvedDenominator > 0 ? onTimeFulfilledCount / resolvedDenominator : null;
+  const resolvedDenominator = dueFulfilledCount + activeOverdueCount;
+  const onTimeRate = resolvedDenominator > 0 ? dueOnTimeCount / resolvedDenominator : null;
 
   return {
     studentId: input.studentId,

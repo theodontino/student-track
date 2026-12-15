@@ -15,7 +15,7 @@ import { StudentPopOverview, type StudentPopOverviewProps } from "@/features/b4-
 import type { DashboardData } from "@/features/dashboard/types";
 import { requestJson } from "@/lib/api-client";
 import type { ReportDefinition } from "@/lib/b4-ui/catalog";
-import type { HomeTab, OutlinerGroupKey } from "@/lib/b4-ui/home-grid";
+import { restoreOutlinerPrefs, type SavedOutlinerPrefs, type HomeTab, type OutlinerGroupKey } from "@/lib/b4-ui/home-grid";
 
 type SemesterRow = { id: string; name: string; startDate: string; endDate: string };
 type ClassRow = { id: string; code: string; name: string };
@@ -29,17 +29,18 @@ type PopQueryResponse = {
   definition: ReportDefinition;
   liveMeta: LiveMeta;
 };
-type SavedViewsResponse = { items: Array<{ id: string; title: string; mode: string; reportKind: string }> };
 type PrepSourcesResponse = {
   sessions: LessonPrepSessionOption[];
   selectionSnapshots: SelectionSnapshotOption[];
 };
 type WorkspaceStateResponse = {
-  tiles: Array<{ id: string; title: string; queryId: string; tabIndex: number; slotIndex: number }>;
+  tiles: Array<{ id: string; title: string; queryId: string; tabIndex: number; slotIndex: number;
+    width: 1 | 2; height: 1 | 2; scopeParams: Record<string, unknown> }>;
+  outlinerPrefs: SavedOutlinerPrefs;
   outlinerFeed: {
     approvals: Array<{ id: string; title: string; meta: string }>;
-    commitments: Array<{ id: string; title: string; meta: string }>;
-    alerts: Array<{ id: string; title: string; meta: string }>;
+    commitments: Array<{ studentId: string; dueAt: number | null; id: string; title: string; meta: string }>;
+    alerts: Array<{ dueAt: number | null; id: string; title: string; meta: string }>;
     saved_views: Array<{ id: string; title: string; meta: string }>;
     agent_tasks: Array<{ id: string; title: string; meta: string }>;
   };
@@ -50,6 +51,7 @@ export function B4ReadOnlyWorkspace() {
   const [semesterId, setSemesterId] = useState("");
   const [semestersReady, setSemestersReady] = useState(false);
   const [classes, setClasses] = useState<ClassRow[]>([]);
+  const [loadedSemesterId,setLoadedSemesterId]=useState("");
   const [classId, setClassId] = useState("");
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [studentId, setStudentId] = useState("");
@@ -58,22 +60,73 @@ export function B4ReadOnlyWorkspace() {
   const [workspaceState, setWorkspaceState] = useState<WorkspaceStateResponse | null>(null);
   const [pinStatus, setPinStatus] = useState("");
 
+  const [targetTab, setTargetTab] = useState(0);
+  const [activeTab, setActiveTab] = useState("tab-metrics");
+  const [saving, setSaving] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [favorites, setFavorites] = useState<Record<string, {definition: ReportDefinition; liveMeta: LiveMeta}>>({});
+  const [clock, setClock] = useState(0);
+
   useEffect(() => {
-    let active = true;
-    requestJson<WorkspaceStateResponse>("/api/b4/workspace/state")
+    function changed() { setRefresh(value => value + 1); }
+    window.addEventListener("b5-data-changed", changed);
+    return () => window.removeEventListener("b5-data-changed", changed);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    requestJson<WorkspaceStateResponse>("/api/b4/workspace/state", { signal: controller.signal })
       .then((res) => {
-        if (active) setWorkspaceState(res);
+        if (controller.signal.aborted) return;
+        setWorkspaceState(res);
+        setClock(Date.now());
       })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [semesterId, classId]);
+      .catch(() => {
+        if (!controller.signal.aborted) setPinStatus("未能刷新收藏与简表，请重试");
+      });
+    return () => controller.abort();
+  }, [refresh]);
+
+  const tiles = workspaceState?.tiles;
+  useEffect(() => {
+    const controller = new AbortController();
+    const selected = tiles?.filter(tile => activeTab === `saved-${tile.tabIndex}`) ?? [];
+    Promise.all(selected.map(async tile => {
+      try {
+        const result = await requestJson<{ definition: ReportDefinition; liveMeta: LiveMeta }>("/api/b4/reports/query", {
+          method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+          body: JSON.stringify({ queryId: tile.queryId, params: tile.scopeParams }),
+        });
+        return [tile.id, result] as const;
+      } catch {
+        return null;
+      }
+    })).then(rows => {
+      if (!controller.signal.aborted) setFavorites(Object.fromEntries(rows.filter(row => row !== null)));
+    });
+    return () => controller.abort();
+  }, [tiles, activeTab]);
+
+  async function updateWorkspace(body: Record<string, unknown>, success: string) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await requestJson("/api/b4/workspace/state", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      if (body.action === "pin_tile") setActiveTab(`saved-${targetTab}`);
+      setPinStatus(success);
+      setRefresh(value => value + 1);
+    } catch (err) {
+      setPinStatus(err instanceof Error ? err.message : "工作台保存失败");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const [metricsResult, setMetricsResult] = useState<MetricsQueryResponse | null>(null);
   const [popResult, setPopResult] = useState<PopQueryResponse | null>(null);
   const [alerts, setAlerts] = useState<DashboardData | null>(null);
-  const [savedLiveViews, setSavedLiveViews] = useState<SavedViewsResponse["items"]>([]);
   const [prepSources, setPrepSources] = useState<PrepSourcesResponse>({ sessions: [], selectionSnapshots: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -119,15 +172,14 @@ export function B4ReadOnlyWorkspace() {
       requestJson<{ classes: ClassRow[] }>(`/api/semesters/${encodeURIComponent(semesterId)}`),
       requestJson<StudentRow[]>(`/api/students?semesterId=${encodeURIComponent(semesterId)}`),
       requestJson<DashboardData>(`/api/alerts?semesterId=${encodeURIComponent(semesterId)}`).catch(() => null),
-      requestJson<SavedViewsResponse>("/api/reports/views").catch(() => ({ items: [] })),
     ])
-      .then(([semDetail, stuList, alertData, viewsData]) => {
+      .then(([semDetail, stuList, alertData]) => {
         if (cancelled) return;
         const clsList = semDetail.classes ?? [];
         setClasses(clsList);
+        setLoadedSemesterId(semesterId);
         setStudents(stuList);
         setAlerts(alertData);
-        setSavedLiveViews((viewsData.items ?? []).filter((v) => v.mode === "live"));
         const resolvedClassId = clsList.find((c) => c.id === classId)?.id ?? clsList[0]?.id ?? "";
         setClassId(resolvedClassId);
         const matchingStu =
@@ -153,7 +205,7 @@ export function B4ReadOnlyWorkspace() {
   );
 
   useEffect(() => {
-    if (!semestersReady || !semesterId || !activeSemester) return;
+    if (!semestersReady || !semesterId || loadedSemesterId!==semesterId || !activeSemester) return;
     if (!classes.length) {
       setMetricsResult(null);
       setPopResult(null);
@@ -213,7 +265,7 @@ export function B4ReadOnlyWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [semestersReady, semesterId, classes, classId, studentId, activeSemester]);
+  }, [semestersReady, semesterId, loadedSemesterId, classes, classId, studentId, activeSemester, refresh]);
 
   const { tabs, reportsById, liveMetaByReportId } = useMemo(() => {
     const builtTabs: HomeTab[] = [];
@@ -244,8 +296,26 @@ export function B4ReadOnlyWorkspace() {
         ],
       });
     }
+    for (const tile of tiles ?? []) {
+      const tabId = `saved-${tile.tabIndex}`;
+      let tab = builtTabs.find(t => t.tabId === tabId);
+      if (!tab) {
+        tab = { tabId, title: `收藏 ${tile.tabIndex + 1}`, placements: [] };
+        builtTabs.push(tab);
+      }
+      // Different scopes may legitimately return the same report definition id.
+      const reportId = `tile-${tile.id}`;
+      const layoutSize = `${tile.width}x${tile.height}` as const;
+      tab.placements.push({ placementId: tile.id, reportId, title: tile.title, layoutSize,
+        mode: "live", slotIndex: tile.slotIndex });
+      const result = favorites[tile.id];
+      if (result?.definition.mode === "live") {
+        rMap[reportId] = { ...result.definition, id: reportId, title: tile.title, layoutSize };
+        mMap[reportId] = result.liveMeta;
+      }
+    }
     return { tabs: builtTabs, reportsById: rMap, liveMetaByReportId: mMap };
-  }, [metricsResult, popResult]);
+  }, [metricsResult, popResult, tiles, favorites]);
 
   const outlinerItems = useMemo<Record<OutlinerGroupKey, readonly B4OutlinerEntry[]>>(() => {
     const interventionEntries: B4OutlinerEntry[] = (alerts?.studentRisks ?? []).map((risk) => ({
@@ -266,19 +336,26 @@ export function B4ReadOnlyWorkspace() {
       dueAt: Date.parse(s.date) || null,
     }));
 
-    const reportEntries: B4OutlinerEntry[] = savedLiveViews.map((v) => ({
+    const reportEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.saved_views ?? []).map((v) => ({
       id: `view-${v.id}`,
       title: v.title,
-      meta: v.reportKind,
+      meta: v.meta,
+      href: "/report",
       manualBlocked: false,
       overdue: false,
       dueAt: null,
+    }));
+
+    const taskEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.alerts ?? []).map(t => ({
+      ...t, id: `task-${t.id}`, href: "/feedback", manualBlocked: false,
+      overdue: t.dueAt !== null && t.dueAt < clock,
     }));
 
     const approvalEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.approvals ?? []).map((a) => ({
       id: `apv-${a.id}`,
       title: a.title,
       meta: a.meta,
+      href: "#b5-approvals",
       manualBlocked: true,
       overdue: false,
       dueAt: null,
@@ -288,9 +365,12 @@ export function B4ReadOnlyWorkspace() {
       id: `cmt-${c.id}`,
       title: c.title,
       meta: c.meta,
+      href: students.some(s => s.id === c.studentId)
+        ? `/b4-workspace?${new URLSearchParams({ semesterId, classId: students.find(s => s.id === c.studentId)?.classId ?? "", studentId: c.studentId })}#b5-commitments`
+        : undefined,
       manualBlocked: false,
-      overdue: false,
-      dueAt: null,
+      overdue: c.dueAt !== null && c.dueAt < clock,
+      dueAt: c.dueAt,
     }));
 
     const agentTaskEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.agent_tasks ?? []).map((t) => ({
@@ -304,12 +384,12 @@ export function B4ReadOnlyWorkspace() {
 
     return {
       agent_tasks: agentTaskEntries,
-      teacher_interventions: [...approvalEntries, ...interventionEntries],
+      teacher_interventions: [...approvalEntries, ...taskEntries, ...interventionEntries],
       service_commitments: commitmentEntries,
       upcoming_lessons: lessonEntries,
       fixed_live_reports: reportEntries,
     };
-  }, [alerts, prepSources.sessions, savedLiveViews, workspaceState]);
+  }, [alerts, prepSources.sessions, clock, students, semesterId, workspaceState]);
 
   const filteredStudents = useMemo(
     () => (classId ? students.filter((s) => s.classId === classId) : students),
@@ -344,7 +424,7 @@ export function B4ReadOnlyWorkspace() {
 
       <PageHeader
         title="Beta 4 只读数据工作台"
-        description="基于真实数据库与受控目录的六区域只读总控台（未启用正式评价写入、结算与发送）"
+        description="实时看板与教学简表。正式写入需教师确认，外部消息由教师手动发送。"
         context={
           <div className="flex flex-wrap gap-2">
             <label className="text-xs font-medium">
@@ -352,7 +432,7 @@ export function B4ReadOnlyWorkspace() {
               <Select
                 aria-label="选择学期"
                 value={semesterId}
-                onChange={(e) => setSemesterId(e.target.value)}
+                onChange={(e) => {setLoading(true);setLoadedSemesterId("");setClasses([]);setStudents([]);setClassId("");setStudentId("");setMetricsResult(null);setPopResult(null);setSemesterId(e.target.value);}}
                 className="mt-1"
               >
                 {semesters.map((s) => (
@@ -369,7 +449,7 @@ export function B4ReadOnlyWorkspace() {
                 value={classId}
                 onChange={(e) => {
                   const nextClass = e.target.value;
-                  setClassId(nextClass);
+                  setLoading(true);setPopResult(null);setClassId(nextClass);
                   const first = students.find((s) => s.classId === nextClass);
                   setStudentId(first?.id ?? "");
                 }}
@@ -412,41 +492,33 @@ export function B4ReadOnlyWorkspace() {
               <span className="opacity-75">
                 已持久化实时收藏卡片：{workspaceState?.tiles.length ?? 0} 张（实时刷新，不固化班级学生名单）
               </span>
-              <div className="flex items-center gap-2">
-                {pinStatus && <span className="text-emerald-700">{pinStatus}</span>}
+              <div className="flex flex-wrap items-center gap-2">
+                {pinStatus && <span role="status">{pinStatus}</span>}
+                <button type="button" onClick={() => setRefresh(v => v + 1)}>刷新简表与收藏</button>
+                <select aria-label="收藏目标页" value={targetTab} onChange={e => setTargetTab(Number(e.target.value))}>
+                  {Array.from({ length: 13 }, (_, i) => <option key={i} value={i}>收藏 {i + 1}</option>)}
+                </select>
                 <button
                   type="button"
-                  disabled={!semesterId || !classId}
-                  onClick={async () => {
-                    try {
-                      await requestJson("/api/b4/workspace/state", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                          action: "pin_tile",
-                          tile: {
-                            title: `${classes.find((c) => c.id === classId)?.name || "班级"} 实时指标`,
-                            queryId: "b4.metrics.overview",
-                            scopeParams: { semesterId, classIds: [classId] },
-                            width: 1,
-                            height: 1,
-                          },
-                        }),
-                      });
-                      const refreshed = await requestJson<WorkspaceStateResponse>("/api/b4/workspace/state");
-                      setWorkspaceState(refreshed);
-                      setPinStatus("已收藏到服务端实时网格");
-                    } catch (err) {
-                      setPinStatus(err instanceof Error ? err.message : "收藏失败");
-                    }
-                  }}
+                  disabled={saving || !semesterId || !classId}
+                  onClick={() => updateWorkspace({
+                    action: "pin_tile", tile: {
+                      title: `${classes.find(c => c.id === classId)?.name || "班级"} 实时指标`,
+                      queryId: "b4.metrics.overview", tabIndex: targetTab,
+                      scopeParams: { semesterId, classIds: [classId] }, width: 2, height: 1,
+                    },
+                  }, "已收藏到服务端实时网格")}
                   className="rounded border border-[var(--color-border)] px-2 py-1 disabled:opacity-50"
                 >
                   收藏实时看板
                 </button>
               </div>
             </div>
-            <HomeFavoriteGrid tabs={tabs} reportsById={reportsById} liveMetaByReportId={liveMetaByReportId} />
+            <HomeFavoriteGrid tabs={tabs} reportsById={reportsById} liveMetaByReportId={liveMetaByReportId}
+              activeTabId={activeTab} onSelectTab={setActiveTab}
+              onRemovePlacement={activeTab.startsWith("saved-") && tabs.some(t => t.tabId === activeTab)
+                ? (_, id) => updateWorkspace({ action: "remove_tile", id }, "已移除收藏")
+                : undefined} />
             <B4LessonPrepSlice
               semesterId={semesterId}
               sessions={prepSources.sessions}
@@ -459,11 +531,16 @@ export function B4ReadOnlyWorkspace() {
                 当前班级暂无可选学生。
               </p>
             )}
-            <B5LedgerAndApprovalPanels semesterId={semesterId} studentId={studentId} />
+            <B5LedgerAndApprovalPanels key={semesterId+":"+studentId} semesterId={semesterId} studentId={studentId} classId={classId} />
           </div>
           {showOutliner && (
             <div className="lg:col-span-1">
-              <B4OutlinerPanel itemsByGroup={outlinerItems} />
+              <B4OutlinerPanel itemsByGroup={outlinerItems} disabled={saving || !workspaceState}
+                prefs={workspaceState && restoreOutlinerPrefs(workspaceState.outlinerPrefs) || undefined}
+                onSave={prefs => updateWorkspace({
+                  action: "save_outliner_prefs",
+                  prefs: { groupOrder: prefs.order, collapsedGroups: prefs.collapsed, hiddenGroups: prefs.hidden },
+                }, "简表偏好已保存")} />
             </div>
           )}
         </div>

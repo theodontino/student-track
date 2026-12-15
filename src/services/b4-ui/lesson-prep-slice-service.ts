@@ -111,7 +111,7 @@ export async function listB4LessonPrepSources(
   return { sessions, selectionSnapshots };
 }
 
-export async function previewB4LessonPrepSlice(rawInput: unknown, authorization: B4QueryAuthorization) {
+async function prepareB4LessonPreview(rawInput: unknown, authorization: B4QueryAuthorization) {
   const input = b4LessonPrepPreviewInputSchema.parse(rawInput);
 
   const session = await prisma.classSession.findFirst({
@@ -215,8 +215,7 @@ export async function previewB4LessonPrepSlice(rawInput: unknown, authorization:
       ? context.candidateTags
       : input.focusTags;
 
-  const preview = await planLesson(
-    LessonPlanSchema.parse({
+  const planInput = LessonPlanSchema.parse({
       operation: "plan_lesson",
       action: "preview",
       revision: existingSaved?.revision ?? 0,
@@ -239,14 +238,14 @@ export async function previewB4LessonPrepSlice(rawInput: unknown, authorization:
               excludeSeen: input.excludeSeen ?? (input.selectionSnapshotId ? false : true),
               ...(input.selectionSnapshotId ? { selectionSnapshotId: input.selectionSnapshotId } : {}),
       } } : {}),
-    }),
-  );
+    });
+  const preview = await planLesson(planInput);
 
   if (!("deliverable" in preview)) {
     throw new ServiceError("备课预览返回结构异常", 500);
   }
 
-  return {
+  return { planInput, response: {
     targetSessionId: session.id,
     sessionCode: session.code,
     sessionDate: session.date,
@@ -261,7 +260,11 @@ export async function previewB4LessonPrepSlice(rawInput: unknown, authorization:
       issues: context.issues,
     },
     preview,
-  };
+  } };
+}
+
+export async function previewB4LessonPrepSlice(rawInput: unknown, authorization: B4QueryAuthorization) {
+  return (await prepareB4LessonPreview(rawInput, authorization)).response;
 }
 
 export type LessonPrepActor = {
@@ -271,6 +274,7 @@ export type LessonPrepActor = {
 
 const saveLessonSliceSchema = b4LessonPrepPreviewInputSchema.extend({
   expectedRevision: z.int().nonnegative(),
+  previewHash: z.string().regex(/^[a-f0-9]{64}$/),
   requestKey: z.string().trim().min(1),
 });
 
@@ -283,83 +287,21 @@ export async function saveB4LessonPlan(
     throw new ServiceError("仅教师本人可保存或锁定正式教案修订", 403);
   }
   const input = saveLessonSliceSchema.parse(rawInput);
-  const session = await prisma.classSession.findFirst({
-    where: {
-      id: input.targetSessionId,
-      semester: { deletedAt: null },
-      class: { deletedAt: null },
-    },
-    select: { id: true, code: true, date: true, classId: true, semesterId: true },
-  });
-  if (!session?.classId) {
-    throw new ServiceError("目标课次不存在或所属班级不可用", 404);
-  }
-  if (!authorization.classIds.includes(session.classId)) {
-    throw new ServiceError("无权保存目标班级的教案", 403);
-  }
-  const activeRoster = await prisma.studentClassEnrollment.findMany({
-    where: {
-      semesterId: session.semesterId,
-      classId: session.classId,
-      rosterStatus: "ACTIVE",
-    },
-    select: { studentId: true },
-  });
-  const studentIds = activeRoster.map((r) => r.studentId);
-  if (studentIds.length === 0 || studentIds.some((id) => !authorization.studentIds.includes(id))) {
-    throw new ServiceError("目标班级名单未完整授权，拒绝保存教案", 403);
-  }
-
-  const existingSaved = await prisma.agentCheckpoint.findFirst({
-    where: { jobId: `lesson:${session.id}` },
-    orderBy: { revision: "desc" },
-    select: { revision: true, snapshot: true },
-  });
-  const savedRevision = existingSaved?.revision ?? 0;
-  if (input.expectedRevision !== savedRevision) {
-    throw new ServiceError(
-      `教案修订版本已变化（期望 r${input.expectedRevision}，当前 r${savedRevision}），请刷新后再保存`,
-      409,
-    );
-  }
-  const savedBrief = existingSaved ? JSON.parse(existingSaved.snapshot)?.lesson?.brief : undefined;
-
-  const saved = await planLesson(
-    LessonPlanSchema.parse({
-      operation: "plan_lesson",
-      action: "save",
-      revision: savedRevision,
-      requestKey: input.requestKey,
-      targetSessionId: session.id,
-      minutes: input.minutes,
-      walkMinutes: input.walkMinutes,
-      carryMinutes: input.carryMinutes,
-      ...(input.edits ? { edits: input.edits } : {}),
-      ...(!savedBrief
-        ? {
-            brief: {
-              studentIds,
-              semesterGoal: input.semesterGoal,
-              focusTags: input.focusTags,
-              lessonMode: input.lessonMode,
-              ...(input.coveredPrerequisites
-                ? { coveredPrerequisites: input.coveredPrerequisites }
-                : {}),
-              excludedKnowledgeTags: input.excludedKnowledgeTags,
-              targetCount: input.targetCount,
-              minutes: input.minutes,
-              excludeSeen: input.excludeSeen ?? (input.selectionSnapshotId ? false : true),
-              ...(input.selectionSnapshotId ? { selectionSnapshotId: input.selectionSnapshotId } : {}),
-            },
-          }
-        : {}),
-    }),
-  );
-
-  return {
-    targetSessionId: session.id,
-    saved,
-  };
+  // Preserve optional-field presence when reusing the exact preview path.
+  const previewRequest = { ...(rawInput as Record<string, unknown>) };
+  delete previewRequest.expectedRevision;
+  delete previewRequest.requestKey;
+  delete previewRequest.previewHash;
+  const { planInput, response } = await prepareB4LessonPreview(previewRequest, authorization);
+  const preview = response.preview;
+  if (preview.revision !== input.expectedRevision || preview.previewHash !== input.previewHash)
+    throw new ServiceError("教案版本或已审核预览已变化，请重新预览", 409);
+  if (!preview.deliverable || !preview.lesson.activities.length)
+    throw new ServiceError("当前预览未达到正式交付门禁", 409);
+  const saved = await planLesson(LessonPlanSchema.parse({
+    ...planInput, action: "save", requestKey: input.requestKey, previewHash: input.previewHash,
+  }));
+  return { targetSessionId: input.targetSessionId, saved };
 }
 
 export async function verifyB4LessonPlanVersion(
@@ -383,6 +325,9 @@ export async function verifyB4LessonPlanVersion(
     targetSessionId: session.id,
     revision: input.revision,
   });
+  if (readResult.lesson.studentIds.some(id => !authorization.studentIds.includes(id)) ||
+      readResult.lesson.brief.studentIds?.some(id => !authorization.studentIds.includes(id)))
+    throw new ServiceError("教案包含未授权学生", 403);
   const pinnedCheck = await verifyPinnedLessonActivities(
     readResult.lesson.activities,
     readResult.lesson.brief,
@@ -393,7 +338,7 @@ export async function verifyB4LessonPlanVersion(
     sessionDate: session.date,
     revision: readResult.revision,
     lesson: readResult.lesson,
-    deliverable: pinnedCheck.slotConflicts.length === 0,
+    deliverable: readResult.lesson.activities.length > 0 && pinnedCheck.slotConflicts.length === 0,
     slotConflicts: pinnedCheck.slotConflicts,
   };
 }
@@ -417,9 +362,11 @@ export async function exportB4LessonDocument(
   if (!session?.classId || !authorization.classIds.includes(session.classId)) {
     throw new ServiceError("无权导出目标班级教案", 403);
   }
-  const buffer = await exportLesson(session.id, input.mode, input.revision);
+  const verified = await verifyB4LessonPlanVersion(input, authorization);
+  if (!verified.deliverable) throw new ServiceError("教案尚未通过版本核验", 409);
+  const buffer = await exportLesson(session.id, input.mode, verified.revision);
   return {
     buffer,
-    fileName: `lesson-${session.code}-${input.mode}${input.revision ? `-r${input.revision}` : ""}.docx`,
+    fileName: `lesson-${session.code}-${input.mode}-r${verified.revision}.docx`,
   };
 }

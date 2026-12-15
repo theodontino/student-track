@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { PrismaClient } from "@/generated/prisma/client";
+import { OUTLINER_GROUPS, packTabPlacements, type HomePlacement } from "@/lib/b4-ui/home-grid";
 import { ServiceError } from "@/services/service-error";
 
 const ALLOWED_LIVE_QUERY_IDS = [
@@ -24,13 +25,7 @@ const pinTileSchema = z.strictObject({
 const outlinerPrefsSchema = z.strictObject({
   collapsedGroups: z.array(z.string()).default([]),
   hiddenGroups: z.array(z.string()).default([]),
-  groupOrder: z.array(z.string()).default([
-    "approvals",
-    "commitments",
-    "alerts",
-    "saved_views",
-    "agent_tasks",
-  ]),
+  groupOrder: z.array(z.string()).default([...OUTLINER_GROUPS]),
 });
 
 /**
@@ -64,52 +59,58 @@ export async function listDashboardTiles(db: PrismaClient, ownerKey = "local_tea
 
 export async function pinDashboardTile(db: PrismaClient, rawInput: unknown) {
   const input = pinTileSchema.parse(rawInput);
-  const existingOnTab = await db.workspaceDashboardTile.findMany({
-    where: { ownerKey: input.ownerKey, tabIndex: input.tabIndex },
-    orderBy: { slotIndex: "asc" },
-  });
+  return db.$transaction(async (tx) => {
+    const existingOnTab = await tx.workspaceDashboardTile.findMany({
+      where: { ownerKey: input.ownerKey, tabIndex: input.tabIndex },
+      orderBy: { slotIndex: "asc" },
+    });
 
-  const usedCells = existingOnTab.reduce((sum, t) => sum + t.width * t.height, 0);
-  const neededCells = input.width * input.height;
-  if (usedCells + neededCells > 4) {
-    throw new ServiceError("当前 2×2 页签空间不足 (tab_full)，请切换新页签或移除已有卡片", 409);
-  }
-
-  const occupiedSlots = new Set(existingOnTab.map((t) => t.slotIndex));
-  let slotIndex = input.slotIndex;
-  if (slotIndex === undefined) {
-    slotIndex = [0, 1, 2, 3].find((s) => !occupiedSlots.has(s));
-    if (slotIndex === undefined) {
-      throw new ServiceError("当前 2×2 页签槽位已满 (tab_full)", 409);
+    const usedCells = existingOnTab.reduce((sum, t) => sum + t.width * t.height, 0);
+    const neededCells = input.width * input.height;
+    if (usedCells + neededCells > 4) {
+      throw new ServiceError("当前 2×2 页签空间不足 (tab_full)，请切换新页签或移除已有卡片", 409);
     }
-  } else if (occupiedSlots.has(slotIndex)) {
-    throw new ServiceError(`槽位 ${slotIndex} 已被占用 (needs_reorder)`, 409);
-  }
 
-  const cleanScope = sanitizeLiveTileScopeParams(
-    input.queryId,
-    input.scopeParams,
-    input.explicitStudentSubset,
-  );
+    const placements: HomePlacement[] = existingOnTab.map(t => ({
+      placementId: t.id, reportId: t.id, title: t.title, mode: "live",
+      layoutSize: `${t.width}x${t.height}` as HomePlacement["layoutSize"],
+      slotIndex: t.slotIndex,
+    }));
+    const next: HomePlacement = {
+      placementId: "new", reportId: input.queryId, title: input.title, mode: "live",
+      layoutSize: `${input.width}x${input.height}`,
+      slotIndex: input.slotIndex,
+    };
+    const packed = packTabPlacements([...placements, next]);
+    if (!packed.fits) throw new ServiceError("槽位冲突或尺寸不合适 (needs_reorder)，请更换页签", 409);
+    const position = packed.positioned[placements.length]!;
+    const slotIndex = (position.row - 1) * 2 + position.col - 1;
 
-  const created = await db.workspaceDashboardTile.create({
-    data: {
-      ownerKey: input.ownerKey,
-      tabIndex: input.tabIndex,
-      slotIndex,
-      width: input.width,
-      height: input.height,
-      title: input.title,
-      queryId: input.queryId,
-      scopeParamsJson: JSON.stringify(cleanScope),
-      savedViewId: input.savedViewId ?? null,
-    },
+    const cleanScope = sanitizeLiveTileScopeParams(
+      input.queryId,
+      input.scopeParams,
+      input.explicitStudentSubset,
+    );
+
+    const created = await tx.workspaceDashboardTile.create({
+      data: {
+        ownerKey: input.ownerKey,
+        tabIndex: input.tabIndex,
+        slotIndex,
+        width: input.width,
+        height: input.height,
+        title: input.title,
+        queryId: input.queryId,
+        scopeParamsJson: JSON.stringify(cleanScope),
+        savedViewId: input.savedViewId ?? null,
+      },
+    });
+
+    return {
+      ...created,
+      scopeParams: cleanScope,
+    };
   });
-
-  return {
-    ...created,
-    scopeParams: cleanScope,
-  };
 }
 
 export async function removeDashboardTile(db: PrismaClient, id: string, ownerKey = "local_teacher") {
@@ -140,7 +141,7 @@ export async function saveOutlinerPreferences(
 }
 
 export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
-  const [approvals, commitments, tasks, savedViews, checkpoints] = await Promise.all([
+  const [approvals, commitments, tasks, savedViews] = await Promise.all([
     db.approvalBatch.findMany({
       where: { status: { in: ["frozen", "approved"] } },
       orderBy: { frozenAt: "desc" },
@@ -148,26 +149,22 @@ export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
       select: { id: true, title: true, batchType: true, status: true, itemCount: true, frozenAt: true },
     }),
     db.teachingCommitment.findMany({
-      where: { status: { in: ["active", "overdue"] } },
+      where: { status: { in: ["active", "overdue", "partial_delivered"] } },
       orderBy: { dueDate: "asc" },
       take: limit,
       include: { student: { select: { name: true } } },
     }),
     db.teacherTask.findMany({
-      where: { status: { not: "DONE" } },
+      where: { status: "pending" },
       orderBy: { createdAt: "desc" },
       take: limit,
       select: { id: true, action: true, status: true, dueDate: true },
     }),
     db.savedReportView.findMany({
+      where: { viewMode: "live" },
       orderBy: { updatedAt: "desc" },
       take: limit,
       select: { id: true, name: true, reportKind: true, viewMode: true, updatedAt: true },
-    }),
-    db.agentCheckpoint.findMany({
-      orderBy: { createdAt: "desc" },
-      take: limit,
-      select: { jobId: true, revision: true, createdAt: true },
     }),
   ]);
 
@@ -180,11 +177,14 @@ export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
     commitments: commitments.map((c) => ({
       id: c.id,
       title: `${c.student.name}: ${c.action}`,
-      meta: `截止 ${c.dueDate}${c.faceValue ? ` · 面值 ${c.faceValue}` : ""}`,
+      dueAt: c.effectiveDueAt?.getTime() ?? Date.parse(c.dueDate.length === 10 ? c.dueDate + "T23:59:59.999Z" : c.dueDate),
+      studentId: c.studentId,
+      meta: `截止 ${c.effectiveDueAt?.toISOString().slice(0, 10) ?? c.dueDate}${c.faceValue ? ` · 面值 ${c.faceValue}` : ""}`,
     })),
     alerts: tasks.map((t) => ({
       id: t.id,
       title: t.action,
+      dueAt: t.dueDate ? Date.parse(t.dueDate + "T23:59:59.999Z") : null,
       meta: t.dueDate ? `待办截止 ${t.dueDate}` : t.status,
     })),
     saved_views: savedViews.map((v) => ({
@@ -192,10 +192,7 @@ export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
       title: v.name,
       meta: `${v.reportKind} · ${v.viewMode}`,
     })),
-    agent_tasks: checkpoints.map((cp) => ({
-      id: `${cp.jobId}@r${cp.revision}`,
-      title: cp.jobId,
-      meta: `修订 r${cp.revision}`,
-    })),
+    // Historical checkpoints are not authoritative live Agent task states.
+    agent_tasks: [] as Array<{id:string;title:string;meta:string}>,
   };
 }

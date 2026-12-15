@@ -80,6 +80,7 @@ export function createIsolatedTestEnvironment(): IsolatedTestEnvironment {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_ENV: "test",
+    STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER: "",
     NEXT_TELEMETRY_DISABLED: "1",
     DATABASE_URL: databaseUrl,
     LLM_SETTINGS_PATH: path.join(rootDir, "llm-settings.json"),

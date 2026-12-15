@@ -952,6 +952,14 @@ erDiagram
     TEXT dueDate
     TEXT status
     INTEGER faceValue
+    TEXT deliverableKind
+    TEXT recipientKind
+    DATETIME promisedAt
+    DATETIME promiseConfirmedAt
+    TEXT promiseConfirmedBy
+    TEXT promiseEvidenceRef
+    TEXT deliveryEvidenceRef
+    TEXT cancelledBy
     TEXT ruleVersion
     DATETIME effectiveDueAt
     TEXT renegotiationHistoryJson
@@ -2519,6 +2527,14 @@ erDiagram
 | `dueDate` | `TEXT` | 是 |  |
 | `status` | `TEXT` | 是 | default: 'active' |
 | `faceValue` | `INTEGER` | 否 |  |
+| `deliverableKind` | `TEXT` | 否 |  |
+| `recipientKind` | `TEXT` | 否 |  |
+| `promisedAt` | `DATETIME` | 否 |  |
+| `promiseConfirmedAt` | `DATETIME` | 否 |  |
+| `promiseConfirmedBy` | `TEXT` | 否 |  |
+| `promiseEvidenceRef` | `TEXT` | 否 |  |
+| `deliveryEvidenceRef` | `TEXT` | 否 |  |
+| `cancelledBy` | `TEXT` | 否 |  |
 | `ruleVersion` | `TEXT` | 否 |  |
 | `effectiveDueAt` | `DATETIME` | 否 |  |
 | `renegotiationHistoryJson` | `TEXT` | 是 | default: '[]' |

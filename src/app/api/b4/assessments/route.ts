@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { requireB5Actor } from "@/lib/b5-teacher-access";
 import { prisma } from "@/lib/prisma";
 import { ServiceError } from "@/services/service-error";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
@@ -13,20 +14,12 @@ import {
   rejectAssessmentCandidate,
   revokeEffectiveAssessment,
   submitFormalAssessmentCandidate,
-  type FormalAssessmentActor,
 } from "@/services/evaluation/formal-assessment-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function resolveTeacherActor(request: NextRequest): FormalAssessmentActor {
-  // Never trust an agent header to elevate or self-approve; only local teacher session is trusted.
-  const callerKind = request.headers.get("x-st-caller-kind")?.trim();
-  if (callerKind === "agent") {
-    return { role: "agent", actorId: request.headers.get("x-st-actor-id")?.trim() || "agent" };
-  }
-  return { role: "teacher", actorId: "local_teacher" };
-}
+
 
 const postActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("register_rules"), rules: z.unknown() }),
@@ -99,9 +92,9 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const actor = resolveTeacherActor(request);
     const body = await request.json().catch(() => ({}));
     const parsed = postActionSchema.parse(body);
+    const actor = await requireB5Actor(request.headers, parsed.action === "submit_candidate");
 
     switch (parsed.action) {
       case "register_rules": {
@@ -169,7 +162,7 @@ export async function POST(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const actor = resolveTeacherActor(request);
+    const actor = await requireB5Actor(request.headers);
     const assessmentId = request.nextUrl.searchParams.get("assessmentId")?.trim();
     if (!assessmentId) throw new ServiceError("缺少 assessmentId", 400);
     const result = await deleteAssessmentByTeacher(prisma, { assessmentId, actor });

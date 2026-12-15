@@ -44,6 +44,13 @@ describe("B4 Credit commitments, debt and household read-only summary", () => {
     expect(out.commitments.map((c) => c.state)).toEqual(["candidate", "candidate"]);
   });
 
+  it("does not count early fulfillment before its due date in the due-rate denominator", () => {
+    const early = { ...baseCommitment, status: "fulfilled" as const,
+      delivery: { deliveredAt: start + day, deliveryConfirmedBy: "teacher" as const, deliveryConfirmationRef: "example-early" } };
+    expect(projectCommitmentObligations({ studentId, asOf: start+2*day, commitments: [early] }).onTimeRate).toBeNull();
+    expect(projectCommitmentObligations({ studentId, asOf: start+6*day, commitments: [early] }).onTimeRate).toBe(1);
+  });
+
   it("records overdue debt at face value without time decay and keeps partial_delivered in debt", () => {
     const partial = { ...baseCommitment, id: "example-partial", status: "partial_delivered" as const };
     const atDay6 = projectCommitmentObligations({ studentId, asOf: start + 6 * day, commitments: [partial] });

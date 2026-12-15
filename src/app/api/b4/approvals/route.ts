@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { requireB5Actor } from "@/lib/b5-teacher-access";
 import { prisma } from "@/lib/prisma";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
 import {
@@ -7,19 +8,12 @@ import {
   executeApprovedBatch,
   freezePersistedApprovalBatch,
   listApprovalBatches,
-  type ApprovalActor,
 } from "@/services/evaluation/formal-approval-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function resolveActor(request: NextRequest): ApprovalActor {
-  const callerKind = request.headers.get("x-st-caller-kind")?.trim();
-  if (callerKind === "agent") {
-    return { role: "agent", actorId: request.headers.get("x-st-actor-id")?.trim() || "agent" };
-  }
-  return { role: "teacher", actorId: "local_teacher" };
-}
+
 
 const approvalActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -58,9 +52,9 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const actor = resolveActor(request);
     const body = await request.json().catch(() => ({}));
     const parsed = approvalActionSchema.parse(body);
+    const actor = await requireB5Actor(request.headers, parsed.action === "execute");
 
     switch (parsed.action) {
       case "freeze": {

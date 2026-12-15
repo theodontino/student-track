@@ -331,6 +331,8 @@ async function runPopStudentLive(
   const dataFingerprint = canonicalSha256({
     studentId: enrollment.student.id,
     legacyNet,
+    elementPoints,
+    creditSummary,
     events,
     dimensions: effectiveDims.dimensions,
   });
