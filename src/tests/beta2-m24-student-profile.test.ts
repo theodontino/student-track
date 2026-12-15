@@ -393,6 +393,56 @@ describe("B2-03 Student Profile Analytics, Paper Comparability & Structured Teac
     expect(ionizationErrorBucket!.drillDownItems[0].prompts).toHaveLength(1);
     expect(ionizationErrorBucket!.drillDownItems[0].linkedObservations.map((o) => o.id)).toContain(obs.id);
     expect(result.comparability.verdict).toBe("direct");
+    const bySession = { sessionAId: sessionA1.id, sessionBId: sessionB1.id };
+    const version = await prisma.questionVersion.create({
+      data: { questionId: q1.question.id, versionNumber: 2, changeKind: "content_revision", stemText: "test-revised", createdBy: "teacher" },
+    });
+    await prisma.studentQuestionResponse.updateMany({
+      where: { sessionId: sessionB1.id, questionId: q1.question.id },
+      data: { questionVersionId: version.id },
+    });
+    const revised = await evaluatePaperComparability(bySession);
+    expect(revised.comparable).toBe("partial");
+    expect(revised.reasons.join()).toContain("版本");
+    expect(revised.metrics.overlapQuestionCount).toBe(2);
+    await prisma.studentQuestionResponse.updateMany({
+      where: { sessionId: sessionB1.id, questionId: q1.question.id },
+      data: { questionVersionId: q1.version.id, maxScore: 10 },
+    });
+    await prisma.studentQuestionResponse.updateMany({
+      where: { sessionId: sessionB1.id, questionId: q2.question.id },
+      data: { maxScore: 6 },
+    });
+    const swapped = await evaluatePaperComparability(bySession);
+    expect(swapped.comparable).toBe("partial");
+    expect(swapped.reasons.join()).toContain("逐题满分");
+  });
+
+  it("rejects same-material subsets, missing scores and ambiguous source versions", async () => {
+    const { material, questions } = await createPaperWithQuestions({
+      title: "test-coverage",
+      questions: ["1","2"].map(questionNo => ({
+        questionNo, stemText: "test-stem-" + questionNo, level: "高一", maxScore: 5, knowledgeTag: "电离平衡",
+      })),
+    });
+    const pair = { materialAId: material.id, materialBId: material.id };
+    const [a,b] = questions;
+    const first = [a.question.id];
+    expect((await evaluatePaperComparability({
+      ...pair, questionIdsA: first, questionIdsB: [b.question.id],
+    })).comparable).toBe("not_comparable");
+    expect((await evaluatePaperComparability({
+      ...pair, questionIdsA: first, questionIdsB: first,
+    })).comparable).toBe("partial");
+    await prisma.questionSourceAppearance.update({ where: {id: a.appearance.id}, data: {maxScore: null} });
+    const missing = await evaluatePaperComparability(pair);
+    expect(missing.metrics.maxScoreA).toBeNull();
+    expect(missing.comparable).toBe("partial");
+    await prisma.questionSourceAppearance.update({ where: {id: a.appearance.id}, data: {maxScore: 5} });
+    await prisma.questionVersion.create({
+      data: { questionId: a.question.id, versionNumber: 2, changeKind: "content_revision", stemText: "test-revised", createdBy: "teacher" },
+    });
+    expect((await evaluatePaperComparability(pair)).comparable).toBe("partial");
   });
 
   it("tracks longitudinal student trajectory, paper comparability (direct vs not_comparable), and tag drill-down", async () => {

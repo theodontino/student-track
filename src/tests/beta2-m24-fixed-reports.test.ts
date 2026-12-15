@@ -482,6 +482,7 @@ describe("Beta 2 M2.4 fixed reports, §5 verification, saved views & stamped exp
     });
     expect(comparison.allClassesShareExactQuestionSet).toBe(true);
     expect(comparison.comparabilityNotice).toContain("完全相同的题目集合");
+    expect(comparison.comparabilityNotice).toContain("仅供趋势参考");
     const c1Row = comparison.classes.find((c) => c.classId === cls1.id)!;
     const c2Row = comparison.classes.find((c) => c.classId === cls2.id)!;
     expect(c1Row.independentCorrectRateBySubmitted.display).toBe("1/3");
@@ -650,6 +651,30 @@ describe("Beta 2 M2.4 fixed reports, §5 verification, saved views & stamped exp
     await expect(
       resolveSavedReportView(snapView.id, { authorizedStudentIds: [st2.id] }),
     ).rejects.toMatchObject({ status: 403 });
+
+    const agentSnapshot = await runAgentOperation(AgentOperationSchema.parse({
+      operation: "get_fixed_report", reportKind: "student_longitudinal", viewId: snapView.id,
+      filters: { studentIds: [st2.id] },
+    }));
+    expect(agentSnapshot.resource).toEqual(resolvedSnap.report);
+    await expect(runAgentOperation(AgentOperationSchema.parse({
+      operation: "get_fixed_report", reportKind: "observation_coverage", viewId: snapView.id,
+    }))).rejects.toThrow("报表类型");
+
+    for (const reportKind of ["question_matrix", "class_capability_comparison", "observation_coverage",
+      "student_longitudinal", "question_usage_history"] as const) {
+      const frozen = await createSavedReportView({
+        name: "test-scoped-" + reportKind, reportKind, viewMode: "snapshot",
+        filters: { semesterId: sem.id, studentIds: [st1.id, st2.id] },
+      });
+      cleanup.viewIds.push(frozen.id);
+      for (const grant of [{ authorizedStudentIds: [st1.id] }, { authorizedClassIds: [] }]) {
+        await expect(resolveSavedReportView(frozen.id, grant)).rejects.toMatchObject({ status: 403 });
+        await expect(exportStampedReport({
+          reportKind, format: "json", viewId: frozen.id,
+        }, grant)).rejects.toMatchObject({ status: 403 });
+      }
+    }
 
     // Stamped exports (csv, markdown, json)
     for (const format of ["csv", "markdown", "json"] as const) {

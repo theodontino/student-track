@@ -48,10 +48,7 @@ import {
   upsertStudentProfileMemory,
 } from "@/services/student-profile-analytics-service";
 import {
-  buildClassCapabilityComparisonReport,
-  buildObservationCoverageReport,
-  buildQuestionUsageHistoryReport,
-  buildStudentLongitudinalReport,
+  runFixedReportByKind,
   createSavedReportView,
   exportStampedReport,
   listSavedReportViews,
@@ -669,13 +666,9 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           });
           return completed(input.operation, exported, ["manage_saved_report_view", "get_fixed_report"]);
         }
-        const report = input.reportKind === "student_longitudinal"
-          ? await buildStudentLongitudinalReport(mergedFilters)
-          : input.reportKind === "class_capability_comparison"
-            ? await buildClassCapabilityComparisonReport(mergedFilters)
-            : input.reportKind === "observation_coverage"
-              ? await buildObservationCoverageReport(mergedFilters)
-              : await buildQuestionUsageHistoryReport(mergedFilters);
+        const report = input.viewId
+          ? (await resolveSavedReportView(input.viewId, undefined, input.reportKind)).report
+          : await runFixedReportByKind(input.reportKind, mergedFilters);
         return completed(input.operation, report, ["manage_saved_report_view", "get_fixed_report"]);
       }
 
@@ -709,7 +702,7 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
         if (!input.viewId) {
           throw new ApiError("解析收藏视图必须提供 viewId", 400, "invalid_request", false);
         }
-        const resolved = await resolveSavedReportView(input.viewId);
+        const resolved = await resolveSavedReportView(input.viewId, undefined, input.reportKind);
         return completed(input.operation, resolved, ["get_fixed_report", "manage_saved_report_view"]);
       }
     }

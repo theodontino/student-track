@@ -575,7 +575,7 @@ export async function buildClassCapabilityComparisonReport(
       (c) => c.questionIds.length === firstSet.size && c.questionIds.every((qId) => firstSet.has(qId)),
     );
     comparabilityNotice = allClassesShareExactQuestionSet
-      ? `各对比班级作答了完全相同的题目集合（共 ${sharedQuestionIds.length} 题），具备直接横向可比性；仍需同时对照按已交与按已布置两种口径。`
+      ? `各对比班级作答了完全相同的题目集合（共 ${sharedQuestionIds.length} 题），尚未核实题目版本、整卷覆盖和评分口径，仅供趋势参考，不可直接排名。`
       : `各对比班级作答题目集合不完全相同（共同题 ${sharedQuestionIds.length} 题），横向对比率仅供趋势参考，请结合各班题集与未交人数解读。`;
   } else if (classesWithQuestions.length === 1) {
     sharedQuestionIds = [...classesWithQuestions[0]!.questionIds];
@@ -1210,175 +1210,6 @@ function intersectScope(requested: string[], authorized?: string[]): { values: s
   return { values: intersection, empty: intersection.length === 0 };
 }
 
-function narrowFrozenSnapshot(
-  frozen: AnyStampedReport,
-  authStudents?: Set<string>,
-  authClasses?: Set<string>,
-): { report: AnyStampedReport; restricted: boolean } {
-  if (!authStudents && !authClasses) return { report: frozen, restricted: false };
-  const allowStudent = (id: string) => !authStudents || authStudents.has(id);
-  const allowClass = (id: string | null) => !authClasses || (id !== null && authClasses.has(id));
-
-  if (frozen.reportKind === "student_longitudinal") {
-    const filtered = frozen.students.filter((s) => allowStudent(s.studentId) && allowClass(s.classId));
-    if (frozen.students.length > 0 && filtered.length === 0) {
-      throw new ServiceError("无权访问该收藏视图范围内的学生数据", 403);
-    }
-    const restricted = filtered.length !== frozen.students.length;
-    if (!restricted) return { report: frozen, restricted: false };
-    const summary = {
-      studentCount: filtered.length,
-      recordCount: filtered.reduce((sum, s) => sum + s.points.length, 0),
-      submittedCount: filtered.reduce((sum, s) => sum + s.submittedCount, 0),
-      assignedCount: filtered.reduce((sum, s) => sum + s.assignedCount, 0),
-      independentCorrectCount: filtered.reduce((sum, s) => sum + s.independentCorrectCount, 0),
-      independentCorrectRateBySubmitted: makeRate(
-        filtered.reduce((sum, s) => sum + s.independentCorrectCount, 0),
-        filtered.reduce((sum, s) => sum + s.submittedCount, 0),
-      ),
-      independentCorrectRateByAssigned: makeRate(
-        filtered.reduce((sum, s) => sum + s.independentCorrectCount, 0),
-        filtered.reduce((sum, s) => sum + s.assignedCount, 0),
-      ),
-    };
-    const fp = computeCanonicalFingerprint({
-      reportKind: frozen.reportKind,
-      filters: frozen.filters,
-      students: filtered,
-      summary,
-    });
-    return {
-      restricted: true,
-      report: {
-        ...frozen,
-        students: filtered,
-        summary,
-        dataFingerprint: fp,
-        stamp: {
-          ...frozen.stamp,
-          sampleSize: {
-            students: filtered.length,
-            questions: new Set(filtered.flatMap((s) => s.points.map((p) => p.questionId))).size,
-            records: summary.recordCount,
-          },
-          dataFingerprint: fp,
-        },
-      },
-    };
-  }
-
-  if (frozen.reportKind === "observation_coverage") {
-    const filtered = frozen.students.filter((s) => allowStudent(s.studentId) && allowClass(s.classId));
-    if (frozen.students.length > 0 && filtered.length === 0) {
-      throw new ServiceError("无权访问该收藏视图范围内的学生数据", 403);
-    }
-    const restricted = filtered.length !== frozen.students.length;
-    if (!restricted) return { report: frozen, restricted: false };
-    const observedStudentCount = filtered.filter((s) => s.isObserved).length;
-    const totalStudents = filtered.length;
-    const unobservedStudents = filtered
-      .filter((s) => !s.isObserved)
-      .map((s) => ({
-        studentId: s.studentId,
-        studentName: s.studentName,
-        studentCode: s.studentCode,
-        classId: s.classId,
-        className: s.className,
-      }));
-    const fp = computeCanonicalFingerprint({
-      reportKind: frozen.reportKind,
-      filters: frozen.filters,
-      students: filtered,
-      observedStudentCount,
-      totalStudents,
-    });
-    return {
-      restricted: true,
-      report: {
-        ...frozen,
-        students: filtered,
-        observedStudentCount,
-        unobservedStudentCount: unobservedStudents.length,
-        totalStudents,
-        coverageRate: makeRate(observedStudentCount, totalStudents),
-        unobservedStudents,
-        dataFingerprint: fp,
-        stamp: {
-          ...frozen.stamp,
-          sampleSize: {
-            students: totalStudents,
-            questions: 0,
-            records: filtered.reduce((sum, s) => sum + s.totalTouchCount, 0),
-          },
-          dataFingerprint: fp,
-        },
-      },
-    };
-  }
-
-  if (frozen.reportKind === "question_matrix") {
-    const filteredRows = frozen.rows.filter((r) => allowStudent(r.studentId) && allowClass(r.classId));
-    if (frozen.rows.length > 0 && filteredRows.length === 0) {
-      throw new ServiceError("无权访问该收藏视图范围内的学生数据", 403);
-    }
-    const restricted = filteredRows.length !== frozen.rows.length;
-    if (!restricted) return { report: frozen, restricted: false };
-    const summary = computeMatrixSummary(filteredRows, frozen.columns.map((c) => c.questionId));
-    const fp = computeCanonicalFingerprint({
-      reportKind: "question_matrix",
-      filters: frozen.filters,
-      columns: frozen.columns,
-      rows: filteredRows,
-      summary,
-    });
-    return {
-      restricted: true,
-      report: {
-        ...frozen,
-        rows: filteredRows,
-        summary,
-        dataFingerprint: fp,
-        stamp: { ...frozen.stamp, dataFingerprint: fp },
-      },
-    };
-  }
-
-  if (frozen.reportKind === "class_capability_comparison") {
-    const filteredClasses = frozen.classes.filter((c) => allowClass(c.classId));
-    if (frozen.classes.length > 0 && filteredClasses.length === 0) {
-      throw new ServiceError("无权访问该收藏视图范围内的学生数据", 403);
-    }
-    const restricted = filteredClasses.length !== frozen.classes.length;
-    return {
-      restricted,
-      report: restricted ? { ...frozen, classes: filteredClasses } : frozen,
-    };
-  }
-
-  if (frozen.reportKind === "question_usage_history" && authStudents) {
-    const hadAnySeen = frozen.questions.some((q) => q.seenStudents.length > 0);
-    const narrowedQuestions = frozen.questions.map((q) => {
-      const seenStudents = q.seenStudents.filter((s) => allowStudent(s.studentId));
-      return {
-        ...q,
-        seenStudents,
-        responseStudentCount: seenStudents.length,
-      };
-    });
-    const hasRemainingSeen = narrowedQuestions.some((q) => q.seenStudents.length > 0);
-    if (hadAnySeen && !hasRemainingSeen) {
-      throw new ServiceError("无权访问该收藏视图范围内的学生数据", 403);
-    }
-    const restricted = narrowedQuestions.some((q, idx) => q.responseStudentCount !== frozen.questions[idx]!.responseStudentCount);
-    return {
-      restricted,
-      report: restricted ? { ...frozen, questions: narrowedQuestions } : frozen,
-    };
-  }
-
-  return { report: frozen, restricted: false };
-}
-
 function buildViewChangeSummary(original: AnyStampedReport, current: AnyStampedReport, changed: boolean): string[] {
   if (!changed) return [];
   const diffs: string[] = [];
@@ -1397,18 +1228,26 @@ function buildViewChangeSummary(original: AnyStampedReport, current: AnyStampedR
   return diffs;
 }
 
+// Local HTTP and Agent callers run as the same single teacher. Only trusted
+// server code may supply a narrower grant; never derive it from request filters.
+type ReportAuthorization = {
+  authorizedStudentIds?: string[];
+  authorizedClassIds?: string[];
+};
+
 export async function resolveSavedReportView(
   viewId: string,
-  authorization?: {
-    authorizedStudentIds?: string[];
-    authorizedClassIds?: string[];
-  },
+  authorization?: ReportAuthorization,
+  expectedKind?: SavedReportKind,
 ): Promise<SavedReportViewResolution> {
   const row = await prisma.savedReportView.findUnique({ where: { id: viewId.trim() } });
   if (!row) {
     throw new ServiceError(`收藏视图不存在: ${viewId}`, 404);
   }
   const view = mapSavedViewDto(row);
+  if (expectedKind && view.reportKind !== expectedKind) {
+    throw new ServiceError("报表类型与所选收藏视图类型不一致", 400);
+  }
 
   const studentScope = intersectScope(view.filters.studentIds, authorization?.authorizedStudentIds);
   const classScope = intersectScope(view.filters.classIds, authorization?.authorizedClassIds);
@@ -1423,13 +1262,21 @@ export async function resolveSavedReportView(
   };
   const scopeNarrowed = Boolean(authorization?.authorizedStudentIds || authorization?.authorizedClassIds);
 
+  // Frozen aggregates lack row-level provenance. A partial projection could
+  // disclose excluded people via breakdowns, metadata, or the fingerprint.
+  if (scopeNarrowed && (view.viewMode === "snapshot" || view.reportKind !== "student_longitudinal")) {
+    throw new ServiceError("当前授权范围无法安全还原完整报表，请使用授权范围内的实时学生纵向报表", 403);
+  }
+
   if (view.viewMode === "live") {
     const currentReport = await runFixedReportByKind(view.reportKind, effectiveFilters);
     return {
-      view,
+      view: scopeNarrowed ? {
+        ...view, filters: effectiveFilters, selectionSnapshotId: null, dataFingerprint: currentReport.dataFingerprint,
+      } : view,
       mode: "live",
       report: currentReport,
-      originalFingerprint: view.dataFingerprint,
+      originalFingerprint: scopeNarrowed ? currentReport.dataFingerprint : view.dataFingerprint,
       currentFingerprint: currentReport.dataFingerprint,
       dataChangedSinceSnapshot: false,
       changeSummary: [],
@@ -1441,32 +1288,24 @@ export async function resolveSavedReportView(
     throw new ServiceError(`快照视图缺少冻结数据: ${view.id}`, 409);
   }
   const parsedFrozen = safeParseJson<AnyStampedReport | null>(row.frozenSnapshotJson, null);
-  if (!parsedFrozen) {
+  if (!parsedFrozen || parsedFrozen.reportKind !== view.reportKind || parsedFrozen.stamp?.reportKind !== view.reportKind) {
     throw new ServiceError(`快照视图数据损坏: ${view.id}`, 409);
   }
 
-  const authStudentsSet = authorization?.authorizedStudentIds
-    ? new Set(normalizeIdList(authorization.authorizedStudentIds))
-    : undefined;
-  const authClassesSet = authorization?.authorizedClassIds
-    ? new Set(normalizeIdList(authorization.authorizedClassIds))
-    : undefined;
-
-  const narrowed = narrowFrozenSnapshot(parsedFrozen, authStudentsSet, authClassesSet);
   const currentReport = await runFixedReportByKind(view.reportKind, effectiveFilters);
-  const originalFingerprint = narrowed.report.dataFingerprint;
+  const originalFingerprint = parsedFrozen.dataFingerprint;
   const currentFingerprint = currentReport.dataFingerprint;
   const dataChangedSinceSnapshot = currentFingerprint !== originalFingerprint;
 
   return {
     view,
     mode: "snapshot",
-    report: narrowed.report,
+    report: parsedFrozen,
     originalFingerprint,
     currentFingerprint,
     dataChangedSinceSnapshot,
-    changeSummary: buildViewChangeSummary(narrowed.report, currentReport, dataChangedSinceSnapshot),
-    restrictedByAuthorization: narrowed.restricted || scopeNarrowed,
+    changeSummary: buildViewChangeSummary(parsedFrozen, currentReport, dataChangedSinceSnapshot),
+    restrictedByAuthorization: false,
   };
 }
 
@@ -1576,7 +1415,7 @@ function extractReportTable(report: AnyStampedReport): { headers: string[]; rows
   }
 }
 
-export async function exportStampedReport(rawInput: ExportStampedReportInput): Promise<{
+export async function exportStampedReport(rawInput: ExportStampedReportInput, authorization?: ReportAuthorization): Promise<{
   format: "csv" | "markdown" | "json";
   filename: string;
   mimeType: string;
@@ -1587,12 +1426,12 @@ export async function exportStampedReport(rawInput: ExportStampedReportInput): P
 
   let report: AnyStampedReport;
   if (input.viewId) {
-    const resolved = await resolveSavedReportView(input.viewId);
-    if (resolved.view.reportKind !== input.reportKind) {
-      throw new ServiceError("导出报表类型与所选收藏视图类型不一致", 400);
-    }
+    const resolved = await resolveSavedReportView(input.viewId, authorization, input.reportKind);
     report = resolved.report;
   } else {
+    if (authorization?.authorizedStudentIds || authorization?.authorizedClassIds) {
+      throw new ServiceError("受限授权下请通过实时学生纵向收藏视图导出", 403);
+    }
     report = await runFixedReportByKind(input.reportKind, input.filters);
   }
 

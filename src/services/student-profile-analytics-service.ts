@@ -82,6 +82,7 @@ function emptyClassificationCounts(): Record<ResponseClassification, number> {
 }
 
 interface ResolvedPaperQuestion {
+  versionId: string | null;
   questionId: string;
   level: string;
   maxScore: number | null;
@@ -89,6 +90,7 @@ interface ResolvedPaperQuestion {
 }
 
 interface ResolvedPaperSide {
+  complete: boolean;
   materialId: string | null;
   sessionId: string | null;
   questions: ResolvedPaperQuestion[];
@@ -99,51 +101,13 @@ async function resolvePaperSide(side: {
   sessionId?: string;
   questionIds?: string[];
 }): Promise<ResolvedPaperSide> {
-  const filterSet = side.questionIds && side.questionIds.length > 0
-    ? new Set(side.questionIds)
-    : null;
-
-  if (side.materialId) {
-    const material = await prisma.sourceMaterial.findUnique({
-      where: { id: side.materialId },
-      select: { id: true },
-    });
-    if (!material) {
-      throw new ServiceError(`试卷来源材料不存在: ${side.materialId}`, 404);
-    }
-    const appearances = await prisma.questionSourceAppearance.findMany({
-      where: {
-        materialId: side.materialId,
-        ...(filterSet ? { questionId: { in: Array.from(filterSet) } } : {}),
-      },
-      include: {
-        question: {
-          include: {
-            annotations: { where: { isActive: true } },
-          },
-        },
-      },
-      orderBy: [{ createdAt: "asc" }, { questionNo: "asc" }],
-    });
-
-    const seen = new Set<string>();
-    const questions: ResolvedPaperQuestion[] = [];
-    for (const app of appearances) {
-      if (seen.has(app.questionId)) continue;
-      seen.add(app.questionId);
-      const tags = app.question.annotations
-        .filter((a) => isKnowledgeOrCapabilityDimension(a.dimension))
-        .map((a) => normalizeTextKey(a.tag))
-        .filter(Boolean);
-      questions.push({
-        questionId: app.questionId,
-        level: app.question.level,
-        maxScore: app.maxScore ?? null,
-        tags,
-      });
-    }
-    return { materialId: side.materialId, sessionId: null, questions };
-  }
+  const filterSet = side.questionIds ? new Set(side.questionIds) : null;
+  const requested = filterSet ? { questionId: { in: [...filterSet] } } : {};
+  const annotations = { where: { isActive: true } };
+  const questions = new Map<string, ResolvedPaperQuestion>();
+  const materials = new Set<string>();
+  let complete = true;
+  if (side.materialId) materials.add(side.materialId);
 
   if (side.sessionId) {
     const session = await prisma.classSession.findUnique({
@@ -161,99 +125,98 @@ async function resolvePaperSide(side: {
       throw new ServiceError(`课次位于回收站，当前不可用: ${side.sessionId}`, 409);
     }
 
-    const [responses, usageRecords] = await Promise.all([
+    const where = { sessionId: side.sessionId, ...requested };
+    const [responses, usages] = await Promise.all([
       prisma.studentQuestionResponse.findMany({
-        where: {
-          sessionId: side.sessionId,
-          ...(filterSet ? { questionId: { in: Array.from(filterSet) } } : {}),
-        },
-        include: {
-          question: { include: { annotations: { where: { isActive: true } } } },
-          sourceAppearance: { select: { maxScore: true } },
-        },
-        orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }],
+        where: { ...where, submissionStatus: { not: "not_assigned" } },
+        include: { question: { include: { annotations } }, sourceAppearance: true },
       }),
       prisma.questionUsageRecord.findMany({
-        where: {
-          sessionId: side.sessionId,
-          ...(filterSet ? { questionId: { in: Array.from(filterSet) } } : {}),
-        },
-        include: {
-          question: {
-            include: {
-              annotations: { where: { isActive: true } },
-              appearances: { select: { maxScore: true }, take: 1 },
-            },
-          },
-        },
-        orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }],
+        where,
+        include: { question: { include: { annotations } } },
       }),
     ]);
-
-    const questionMap = new Map<string, ResolvedPaperQuestion>();
     for (const r of responses) {
-      const score = r.maxScore ?? r.sourceAppearance?.maxScore ?? null;
-      const existing = questionMap.get(r.questionId);
-      if (!existing) {
-        questionMap.set(r.questionId, {
-          questionId: r.questionId,
+      const source = r.sourceAppearance;
+      if (!source || source.questionId !== r.questionId) complete = false;
+      if (source) materials.add(source.materialId);
+      const maxScore = r.maxScore ?? source?.maxScore ?? null;
+      const prior = questions.get(r.questionId);
+      if (prior) {
+        if (prior.versionId !== r.questionVersionId) prior.versionId = null;
+        if (prior.maxScore !== maxScore) prior.maxScore = null;
+      } else {
+        questions.set(r.questionId, {
+          questionId: r.questionId, versionId: r.questionVersionId, maxScore,
           level: r.question.level,
-          maxScore: score,
           tags: r.question.annotations
-            .filter((a) => isKnowledgeOrCapabilityDimension(a.dimension))
-            .map((a) => normalizeTextKey(a.tag))
-            .filter(Boolean),
+            .filter(a => (!a.questionVersionId || a.questionVersionId === r.questionVersionId) && isKnowledgeOrCapabilityDimension(a.dimension))
+            .map(a => normalizeTextKey(a.tag)).filter(Boolean),
         });
-      } else if (existing.maxScore === null && score !== null) {
-        existing.maxScore = score;
       }
     }
-    for (const u of usageRecords) {
-      if (!questionMap.has(u.questionId)) {
-        questionMap.set(u.questionId, {
-          questionId: u.questionId,
+    for (const u of usages) {
+      const prior = questions.get(u.questionId);
+      if (prior) {
+        if (prior.versionId !== u.questionVersionId) prior.versionId = null;
+      } else {
+        complete = false;
+        questions.set(u.questionId, {
+          questionId: u.questionId, versionId: u.questionVersionId, maxScore: null,
           level: u.question.level,
-          maxScore: u.question.appearances[0]?.maxScore ?? null,
-          tags: u.question.annotations
-            .filter((a) => isKnowledgeOrCapabilityDimension(a.dimension))
-            .map((a) => normalizeTextKey(a.tag))
-            .filter(Boolean),
+          tags: u.question.annotations.filter(a => isKnowledgeOrCapabilityDimension(a.dimension))
+            .map(a => normalizeTextKey(a.tag)).filter(Boolean),
         });
       }
     }
-    return {
-      materialId: null,
-      sessionId: side.sessionId,
-      questions: Array.from(questionMap.values()),
-    };
   }
 
-  const ids = Array.from(new Set(side.questionIds ?? []));
-  const rows = ids.length > 0
-    ? await prisma.question.findMany({
-        where: { id: { in: ids } },
-        include: {
-          annotations: { where: { isActive: true } },
-          appearances: { select: { maxScore: true }, orderBy: { createdAt: "asc" }, take: 1 },
-        },
-      })
-    : [];
-  const byId = new Map(rows.map((q) => [q.id, q]));
-  const questions: ResolvedPaperQuestion[] = [];
-  for (const id of ids) {
-    const q = byId.get(id);
-    if (!q) continue;
-    questions.push({
-      questionId: q.id,
-      level: q.level,
-      maxScore: q.appearances[0]?.maxScore ?? null,
-      tags: q.annotations
-        .filter((a) => isKnowledgeOrCapabilityDimension(a.dimension))
-        .map((a) => normalizeTextKey(a.tag))
-        .filter(Boolean),
+  const materialId = materials.size === 1 ? [...materials][0] : null;
+  if (materialId) {
+    const material = await prisma.sourceMaterial.findUnique({
+      where: { id: materialId },
+      select: {
+        appearances: { include: { question: { include: {
+          annotations, versions: { select: { id: true }, take: 2 },
+        } } } },
+        paperIntakeBatches: { where: { status: { in: ["open", "split_partial"] } }, select: { id: true }, take: 1 },
+        captureDrafts: { where: { status: "needs_manual_region" }, select: { id: true }, take: 1 },
+      },
     });
+    if (!material) throw new ServiceError(`试卷来源材料不存在: ${materialId}`, 404);
+    if (material.captureDrafts.length || material.paperIntakeBatches.length) complete = false;
+    const seen = new Set<string>();
+    for (const app of material.appearances) {
+      if (seen.has(app.questionId)) complete = false;
+      seen.add(app.questionId);
+      if (side.sessionId || (filterSet && !filterSet.has(app.questionId))) continue;
+      const q = app.question;
+      // Appearances have no immutable version pointer. Never substitute the latest revision.
+      const versionId = q.versions.length === 1 ? q.versions[0].id : null;
+      questions.set(q.id, {
+        questionId: q.id, versionId, level: q.level, maxScore: app.maxScore,
+        tags: q.annotations.filter(a => (!a.questionVersionId || a.questionVersionId === versionId) && isKnowledgeOrCapabilityDimension(a.dimension))
+          .map(a => normalizeTextKey(a.tag)).filter(Boolean),
+      });
+    }
+    if (seen.size !== questions.size || [...seen].some(id => !questions.has(id))) complete = false;
+  } else {
+    complete = false;
+    if (!side.sessionId && filterSet) {
+      const rows = await prisma.question.findMany({
+        where: { id: { in: [...filterSet] } }, include: { annotations },
+      });
+      for (const q of rows) {
+        questions.set(q.id, {
+          questionId: q.id, versionId: null, level: q.level, maxScore: null,
+          tags: q.annotations.filter(a => isKnowledgeOrCapabilityDimension(a.dimension))
+            .map(a => normalizeTextKey(a.tag)).filter(Boolean),
+        });
+      }
+    }
   }
-  return { materialId: null, sessionId: null, questions };
+  if (filterSet && filterSet.size !== questions.size) complete = false;
+  return { complete, materialId, sessionId: side.sessionId ?? null, questions: [...questions.values()] };
 }
 
 function countLevels(questions: ResolvedPaperQuestion[]): Record<string, number> {
@@ -265,15 +228,13 @@ function countLevels(questions: ResolvedPaperQuestion[]): Record<string, number>
 }
 
 function sumMaxScores(questions: ResolvedPaperQuestion[]): number | null {
-  let hasScore = false;
+  if (!questions.length) return null;
   let total = 0;
   for (const q of questions) {
-    if (typeof q.maxScore === "number" && Number.isFinite(q.maxScore)) {
-      hasScore = true;
-      total += q.maxScore;
-    }
+    if (q.maxScore === null || !Number.isFinite(q.maxScore) || q.maxScore <= 0) return null;
+    total += q.maxScore;
   }
-  return hasScore ? Math.round(total * 100) / 100 : null;
+  return Math.round(total * 100) / 100;
 }
 
 export async function evaluatePaperComparability(
@@ -327,20 +288,27 @@ export async function evaluatePaperComparability(
       : (maxScoreA === maxScoreB ? 0 : 1);
   }
 
+  // Question.level is curriculum metadata, never a difficulty measurement.
   const levelsA = countLevels(sideA.questions);
   const levelsB = countLevels(sideB.questions);
 
   const reasons: string[] = [];
   let comparable: ComparabilityVerdict;
 
-  const sameMaterial = Boolean(sideA.materialId && sideB.materialId && sideA.materialId === sideB.materialId);
-  const sameMaxScore = maxScoreDeltaRatio === null || maxScoreDeltaRatio === 0;
+  const other = new Map(sideB.questions.map(q => [q.questionId, q]));
+  const sameVersions = sideA.questions.every(q => q.versionId && q.versionId === other.get(q.questionId)?.versionId);
+  const sameMaxScore = maxScoreA !== null && maxScoreB !== null
+    && sideA.questions.every(q => q.maxScore === other.get(q.questionId)?.maxScore);
+  if (!sideA.complete || !sideB.complete) reasons.push("材料覆盖不完整或无法确认，不能推断整卷可比");
+  if (sameQuestionSet && !sameVersions) reasons.push("题目版本不同或缺少版本证据");
+  if (maxScoreA === null || maxScoreB === null) reasons.push("部分题目满分缺失或评分口径冲突");
+  else if (sameQuestionSet && !sameMaxScore) reasons.push("逐题满分不同，评分口径不一致");
   const pctKnowledge = Math.round(knowledgeOverlapRatio * 100);
 
   if (qSetA.size === 0 || qSetB.size === 0) {
     comparable = "not_comparable";
     reasons.push("对比范围缺少已入库题目，无法建立同题对比");
-  } else if ((sameMaterial || sameQuestionSet) && sameMaxScore && knowledgeOverlapRatio >= 0.8) {
+  } else if (sideA.complete && sideB.complete && sameQuestionSet && sameVersions && sameMaxScore && knowledgeOverlapRatio >= 0.8) {
     comparable = "direct";
     reasons.push("同卷或同题集，满分与能力范围一致，可直接横向/纵向对比");
   } else if (
@@ -359,7 +327,7 @@ export async function evaluatePaperComparability(
     }
   } else {
     comparable = "partial";
-    reasons.push(`两份试卷部分题集重合（共同题 ${overlapQuestionCount} 题，A 卷 ${qSetA.size} 题 / B 卷 ${qSetB.size} 题，知识点重合度 ${pctKnowledge}%）`);
+    reasons.push(`仅支持共同题趋势分析（共同题 ${overlapQuestionCount} 题，A 卷 ${qSetA.size} 题 / B 卷 ${qSetB.size} 题，知识点重合度 ${pctKnowledge}%）`);
     if (maxScoreDeltaRatio !== null && maxScoreDeltaRatio > 0) {
       reasons.push(`满分存在差异（A 卷 ${maxScoreA} 分 vs B 卷 ${maxScoreB} 分），建议结合同题正确率对比`);
     }
@@ -1197,11 +1165,11 @@ export async function getStudentLongitudinalProfile(
     for (let i = 1; i < checkpoints.length; i += 1) {
       const prev = checkpoints[i - 1];
       const curr = checkpoints[i];
-      const compInput: PaperComparabilityInput = prev.materialId && curr.materialId
-        ? { materialAId: prev.materialId, materialBId: curr.materialId }
-        : prev.sessionId && curr.sessionId
-          ? { sessionAId: prev.sessionId, sessionBId: curr.sessionId }
-          : { questionIdsA: prev.questionIds, questionIdsB: curr.questionIds };
+      const compInput: PaperComparabilityInput = {
+        sessionAId: prev.sessionId ?? undefined, sessionBId: curr.sessionId ?? undefined,
+        materialAId: prev.materialId ?? undefined, materialBId: curr.materialId ?? undefined,
+        questionIdsA: prev.questionIds, questionIdsB: curr.questionIds,
+      };
       const comparability = await evaluatePaperComparability(compInput);
       paperComparability.push({
         fromMaterialId: prev.materialId,
@@ -1649,7 +1617,9 @@ export async function compareMonthlyExamAcrossClasses(
       const other = classEntries[i];
       const otherSessionId = other.sessionIds.size === 1 ? Array.from(other.sessionIds)[0] : undefined;
       const compInput: PaperComparabilityInput = baseSessionId && otherSessionId
-        ? { sessionAId: baseSessionId, sessionBId: otherSessionId }
+        ? { sessionAId: baseSessionId, sessionBId: otherSessionId,
+            materialAId: input.materialId, materialBId: input.materialId,
+            questionIdsA: [...base.questionIds], questionIdsB: [...other.questionIds] }
         : {
             questionIdsA: Array.from(base.questionIds),
             questionIdsB: Array.from(other.questionIds),
@@ -1666,7 +1636,8 @@ export async function compareMonthlyExamAcrossClasses(
       });
     }
   } else if (orderedQuestionIds.length > 0) {
-    allReasons.add("同卷或单班对比范围一致，可直接分析各题作答率");
+    overallVerdict = "not_comparable";
+    allReasons.add("缺少第二个班级，仅可分析各题作答率");
   } else {
     overallVerdict = "not_comparable";
     allReasons.add("当前筛选条件下暂无已入库作答记录");
