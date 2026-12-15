@@ -9,6 +9,7 @@ import { AgentOperationSchema } from "@/lib/agent-operations";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
 import { storeQuestionAsset } from "@/services/question-asset-storage";
+import { batchEditQuestionAnnotations } from "@/services/question-maintenance-service";
 import { recordQuestionResponses } from "@/services/question-response-service";
 
 let runtimeRoot = "";
@@ -344,14 +345,14 @@ describe("M2.2 duplicate review, adaptation lineage, and batch annotation mainte
     expect(linkedPairs.some((p) => p.left.questionId === qLike.question.id || p.right.questionId === qLike.question.id)).toBe(false);
   });
 
-  it("merges duplicate appearances and usages while preserving historical StudentQuestionResponse.questionVersionId", async () => {
+  it("rejects destructive merge_appearances and protects teacher source on duplicate resolution and annotations", async () => {
     const suffix = randomUUID().slice(0, 8);
     const sem = await prisma.semester.create({
-      data: { name: `m22-sem-merge-${suffix}`, startDate: "2099-01-01", endDate: "2099-12-31" },
+      data: { name: `m22-sem-nodel-${suffix}`, startDate: "2099-01-01", endDate: "2099-12-31" },
     });
     cleanup.semesterIds.push(sem.id);
     const klass = await prisma.class.create({
-      data: { semesterId: sem.id, code: `M22M-${suffix}`, name: "M22合并班" },
+      data: { semesterId: sem.id, code: `M22M-${suffix}`, name: "M22无损班" },
     });
     const session1 = await prisma.classSession.create({
       data: {
@@ -360,16 +361,6 @@ describe("M2.2 duplicate review, adaptation lineage, and batch annotation mainte
         semesterNumber: 1,
         lessonNumber: 1,
         date: "2099-06-10",
-        classId: klass.id,
-      },
-    });
-    const session2 = await prisma.classSession.create({
-      data: {
-        code: `20990617${suffix.slice(0, 4)}02`,
-        semesterId: sem.id,
-        semesterNumber: 2,
-        lessonNumber: 2,
-        date: "2099-06-17",
         classId: klass.id,
       },
     });
@@ -384,18 +375,25 @@ describe("M2.2 duplicate review, adaptation lineage, and batch annotation mainte
     const mat1 = await seedMaterial("期中复习卷1", suffix);
     const mat2 = await seedMaterial("期末复习卷2", suffix);
 
-    const keepStem = "在密闭容器中发生可逆反应 N2 + 3H2 ⇌ 2NH3，达到平衡状态的标志是";
-    const mergeStem = "（6）在密闭容器中发生可逆反应 N2 + 3H2 ⇌ 2NH3，判断达到化学平衡状态的标志是";
-    const qKeep = await seedQuestion({ materialId: mat1.id, questionNo: "4", stemText: keepStem, answerText: "C" });
-    const qMerge = await seedQuestion({ materialId: mat2.id, questionNo: "6", stemText: mergeStem, answerText: "C" });
+    const qKeep = await seedQuestion({
+      materialId: mat1.id,
+      questionNo: "4",
+      stemText: "在密闭容器中发生可逆反应 N2 + 3H2 ⇌ 2NH3，达到平衡状态的标志是",
+      answerText: "C",
+    });
+    const qOther = await seedQuestion({
+      materialId: mat2.id,
+      questionNo: "6",
+      stemText: "（6）在密闭容器中发生可逆反应 N2 + 3H2 ⇌ 2NH3，判断达到化学平衡状态的标志是",
+      answerText: "C",
+    });
 
-    // Record student response against qMerge's exact version
     const rec = await recordQuestionResponses([
       {
         idempotencyKey: `m22-resp-${suffix}`,
-        questionId: qMerge.question.id,
-        questionVersionId: qMerge.version.id,
-        sourceAppearanceId: qMerge.appearance.id,
+        questionId: qOther.question.id,
+        questionVersionId: qOther.version.id,
+        sourceAppearanceId: qOther.appearance.id,
         studentId: stu.id,
         classId: klass.id,
         sessionId: session1.id,
@@ -409,58 +407,101 @@ describe("M2.2 duplicate review, adaptation lineage, and batch annotation mainte
       },
     ]);
     expect(rec[0]!.status).toBe("created");
-    const responseId = rec[0]!.responseId!;
 
-    await prisma.questionUsageRecord.createMany({
-      data: [
-        { questionId: qKeep.question.id, questionVersionId: qKeep.version.id, sessionId: session1.id, usageKind: "taught", occurredAt: "2099-06-10" },
-        { questionId: qMerge.question.id, questionVersionId: qMerge.version.id, sessionId: session2.id, usageKind: "assigned", occurredAt: "2099-06-17" },
-      ],
-    });
-    await prisma.questionAnnotation.create({
-      data: { questionId: qMerge.question.id, dimension: "prerequisite_knowledge", tag: "化学平衡", source: "teacher", isActive: true },
-    });
+    // 1. Agent schema & HTTP route both reject destructive merge_appearances
+    expect(
+      AgentOperationSchema.safeParse({
+        operation: "resolve_duplicate_question",
+        keepQuestionId: qKeep.question.id,
+        mergeQuestionId: qOther.question.id,
+        decision: "merge_appearances",
+        teacherConfirmed: true,
+      }).success,
+    ).toBe(false);
 
-    const mergeRes = await runAgentOperation(AgentOperationSchema.parse({
+    const mergeRouteRes = await postDuplicatesRoute(
+      new NextRequest("http://127.0.0.1:3000/api/questions/duplicates", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          keepQuestionId: qKeep.question.id,
+          mergeQuestionId: qOther.question.id,
+          decision: "merge_appearances",
+          teacherConfirmed: true,
+        }),
+      }),
+    );
+    expect(mergeRouteRes.status).toBe(400);
+    expect(await prisma.question.count({ where: { id: { in: [qKeep.question.id, qOther.question.id] } } })).toBe(2);
+
+    // 2. Agent resolve_duplicate_question writes source: "ai" (never "teacher")
+    const agentSep = await runAgentOperation(AgentOperationSchema.parse({
       operation: "resolve_duplicate_question",
       keepQuestionId: qKeep.question.id,
-      mergeQuestionId: qMerge.question.id,
-      decision: "merge_appearances",
+      mergeQuestionId: qOther.question.id,
+      decision: "keep_separate",
       teacherConfirmed: true,
+      note: "Agent记录独立保留",
     }));
-    expect(mergeRes.state).toBe("completed");
-    const mergePayload = mergeRes.resource as {
-      mergedAppearanceCount: number;
-      reparentedVersionCount: number;
-      movedResponseCount: number;
-      movedUsageCount: number;
-      copiedAnnotationCount: number;
-    };
-    expect(mergePayload).toMatchObject({
-      mergedAppearanceCount: 1,
-      reparentedVersionCount: 1,
-      movedResponseCount: 1,
-      movedUsageCount: 1,
-      copiedAnnotationCount: 1,
-    });
+    expect(agentSep.state).toBe("completed");
+    const agentSepIds = (agentSep.resource as { annotationIds: string[] }).annotationIds;
+    const agentSepAnns = await prisma.questionAnnotation.findMany({ where: { id: { in: agentSepIds } } });
+    expect(agentSepAnns.every((a) => a.source === "ai")).toBe(true);
 
-    // Empty shell deleted, keep question holds both papers' appearances & usages
-    expect(await prisma.question.findUnique({ where: { id: qMerge.question.id } })).toBeNull();
-    expect(await prisma.questionSourceAppearance.count({ where: { questionId: qKeep.question.id } })).toBe(2);
-    expect(await prisma.questionUsageRecord.count({ where: { questionId: qKeep.question.id } })).toBe(2);
+    // 3. External Agent cannot spoof source: "teacher" or confirm annotations or supersede teacher annotations
+    expect(
+      AgentOperationSchema.safeParse({
+        operation: "annotate_question",
+        questionId: qKeep.question.id,
+        dimension: "capability",
+        tag: "伪造教师标签",
+        source: "teacher",
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentOperationSchema.safeParse({
+        operation: "annotate_question",
+        questionId: qKeep.question.id,
+        dimension: "capability",
+        tag: "伪造课堂标签",
+        source: "classroom",
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentOperationSchema.safeParse({
+        operation: "confirm_question_annotation",
+        annotationId: agentSepIds[0]!,
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentOperationSchema.safeParse({
+        operation: "batch_edit_annotations",
+        questionIds: [qKeep.question.id],
+        source: "teacher",
+        addAnnotations: [{ dimension: "capability", tag: "伪造批量教师" }],
+      }).success,
+    ).toBe(false);
 
-    // Historical response keeps exact questionVersionId and exact historical stemText
-    const preservedResponse = await prisma.studentQuestionResponse.findUnique({
-      where: { id: responseId },
-      include: { questionVersion: true, sourceAppearance: true },
+    const teacherLockedAnn = await prisma.questionAnnotation.create({
+      data: {
+        questionId: qKeep.question.id,
+        dimension: "prerequisite_knowledge",
+        tag: "化学平衡",
+        source: "teacher",
+        isActive: true,
+      },
     });
-    expect(preservedResponse).not.toBeNull();
-    expect(preservedResponse!.questionId).toBe(qKeep.question.id);
-    expect(preservedResponse!.questionVersionId).toBe(qMerge.version.id);
-    expect(preservedResponse!.questionVersion.questionId).toBe(qKeep.question.id);
-    expect(preservedResponse!.questionVersion.stemText).toBe(mergeStem);
-    expect(preservedResponse!.sourceAppearance?.id).toBe(qMerge.appearance.id);
-    expect(preservedResponse!.sourceAppearance?.questionId).toBe(qKeep.question.id);
+    await expect(
+      runAgentOperation(AgentOperationSchema.parse({
+        operation: "annotate_question",
+        questionId: qKeep.question.id,
+        dimension: "prerequisite_knowledge",
+        tag: "AI尝试替代",
+        source: "ai",
+        supersedesId: teacherLockedAnn.id,
+      })),
+    ).rejects.toMatchObject({ status: 403 });
+    expect((await prisma.questionAnnotation.findUniqueOrThrow({ where: { id: teacherLockedAnn.id } })).isActive).toBe(true);
   });
 
   it("batch edits annotations across multiple questions with teacher-lock protection and receipts", async () => {
@@ -477,7 +518,7 @@ describe("M2.2 duplicate review, adaptation lineage, and batch annotation mainte
       ],
     });
 
-    // AI source cannot deactivate teacher-locked tag or overwrite teacher-locked (dimension, tag)
+    // Agent batch_edit_annotations forces source: "ai" and cannot deactivate or overwrite teacher-locked rows
     const aiBatch = await runAgentOperation(AgentOperationSchema.parse({
       operation: "batch_edit_annotations",
       questionIds: [q1.question.id, q2.question.id],
@@ -496,6 +537,7 @@ describe("M2.2 duplicate review, adaptation lineage, and batch annotation mainte
         skippedCount: number;
         deactivatedCount: number;
         protectedTeacherSkippedCount: number;
+        addedAnnotationIds: string[];
       }>;
       summary: { totalAdded: number; totalDeactivated: number; totalProtectedTeacherSkipped: number };
     };
@@ -503,15 +545,18 @@ describe("M2.2 duplicate review, adaptation lineage, and batch annotation mainte
     expect(aiPayload.summary.totalDeactivated).toBe(1); // only q1's AI "旧标签" deactivated; q2's teacher "旧标签" protected
     expect(aiPayload.summary.totalProtectedTeacherSkipped).toBe(2); // 1 add lock on q1 + 1 deactivate lock on q2
 
-    // Teacher source can add & deactivate both
-    const teacherBatch = await runAgentOperation(AgentOperationSchema.parse({
-      operation: "batch_edit_annotations",
+    const createdByAgent = await prisma.questionAnnotation.findMany({
+      where: { id: { in: aiPayload.receipts.flatMap((r) => r.addedAnnotationIds) } },
+    });
+    expect(createdByAgent.every((a) => a.source === "ai")).toBe(true);
+
+    // Local teacher service call can add & deactivate both
+    const teacherPayload = await batchEditQuestionAnnotations({
       questionIds: [q1.question.id, q2.question.id],
       source: "teacher",
       addAnnotations: [{ dimension: "capability", tag: "图表读取", evidence: "教师统一补标" }],
       deactivateTags: [{ dimension: "capability", tag: "旧标签" }],
-    }));
-    const teacherPayload = teacherBatch.resource as typeof aiPayload;
+    });
     expect(teacherPayload.summary.totalAdded).toBe(2);
     expect(teacherPayload.summary.totalDeactivated).toBe(1); // q2's teacher "旧标签" now deactivated
 

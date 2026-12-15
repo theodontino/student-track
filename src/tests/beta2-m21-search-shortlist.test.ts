@@ -7,6 +7,7 @@ import { AgentOperationSchema } from "@/lib/agent-operations";
 import { prisma } from "@/lib/prisma";
 import { runAgentOperation } from "@/services/agent-workflow-service";
 import { storeQuestionAsset } from "@/services/question-asset-storage";
+import { confirmQuestionAnnotation } from "@/services/question-capture-service";
 import { recordQuestionResponses } from "@/services/question-response-service";
 
 let runtimeRoot = "";
@@ -248,25 +249,25 @@ describe("M2.1 hard-exclusion search, annotation lifecycle, and shortlist orderi
     }));
     expect((batchDup.resource as { receipts: Array<{ status: string }> }).receipts[0]!.status).toBe("skipped_existing");
 
-    // Confirm AI annotation -> teacher annotation supersedes AI
-    const confirmed = await runAgentOperation(AgentOperationSchema.parse({
-      operation: "confirm_question_annotation",
+    // External Agent cannot confirm annotations into teacher source
+    expect(
+      AgentOperationSchema.safeParse({
+        operation: "confirm_question_annotation",
+        annotationId: aiAnnId,
+      }).success,
+    ).toBe(false);
+
+    // Local teacher confirmation -> teacher annotation supersedes AI
+    const confirmedRes = await confirmQuestionAnnotation({
       annotationId: aiAnnId,
       teacherEvidence: "教师核对电子得失守恒",
-    }));
-    const confirmedRes = confirmed.resource as { annotation: { id: string; source: string; supersedesId: string; isActive: boolean }; superseded: { id: string; isActive: boolean } };
+    });
     expect(confirmedRes.annotation).toMatchObject({ source: "teacher", supersedesId: aiAnnId, isActive: true });
     expect(confirmedRes.superseded).toMatchObject({ id: aiAnnId, isActive: false });
 
     // Re-confirming old or unchanged teacher annotation rejects
-    await expect(runAgentOperation(AgentOperationSchema.parse({
-      operation: "confirm_question_annotation",
-      annotationId: aiAnnId,
-    }))).rejects.toMatchObject({ status: 409 });
-    await expect(runAgentOperation(AgentOperationSchema.parse({
-      operation: "confirm_question_annotation",
-      annotationId: confirmedRes.annotation.id,
-    }))).rejects.toMatchObject({ status: 409 });
+    await expect(confirmQuestionAnnotation({ annotationId: aiAnnId })).rejects.toMatchObject({ status: 409 });
+    await expect(confirmQuestionAnnotation({ annotationId: confirmedRes.annotation.id })).rejects.toMatchObject({ status: 409 });
 
     // Subsequent batch AI annotation strictly skips teacher-locked (questionId, dimension, tag)
     const batchAfterLock = await runAgentOperation(AgentOperationSchema.parse({

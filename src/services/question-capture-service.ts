@@ -928,6 +928,9 @@ export async function addQuestionAnnotation(input: AddQuestionAnnotationInput): 
       if (!target || target.questionId !== input.questionId) {
         throw new ServiceError(`要替代的标注不存在: ${input.supersedesId}`, 404);
       }
+      if (target.source === "teacher" && source !== "teacher") {
+        throw new ServiceError("非教师来源不得替代或停用教师已确认标注", 403);
+      }
       await tx.questionAnnotation.update({ where: { id: input.supersedesId }, data: { isActive: false } });
     }
     return tx.questionAnnotation.create({

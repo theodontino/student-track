@@ -12,7 +12,6 @@ import {
 import { ServiceError } from "@/services/service-error";
 
 export type DuplicateResolutionDecision =
-  | "merge_appearances"
   | "link_as_adaptation"
   | "keep_separate";
 
@@ -325,6 +324,7 @@ export interface ResolveDuplicateCandidateInput {
   mergeQuestionId: string;
   decision: DuplicateResolutionDecision;
   teacherConfirmed: boolean;
+  actor?: "teacher" | "agent";
   note?: string | null;
 }
 
@@ -332,16 +332,8 @@ export interface ResolveDuplicateCandidateResult {
   decision: DuplicateResolutionDecision;
   keepQuestionId: string;
   mergeQuestionId: string;
-  mergedAppearanceCount?: number;
-  deduplicatedAppearanceCount?: number;
-  reparentedVersionCount?: number;
-  movedResponseCount?: number;
-  movedUsageCount?: number;
-  mergedShortlistCount?: number;
-  copiedAnnotationCount?: number;
   parentQuestionId?: string;
   annotationIds?: string[];
-  question?: QuestionDetailDto | null;
 }
 
 export async function resolveDuplicateCandidate(
@@ -350,13 +342,17 @@ export async function resolveDuplicateCandidate(
   if (input.teacherConfirmed !== true) {
     throw new ServiceError("重复题处理必须经过教师确认（teacherConfirmed: true）", 400);
   }
+  if (input.decision !== "link_as_adaptation" && input.decision !== "keep_separate") {
+    throw new ServiceError("不支持的重复题处理决策；已禁用破坏性合并", 400);
+  }
   if (input.keepQuestionId === input.mergeQuestionId) {
     throw new ServiceError("keepQuestionId 与 mergeQuestionId 不能相同", 400);
   }
 
   const trimmedNote = input.note?.trim() || null;
+  const annotationSource: AnnotationSource = input.actor === "teacher" ? "teacher" : "ai";
 
-  const result = await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     const [keepQ, mergeQ] = await Promise.all([
       tx.question.findUnique({ where: { id: input.keepQuestionId } }),
       tx.question.findUnique({ where: { id: input.mergeQuestionId } }),
@@ -394,7 +390,7 @@ export async function resolveDuplicateCandidate(
             tag: "linked_adaptation",
             description: keepQ.id,
             evidence: trimmedNote,
-            source: "teacher",
+            source: annotationSource,
             isActive: true,
           },
         });
@@ -410,212 +406,46 @@ export async function resolveDuplicateCandidate(
       } satisfies ResolveDuplicateCandidateResult;
     }
 
-    if (input.decision === "keep_separate") {
-      const pairs: Array<{ questionId: string; partnerId: string }> = [
-        { questionId: keepQ.id, partnerId: mergeQ.id },
-        { questionId: mergeQ.id, partnerId: keepQ.id },
-      ];
-      const annotationIds: string[] = [];
-      for (const pair of pairs) {
-        const existing = await tx.questionAnnotation.findFirst({
-          where: {
+    const pairs: Array<{ questionId: string; partnerId: string }> = [
+      { questionId: keepQ.id, partnerId: mergeQ.id },
+      { questionId: mergeQ.id, partnerId: keepQ.id },
+    ];
+    const annotationIds: string[] = [];
+    for (const pair of pairs) {
+      const existing = await tx.questionAnnotation.findFirst({
+        where: {
+          questionId: pair.questionId,
+          dimension: "duplicate_review",
+          tag: "kept_separate",
+          description: pair.partnerId,
+          isActive: true,
+        },
+        select: { id: true },
+      });
+      if (existing) {
+        annotationIds.push(existing.id);
+      } else {
+        const created = await tx.questionAnnotation.create({
+          data: {
             questionId: pair.questionId,
             dimension: "duplicate_review",
             tag: "kept_separate",
             description: pair.partnerId,
-            isActive: true,
-          },
-          select: { id: true },
-        });
-        if (existing) {
-          annotationIds.push(existing.id);
-        } else {
-          const created = await tx.questionAnnotation.create({
-            data: {
-              questionId: pair.questionId,
-              dimension: "duplicate_review",
-              tag: "kept_separate",
-              description: pair.partnerId,
-              evidence: trimmedNote,
-              source: "teacher",
-              isActive: true,
-            },
-          });
-          annotationIds.push(created.id);
-        }
-      }
-      return {
-        decision: input.decision,
-        keepQuestionId: keepQ.id,
-        mergeQuestionId: mergeQ.id,
-        annotationIds,
-      } satisfies ResolveDuplicateCandidateResult;
-    }
-
-    // merge_appearances: preserve all evidence, versions, responses, usages, shortlists, annotations
-    const [keepAppearances, mergeAppearances] = await Promise.all([
-      tx.questionSourceAppearance.findMany({ where: { questionId: keepQ.id } }),
-      tx.questionSourceAppearance.findMany({ where: { questionId: mergeQ.id } }),
-    ]);
-    const keepAppMap = new Map(
-      keepAppearances.map((a) => [`${a.materialId}::${a.locatorFingerprint}`, a]),
-    );
-    let mergedAppearanceCount = 0;
-    let deduplicatedAppearanceCount = 0;
-
-    for (const ma of mergeAppearances) {
-      const key = `${ma.materialId}::${ma.locatorFingerprint}`;
-      const match = keepAppMap.get(key);
-      if (match) {
-        await tx.studentQuestionResponse.updateMany({
-          where: { sourceAppearanceId: ma.id },
-          data: { sourceAppearanceId: match.id },
-        });
-        await tx.questionSourceAppearance.delete({ where: { id: ma.id } });
-        deduplicatedAppearanceCount += 1;
-      } else {
-        await tx.questionSourceAppearance.update({
-          where: { id: ma.id },
-          data: { questionId: keepQ.id },
-        });
-        mergedAppearanceCount += 1;
-      }
-    }
-
-    const [keepVersions, mergeVersions] = await Promise.all([
-      tx.questionVersion.findMany({ where: { questionId: keepQ.id }, select: { id: true, versionNumber: true } }),
-      tx.questionVersion.findMany({ where: { questionId: mergeQ.id }, orderBy: { versionNumber: "asc" } }),
-    ]);
-    const keepMaxVersionNumber = keepVersions.reduce((max, v) => Math.max(max, v.versionNumber), 0);
-    for (const mv of mergeVersions) {
-      await tx.questionVersion.update({
-        where: { id: mv.id },
-        data: {
-          questionId: keepQ.id,
-          versionNumber: mv.versionNumber + keepMaxVersionNumber,
-        },
-      });
-    }
-
-    const movedResponses = await tx.studentQuestionResponse.updateMany({
-      where: { questionId: mergeQ.id },
-      data: { questionId: keepQ.id },
-    });
-
-    const movedUsages = await tx.questionUsageRecord.updateMany({
-      where: { questionId: mergeQ.id },
-      data: { questionId: keepQ.id },
-    });
-
-    const [keepShortlists, mergeShortlists] = await Promise.all([
-      tx.lessonQuestionShortlistItem.findMany({ where: { questionId: keepQ.id } }),
-      tx.lessonQuestionShortlistItem.findMany({ where: { questionId: mergeQ.id } }),
-    ]);
-    const keepShortlistMap = new Map(keepShortlists.map((item) => [item.targetSessionId, item]));
-    let mergedShortlistCount = 0;
-    for (const ms of mergeShortlists) {
-      const ks = keepShortlistMap.get(ms.targetSessionId);
-      if (!ks) {
-        await tx.lessonQuestionShortlistItem.update({
-          where: { id: ms.id },
-          data: { questionId: keepQ.id },
-        });
-        mergedShortlistCount += 1;
-      } else {
-        if (ks.status === "removed" && ms.status === "shortlisted") {
-          await tx.lessonQuestionShortlistItem.update({
-            where: { id: ks.id },
-            data: {
-              status: "shortlisted",
-              pinnedVersionId: ms.pinnedVersionId ?? ks.pinnedVersionId,
-              selectionReason: ms.selectionReason ?? ks.selectionReason,
-              selectionSourceRef: ms.selectionSourceRef ?? ks.selectionSourceRef,
-            },
-          });
-        }
-        await tx.lessonQuestionShortlistItem.delete({ where: { id: ms.id } });
-      }
-    }
-
-    const [keepActiveAnns, mergeAnns] = await Promise.all([
-      tx.questionAnnotation.findMany({ where: { questionId: keepQ.id, isActive: true } }),
-      tx.questionAnnotation.findMany({ where: { questionId: mergeQ.id }, orderBy: { createdAt: "asc" } }),
-    ]);
-    const keepAnnKeys = new Set(
-      keepActiveAnns.map((a) =>
-        `${normalizeAnnotationKey(a.dimension)}::${normalizeAnnotationKey(a.tag)}::${a.source}::${a.evidence?.trim() ?? ""}`,
-      ),
-    );
-    let copiedAnnotationCount = 0;
-    if (mergeAnns.length > 0) {
-      const mergeAnnIds = mergeAnns.map((a) => a.id);
-      await tx.questionAnnotation.updateMany({
-        where: { OR: [{ questionId: mergeQ.id }, { supersedesId: { in: mergeAnnIds } }] },
-        data: { supersedesId: null },
-      });
-      for (const ma of mergeAnns) {
-        if (!ma.isActive) continue;
-        const annKey = `${normalizeAnnotationKey(ma.dimension)}::${normalizeAnnotationKey(ma.tag)}::${ma.source}::${ma.evidence?.trim() ?? ""}`;
-        if (keepAnnKeys.has(annKey)) continue;
-        await tx.questionAnnotation.create({
-          data: {
-            questionId: keepQ.id,
-            dimension: ma.dimension,
-            tag: ma.tag,
-            description: ma.description,
-            evidence: ma.evidence,
-            targetPart: ma.targetPart,
-            source: ma.source,
-            supersedesId: null,
+            evidence: trimmedNote,
+            source: annotationSource,
             isActive: true,
           },
         });
-        keepAnnKeys.add(annKey);
-        copiedAnnotationCount += 1;
+        annotationIds.push(created.id);
       }
-      await tx.questionAnnotation.deleteMany({ where: { questionId: mergeQ.id } });
     }
-
-    if (keepQ.parentQuestionId === mergeQ.id) {
-      const nextParent =
-        mergeQ.parentQuestionId && mergeQ.parentQuestionId !== keepQ.id
-          ? mergeQ.parentQuestionId
-          : null;
-      await tx.question.update({
-        where: { id: keepQ.id },
-        data: { parentQuestionId: nextParent },
-      });
-    }
-    await tx.question.updateMany({
-      where: { parentQuestionId: mergeQ.id, id: { not: keepQ.id } },
-      data: { parentQuestionId: keepQ.id },
-    });
-
-    await tx.question.update({
-      where: { id: mergeQ.id },
-      data: { currentVersionId: null, parentQuestionId: null },
-    });
-    await tx.question.delete({ where: { id: mergeQ.id } });
-
     return {
       decision: input.decision,
       keepQuestionId: keepQ.id,
       mergeQuestionId: mergeQ.id,
-      mergedAppearanceCount,
-      deduplicatedAppearanceCount,
-      reparentedVersionCount: mergeVersions.length,
-      movedResponseCount: movedResponses.count,
-      movedUsageCount: movedUsages.count,
-      mergedShortlistCount,
-      copiedAnnotationCount,
+      annotationIds,
     } satisfies ResolveDuplicateCandidateResult;
   });
-
-  if (result.decision === "merge_appearances") {
-    const question = await getQuestionDetail(result.keepQuestionId);
-    return { ...result, question };
-  }
-  return result;
 }
 
 export interface CreateAdaptedQuestionInput {

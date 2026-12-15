@@ -212,7 +212,7 @@ export const AnnotateQuestionOpSchema = z.object({
   description: z.string().trim().max(2000).nullable().optional(),
   evidence: z.string().trim().max(2000).nullable().optional(),
   targetPart: z.string().trim().max(200).nullable().optional(),
-  source: AnnotationSourceSchema,
+  source: z.literal("ai").optional(),
   supersedesId: id.nullable().optional(),
 });
 
@@ -227,15 +227,6 @@ export const BatchAnnotateQuestionsOpSchema = z.object({
     targetPart: z.string().trim().max(200).nullable().optional(),
     source: z.literal("ai").optional(),
   }).strict()).min(1).max(200),
-});
-
-export const ConfirmQuestionAnnotationOpSchema = z.object({
-  operation: z.literal("confirm_question_annotation"),
-  annotationId: id,
-  teacherTag: z.string().trim().min(1).max(200).optional(),
-  teacherDescription: z.string().trim().max(2000).nullable().optional(),
-  teacherEvidence: z.string().trim().max(2000).nullable().optional(),
-  teacherTargetPart: z.string().trim().max(200).nullable().optional(),
 });
 
 export const ListQuestionAnnotationsOpSchema = z.object({
@@ -283,7 +274,7 @@ export const ResolveDuplicateQuestionOpSchema = z.object({
   operation: z.literal("resolve_duplicate_question"),
   keepQuestionId: id,
   mergeQuestionId: id,
-  decision: z.enum(["merge_appearances", "link_as_adaptation", "keep_separate"]),
+  decision: z.enum(["link_as_adaptation", "keep_separate"]),
   teacherConfirmed: z.literal(true),
   note: z.string().trim().max(2000).nullable().optional(),
 });
@@ -319,7 +310,7 @@ export const BatchEditAnnotationsOpSchema = z.object({
     dimension: z.string().trim().min(1).max(120).optional(),
     tag: z.string().trim().max(200).min(1),
   }).strict()).max(50).optional(),
-  source: AnnotationSourceSchema.optional(),
+  source: z.literal("ai").optional(),
 });
 
 export const questionBankAgentOpSchemas = [
@@ -329,7 +320,6 @@ export const questionBankAgentOpSchemas = [
   ReviseQuestionVersionOpSchema,
   AnnotateQuestionOpSchema,
   BatchAnnotateQuestionsOpSchema,
-  ConfirmQuestionAnnotationOpSchema,
   ListQuestionAnnotationsOpSchema,
   RecordQuestionResponsesOpSchema,
   QueryQuestionsOpSchema,

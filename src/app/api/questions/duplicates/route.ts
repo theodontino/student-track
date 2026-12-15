@@ -44,6 +44,7 @@ export async function POST(request: NextRequest) {
       mergeQuestionId: parsed.mergeQuestionId,
       decision: parsed.decision,
       teacherConfirmed: parsed.teacherConfirmed,
+      actor: "teacher",
       note: parsed.note,
     });
     return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });

@@ -7,7 +7,6 @@ import {
   addQuestionAnnotation,
   batchAnnotateQuestions,
   captureQuestionFromMaterial,
-  confirmQuestionAnnotation,
   confirmQuestionCaptureRegions,
   ingestSourceMaterial,
   listQuestionAnnotations,
@@ -47,7 +46,6 @@ export type QuestionBankAgentOperation = Extract<
       | "revise_question_version"
       | "annotate_question"
       | "batch_annotate_questions"
-      | "confirm_question_annotation"
       | "list_question_annotations"
       | "record_question_responses"
       | "query_questions"
@@ -200,13 +198,12 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           description: input.description,
           evidence: input.evidence,
           targetPart: input.targetPart,
-          source: input.source,
+          source: "ai",
           supersedesId: input.supersedesId,
         });
         await audit(input.operation, "QuestionAnnotation", annotation.id);
         return completed(input.operation, { annotation }, [
           "list_question_annotations",
-          "confirm_question_annotation",
           "query_questions",
         ]);
       }
@@ -216,22 +213,6 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
         if (result.summary.createdCount > 0) {
           await audit(input.operation, "QuestionAnnotation", result.receipts[0]?.annotationId ?? "batch");
         }
-        return completed(input.operation, result, [
-          "list_question_annotations",
-          "confirm_question_annotation",
-          "query_questions",
-        ]);
-      }
-
-      case "confirm_question_annotation": {
-        const result = await confirmQuestionAnnotation({
-          annotationId: input.annotationId,
-          teacherTag: input.teacherTag,
-          teacherDescription: input.teacherDescription,
-          teacherEvidence: input.teacherEvidence,
-          teacherTargetPart: input.teacherTargetPart,
-        });
-        await audit(input.operation, "QuestionAnnotation", result.annotation.id);
         return completed(input.operation, result, [
           "list_question_annotations",
           "query_questions",
@@ -246,7 +227,6 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           activeOnly: input.activeOnly,
         });
         return completed(input.operation, result, [
-          "confirm_question_annotation",
           "annotate_question",
           "query_questions",
         ]);
@@ -397,6 +377,7 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           mergeQuestionId: input.mergeQuestionId,
           decision: input.decision,
           teacherConfirmed: input.teacherConfirmed,
+          actor: "agent",
           note: input.note,
         });
         await audit(input.operation, "Question", input.keepQuestionId);
@@ -436,7 +417,7 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           questionIds: input.questionIds,
           addAnnotations: input.addAnnotations,
           deactivateTags: input.deactivateTags,
-          source: input.source,
+          source: "ai",
         });
         await audit(input.operation, "QuestionAnnotation", input.questionIds[0] ?? "batch");
         return completed(input.operation, result, ["list_question_annotations", "query_questions"]);

@@ -113,9 +113,8 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `capture_question` | `materialId` | 从已录入材料按题号或区域抽取干净题面与出处定位；自动识别不可靠时返回 `needs_manual_region` 草案。 |
 | `confirm_capture_region` | `draftId`, `regions` | 一次圈选跨页或局部区域，完成手动收题并生成干净题目版本与出处。 |
 | `revise_question_version` | `questionId`, `changeKind`, `expectedVersionId` | 新增题目修订版本；历史作答仍保留其各自对应的原题版本引用。 |
-| `annotate_question` | `questionId`, `dimension`, `tag`, `source` | 添加题目结构化标注（`ai`、`teacher` 或 `classroom`），可选替代指定旧标注。 |
+| `annotate_question` | `questionId`, `dimension`, `tag` | 添加 `source: "ai"` 题目结构化候选标注（Agent 不可写入或替代 `teacher` 标注）。 |
 | `batch_annotate_questions` | `items` | 幂等批量写入 `source: "ai"` 候选标注；严格跳过已有活跃 `teacher` 锁定的同维度同标签标注。 |
-| `confirm_question_annotation` | `annotationId` | 将活跃候选标注确认为 `teacher` 标注，写入 `supersedesId` 并将原标注置为非活跃。 |
 | `list_question_annotations` | `questionId` | 按维度、来源与活跃状态读取题目标注列表。 |
 | `record_question_responses` | `items` | 按幂等键批量记录四层分离作答（首答、提示过程、修订后作答；评分；模型诊断；教师意见），无需创建 `FeedbackPlan`。 |
 | `query_questions` | 无（按需传筛选条件） | 无计划、无内部 LLM 直接检索题库；支持 `materialIds`、`requiredTags`、`excludedKnowledgeTags` 硬排除、前置知识校验（显式返回 `unverifiedQuestions`）、`targetCount` 缺口说明（`shortfall`）及出处/作答证据位置。 |
@@ -129,10 +128,10 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 | `create_report_selection` | 无（按需传 `filters` 等） | 为当前报表选区生成可复制的 `sel_...` 短引用与数据指纹快照。 |
 | `resolve_report_selection` | `selectionId` | 在授权范围内解析 `sel_...` 引用，返回原快照、当前矩阵与自快照以来的变更摘要。 |
 | `find_duplicate_questions` | 无（可传 `questionId`、`materialId`） | 基于归一化题干与选项计算相似度并并排返回候选重复题对；绝不静默合并，自动排除已标记 `kept_separate` 或已有父子改编关系的题对。 |
-| `resolve_duplicate_question` | `keepQuestionId`, `mergeQuestionId`, `decision`, `teacherConfirmed: true` | 在教师确认后执行重复题处理（`merge_appearances` 合并出处与记录且保留历史作答原 `questionVersionId`、`link_as_adaptation` 关联为改编题、`keep_separate` 标记为独立题）。 |
+| `resolve_duplicate_question` | `keepQuestionId`, `mergeQuestionId`, `decision`, `teacherConfirmed: true` | 在教师确认后执行无损重复题处理（`link_as_adaptation` 关联为改编题、`keep_separate` 标记为独立题）。 |
 | `create_adapted_question` | `parentQuestionId`, `stemText` | 基于原题创建独立的改编新题（`parentQuestionId` 指向原题，`changeKind: "adaptation"`），与原题严格区分。 |
 | `get_question_lineage` | `questionId` | 沿 `parentQuestionId` 向上追溯至根原题（`rootOriginal`）并列出全部祖先、同级、后代改编题及各自出处与使用记录，支持从改编题取回原题。 |
-| `batch_edit_annotations` | `questionIds`（及新增或停用项） | 批量新增或停用多道题目的结构化标注，返回逐题回执；非 `teacher` 来源不覆盖或停用已有活跃 `teacher` 标注。 |
+| `batch_edit_annotations` | `questionIds`（及新增或停用项） | 批量新增或停用多道题目的 `ai` 结构化标注，返回逐题回执；Agent 仅限 `source: "ai"`，绝不创建、覆盖或停用已有活跃 `teacher` 标注。 |
 
 `type` 使用现有 `class_update`、`event_micro`、`stage_trend`、`course_end`；`generationApproach` 只能是 `restricted` 或 `free`。`confirm_intake` 不接受 agent 自行解决冲突：材料身份、评分、考勤或 PDF 有异常时返回 `needs_attention`，由教师在现有页面复核。如果事实确认已成功而反馈对象范围仍未确认，响应会保留已完成状态并提示重读运行后继续，不能把已写入的事实当作失败重做。创建计划时使用该运行已确认的学生范围；不得把另一班学生加入计划。
 
@@ -191,4 +190,4 @@ CLI/MCP 从环境变量读取 `STUDENT_TRACK_AGENT_TOKEN`；可用 `STUDENT_TRAC
 
 `preview_reward` 按 `classId`、`period`（YYYY-MM）、`ruleVersion` 读取当月试算或已冻结结算。用 `get_class_rewards`、`list_rewards` 查账，入账和冲正由教师在本机终端复核。
 
-题库与逐题矩阵操作（`ingest_source_material` 至 `batch_edit_annotations`）独立于反馈计划运行，不强制创建 `FeedbackPlan`，也不要求 Student Track 配置内部 LLM 密钥。`ingest_source_material` 必须传入真实原件的 Base64 内容，禁止用占位符代替试卷；识别纠错或内容修订通过 `revise_question_version` 形成新版本，历史作答继续指向当时版本。`find_duplicate_questions` 只并排展示候选重复题，绝不静默合并；仅在教师确认（`teacherConfirmed: true`）后通过 `resolve_duplicate_question` 合并出处（合并时保留历史作答原有 `questionVersionId` 不变）、关联为改编题或标记为独立题（`kept_separate`）。改编新题通过 `create_adapted_question` 独立建题并由 `get_question_lineage` 追溯 `rootOriginal`（支持从改编题取回原题）。`record_question_responses` 保留首次作答、提示与修订，不把提示后答对合并为独立答对。报表与对话通过 `create_report_selection` 生成受控 `sel_...` 引用，`resolve_report_selection` 由服务端限制访问范围，不接受调用方提供的授权列表。所有返回均不暴露 `relativeLocator` 或本机绝对路径，图片统一通过 `/api/question-assets/<id>/content` 受控读取。
+题库与逐题矩阵操作（`ingest_source_material` 至 `batch_edit_annotations`）独立于反馈计划运行，不强制创建 `FeedbackPlan`，也不要求 Student Track 配置内部 LLM 密钥。`ingest_source_material` 必须传入真实原件的 Base64 内容，禁止用占位符代替试卷；识别纠错或内容修订通过 `revise_question_version` 形成新版本，历史作答继续指向当时版本。Agent 标注入口仅支持写入 `source: "ai"` 候选标注，绝不能伪造或停用 `teacher` 标注；教师确认标注转正仅通过本地 `/questions/library` 界面与 `/api/questions/[id]/annotations` 执行。`find_duplicate_questions` 只并排展示候选重复题，绝不静默合并；仅在教师确认（`teacherConfirmed: true`）后通过 `resolve_duplicate_question` 执行无损决策（`link_as_adaptation` 关联为改编题或 `keep_separate` 标记为独立题，不删除任何题目、出处、作答或选集）。改编新题通过 `create_adapted_question` 独立建题并由 `get_question_lineage` 追溯 `rootOriginal`（支持从改编题取回原题）。`record_question_responses` 保留首次作答、提示与修订，不把提示后答对合并为独立答对。报表与对话通过 `create_report_selection` 生成受控 `sel_...` 引用，`resolve_report_selection` 由服务端限制访问范围，不接受调用方提供的授权列表。所有返回均不暴露 `relativeLocator` 或本机绝对路径，图片统一通过 `/api/question-assets/<id>/content` 受控读取。
