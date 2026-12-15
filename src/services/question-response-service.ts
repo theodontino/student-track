@@ -28,6 +28,16 @@ import {
 } from "@/lib/contracts/question-bank";
 import { prisma } from "@/lib/prisma";
 import { deriveResponseClassification, normalizeAssistLevel } from "@/lib/question-bank/classification";
+import {
+  evaluatePrerequisiteVerification,
+  projectQuestionForAgent,
+  type AgentDetailTier,
+  type ContentGapCode,
+  type PrerequisiteVerificationReason,
+  type PrerequisiteVerificationTier,
+  type SemanticAssetInfo,
+  type VerificationBasis,
+} from "@/lib/question-bank/semantic-ir";
 import { storeQuestionAsset, toQuestionAssetDto } from "@/services/question-asset-storage";
 import { ServiceError } from "@/services/service-error";
 
@@ -464,6 +474,7 @@ function mapAppearanceDto(row: {
 function mapAnnotationDto(row: {
   id: string;
   questionId: string;
+  questionVersionId?: string | null;
   dimension: string;
   tag: string;
   description: string | null;
@@ -477,6 +488,7 @@ function mapAnnotationDto(row: {
   return {
     id: row.id,
     questionId: row.questionId,
+    questionVersionId: row.questionVersionId ?? null,
     dimension: row.dimension,
     tag: row.tag,
     description: row.description,
@@ -517,6 +529,10 @@ export interface QueryQuestionsFilters {
   targetCount?: number;
   limit?: number;
   offset?: number;
+  detailLevel?: AgentDetailTier;
+  includeResponses?: boolean;
+  includeAnswerAnalysis?: boolean;
+  includeVersionHistory?: boolean;
 }
 
 export interface UnverifiedQuestionItem {
@@ -527,8 +543,9 @@ export interface UnverifiedQuestionItem {
   stemText: string | null;
   appearances: QuestionSourceAppearanceDto[];
   annotations: QuestionAnnotationDto[];
-  reason: "missing_prerequisite_verification";
+  reason: PrerequisiteVerificationReason;
   missingDimensions: string[];
+  contentGaps: ContentGapCode[];
 }
 
 export interface QueryQuestionsShortfall {
@@ -638,6 +655,8 @@ export interface QuestionQueryItem {
       source: AnnotationSource;
       evidence: string | null;
     }>;
+    verificationTier?: PrerequisiteVerificationTier;
+    verificationBasis?: VerificationBasis | null;
     materialAppearances: Array<{
       materialId: string;
       materialTitle: string;
@@ -897,16 +916,39 @@ function buildShortfallReason(
   return `符合硬排除与校验条件的题目共 ${matched} 道，低于目标 ${requested} 道（缺口 ${requested - matched} 道）${detail}`;
 }
 
-export async function queryQuestions(
-  filters: QueryQuestionsFilters = {},
-): Promise<{
+export interface QueryQuestionsFullResult {
   total: number;
+  detailLevel?: "L3";
   items: QuestionQueryItem[];
   questions: QuestionQueryItem[];
   unverifiedQuestions: UnverifiedQuestionItem[];
   shortfall: QueryQuestionsShortfall | null;
   excludedSummary: QueryQuestionsExcludedSummary;
-}> {
+}
+
+export interface QueryQuestionsCompactResult {
+  total: number;
+  detailLevel: "L0" | "L1" | "L2";
+  items: Array<Record<string, unknown>>;
+  questions: Array<Record<string, unknown>>;
+  compactItems: Array<Record<string, unknown>>;
+  unverifiedQuestions: UnverifiedQuestionItem[];
+  shortfall: QueryQuestionsShortfall | null;
+  excludedSummary: QueryQuestionsExcludedSummary;
+}
+
+export async function queryQuestions(
+  filters?: Omit<QueryQuestionsFilters, "detailLevel"> & { detailLevel?: "L3" },
+): Promise<QueryQuestionsFullResult>;
+export async function queryQuestions(
+  filters: QueryQuestionsFilters & { detailLevel: "L0" | "L1" | "L2" },
+): Promise<QueryQuestionsCompactResult>;
+export async function queryQuestions(
+  filters?: QueryQuestionsFilters,
+): Promise<QueryQuestionsFullResult | QueryQuestionsCompactResult>;
+export async function queryQuestions(
+  filters: QueryQuestionsFilters = {},
+): Promise<QueryQuestionsFullResult | QueryQuestionsCompactResult> {
   const classIds = mergeIdList(filters.classId, filters.classIds);
   const studentIds = mergeIdList(filters.studentId, filters.studentIds);
   const sessionIds = mergeIdList(filters.sessionId, filters.sessionIds);
@@ -1074,6 +1116,63 @@ export async function queryQuestions(
     })
     : questions;
 
+  const allDiagramIds = Array.from(
+    new Set(
+      textFilteredQuestions.flatMap((q) => {
+        const cv = q.currentVersionId
+          ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
+          : q.versions.at(-1) ?? null;
+        return cv ? safeParseJson<string[]>(cv.diagramAssetIdsJson, []) : [];
+      }),
+    ),
+  );
+  const [diagramAssetRows, derivAssetRows] = allDiagramIds.length > 0
+    ? await Promise.all([
+      prisma.questionAsset.findMany({
+        where: { id: { in: allDiagramIds } },
+        select: {
+          id: true,
+          assetKind: true,
+          mimeType: true,
+          width: true,
+          height: true,
+          derivedFromAssetId: true,
+        },
+      }),
+      prisma.questionAsset.findMany({
+        where: { derivedFromAssetId: { in: allDiagramIds }, assetKind: "display_derivative" },
+        select: {
+          id: true,
+          assetKind: true,
+          mimeType: true,
+          width: true,
+          height: true,
+          derivedFromAssetId: true,
+        },
+      }),
+    ])
+    : [[], []];
+  const derivBySourceId = new Map<string, string>();
+  for (const d of derivAssetRows) {
+    if (d.derivedFromAssetId) {
+      derivBySourceId.set(d.derivedFromAssetId, d.id);
+    }
+  }
+  const semanticAssetById = new Map<string, SemanticAssetInfo>();
+  for (const row of diagramAssetRows) {
+    const derivId = derivBySourceId.get(row.id) ?? null;
+    semanticAssetById.set(row.id, {
+      id: row.id,
+      assetKind: row.assetKind,
+      mimeType: row.mimeType,
+      width: row.width,
+      height: row.height,
+      derivedFromAssetId: row.derivedFromAssetId,
+      displayDerivativeAssetId: derivId,
+      displayDerivativeReady: Boolean(derivId),
+    });
+  }
+
   const excludedSummary: QueryQuestionsExcludedSummary = {
     byUsage: 0,
     byKnowledgeExclusion: 0,
@@ -1090,13 +1189,19 @@ export async function queryQuestions(
       source: AnnotationSource;
       evidence: string | null;
     }>;
+    verificationTier: PrerequisiteVerificationTier;
+    verificationBasis: VerificationBasis | null;
+    verification: ReturnType<typeof evaluatePrerequisiteVerification>;
+    questionAssets: SemanticAssetInfo[];
   }> = [];
 
   for (const q of textFilteredQuestions) {
     const currentRow = q.currentVersionId
       ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
       : q.versions.at(-1) ?? null;
+    const currentDto = currentRow ? mapVersionDto(currentRow) : null;
     const activeAnnotations = q.annotations;
+    const activeAnnotationDtos = activeAnnotations.map(mapAnnotationDto);
     const matchedTags = requiredTags
       ? requiredTags.filter((req) => activeAnnotations.some((ann) => tagMatches(ann.tag, req)))
       : [];
@@ -1120,21 +1225,25 @@ export async function queryQuestions(
       continue;
     }
 
-    const verificationPool = verificationMode === "teacher_only"
-      ? activeAnnotations.filter((a) => a.source === "teacher")
-      : activeAnnotations;
-    const verifiedPrerequisites = verificationPool
-      .filter((a) => isPrerequisiteDimension(a.dimension))
-      .map((a) => ({
-        tag: a.tag,
-        dimension: a.dimension,
-        source: AnnotationSourceSchema.parse(a.source),
-        evidence: a.evidence,
-      }));
-    const hasVerifiedPrerequisites = verifiedPrerequisites.length > 0;
+    const questionAssets = (currentDto?.diagramAssetIds ?? [])
+      .map((id) => semanticAssetById.get(id))
+      .filter((a): a is SemanticAssetInfo => Boolean(a));
+    const evalResult = evaluatePrerequisiteVerification({
+      currentVersion: currentDto,
+      annotations: activeAnnotationDtos,
+      assets: questionAssets,
+      verificationMode,
+    });
+    const hasBlockingContentGap = evalResult.contentGaps.some((g) =>
+      g === "unresolved_formula" || g === "unverified_critical_diagram" || g === "unreadable_diagram",
+    );
 
-    if (requireVerifiedPrerequisites && !hasVerifiedPrerequisites) {
-      if (matchesAllRequiredTags || questionTextOrTagsOverlap(activeAnnotations, currentRow, requiredTags)) {
+    if (requireVerifiedPrerequisites && !evalResult.eligible) {
+      if (
+        matchesAllRequiredTags
+        || questionTextOrTagsOverlap(activeAnnotations, currentRow, requiredTags)
+        || (Boolean(materialIds) && hasBlockingContentGap)
+      ) {
         excludedSummary.unverified += 1;
         unverifiedQuestions.push({
           questionId: q.id,
@@ -1143,9 +1252,10 @@ export async function queryQuestions(
           currentVersionId: q.currentVersionId,
           stemText: currentRow?.stemText ?? null,
           appearances: q.appearances.map(mapAppearanceDto),
-          annotations: activeAnnotations.map(mapAnnotationDto),
-          reason: "missing_prerequisite_verification",
-          missingDimensions: ["prerequisite_knowledge"],
+          annotations: activeAnnotationDtos,
+          reason: evalResult.reason ?? "missing_prerequisite_check",
+          missingDimensions: evalResult.missingDimensions,
+          contentGaps: evalResult.contentGaps,
         });
       }
       continue;
@@ -1155,7 +1265,28 @@ export async function queryQuestions(
       continue;
     }
 
-    qualifiedQuestions.push({ row: q, matchedTags, verifiedPrerequisites });
+    const fallbackPrerequisites = evalResult.verifiedPrerequisites.length > 0
+      ? evalResult.verifiedPrerequisites
+      : (verificationMode === "teacher_only"
+        ? activeAnnotations.filter((a) => a.source === "teacher")
+        : activeAnnotations)
+        .filter((a) => isPrerequisiteDimension(a.dimension))
+        .map((a) => ({
+          tag: a.tag,
+          dimension: a.dimension,
+          source: AnnotationSourceSchema.parse(a.source),
+          evidence: a.evidence,
+        }));
+
+    qualifiedQuestions.push({
+      row: q,
+      matchedTags,
+      verifiedPrerequisites: fallbackPrerequisites,
+      verificationTier: evalResult.tier,
+      verificationBasis: evalResult.verificationBasis,
+      verification: evalResult,
+      questionAssets,
+    });
   }
 
   const offset = Math.max(0, filters.offset ?? 0);
@@ -1164,7 +1295,63 @@ export async function queryQuestions(
     : Math.min(200, Math.max(1, filters.limit ?? 50));
   const paged = qualifiedQuestions.slice(offset, offset + limit);
 
-  const items: QuestionQueryItem[] = paged.map(({ row: q, matchedTags, verifiedPrerequisites }) => {
+  const shortfall: QueryQuestionsShortfall | null = filters.targetCount !== undefined
+    && qualifiedQuestions.length < filters.targetCount
+    ? {
+      requested: filters.targetCount,
+      matched: qualifiedQuestions.length,
+      gap: filters.targetCount - qualifiedQuestions.length,
+      reason: buildShortfallReason(excludedSummary, qualifiedQuestions.length, filters.targetCount),
+    }
+    : null;
+
+  if (filters.detailLevel === "L0" || filters.detailLevel === "L1" || filters.detailLevel === "L2") {
+    const compactItems = paged.map(({ row: q, matchedTags, verification, questionAssets }) => {
+      const currentRow = q.currentVersionId
+        ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
+        : q.versions.at(-1) ?? null;
+      const scopeResponses = filters.includeResponses
+        ? q.responses.map((r) => buildResponseView(r, q.currentVersionId))
+        : undefined;
+      return projectQuestionForAgent({
+        tier: filters.detailLevel!,
+        questionId: q.id,
+        subject: q.subject,
+        level: q.level,
+        currentVersion: currentRow ? mapVersionDto(currentRow) : null,
+        versions: filters.includeVersionHistory ? q.versions.map(mapVersionDto) : undefined,
+        appearances: q.appearances.map(mapAppearanceDto),
+        annotations: q.annotations.map(mapAnnotationDto),
+        assets: questionAssets,
+        responses: scopeResponses,
+        verification,
+        matchedTags,
+        usageCount: q._count.usageRecords,
+        includeAnswerAnalysis: filters.includeAnswerAnalysis,
+        includeResponses: filters.includeResponses,
+        includeVersionHistory: filters.includeVersionHistory,
+      });
+    });
+
+    return {
+      total: qualifiedQuestions.length,
+      detailLevel: filters.detailLevel,
+      items: compactItems,
+      questions: compactItems,
+      compactItems,
+      unverifiedQuestions,
+      shortfall,
+      excludedSummary,
+    };
+  }
+
+  const items: QuestionQueryItem[] = paged.map(({
+    row: q,
+    matchedTags,
+    verifiedPrerequisites,
+    verificationTier,
+    verificationBasis,
+  }) => {
     const currentRow = q.currentVersionId
       ? q.versions.find((v) => v.id === q.currentVersionId) ?? null
       : q.versions.at(-1) ?? null;
@@ -1212,6 +1399,8 @@ export async function queryQuestions(
       selectionEvidence: {
         matchedTags,
         verifiedPrerequisites,
+        verificationTier,
+        verificationBasis,
         materialAppearances: appearances.map((a) => ({
           materialId: a.materialId,
           materialTitle: a.materialTitle,
@@ -1225,18 +1414,9 @@ export async function queryQuestions(
     };
   });
 
-  const shortfall: QueryQuestionsShortfall | null = filters.targetCount !== undefined
-    && qualifiedQuestions.length < filters.targetCount
-    ? {
-      requested: filters.targetCount,
-      matched: qualifiedQuestions.length,
-      gap: filters.targetCount - qualifiedQuestions.length,
-      reason: buildShortfallReason(excludedSummary, qualifiedQuestions.length, filters.targetCount),
-    }
-    : null;
-
   return {
     total: qualifiedQuestions.length,
+    ...(filters.detailLevel === "L3" ? { detailLevel: "L3" as const } : {}),
     items,
     questions: items,
     unverifiedQuestions,
@@ -1281,7 +1461,34 @@ export interface QuestionDetailView {
   updatedAt: string;
 }
 
-export async function getQuestionDetail(questionId: string): Promise<QuestionDetailView> {
+export interface GetQuestionDetailOptions {
+  detailLevel?: AgentDetailTier;
+  includeResponses?: boolean;
+  includeAnswerAnalysis?: boolean;
+  includeVersionHistory?: boolean;
+}
+
+export interface CompactQuestionDetailView {
+  detailLevel: "L0" | "L1" | "L2";
+  projection: Record<string, unknown>;
+}
+
+export async function getQuestionDetail(
+  questionId: string,
+  options?: Omit<GetQuestionDetailOptions, "detailLevel"> & { detailLevel?: "L3" },
+): Promise<QuestionDetailView>;
+export async function getQuestionDetail(
+  questionId: string,
+  options: GetQuestionDetailOptions & { detailLevel: "L0" | "L1" | "L2" },
+): Promise<CompactQuestionDetailView>;
+export async function getQuestionDetail(
+  questionId: string,
+  options?: GetQuestionDetailOptions,
+): Promise<QuestionDetailView | CompactQuestionDetailView>;
+export async function getQuestionDetail(
+  questionId: string,
+  options: GetQuestionDetailOptions = {},
+): Promise<QuestionDetailView | CompactQuestionDetailView> {
   const question = await prisma.question.findUnique({
     where: { id: questionId },
     include: {
@@ -1341,7 +1548,12 @@ export async function getQuestionDetail(questionId: string): Promise<QuestionDet
   const assetIds = Array.from(assetIdSet);
   const rawAssets = assetIds.length > 0
     ? await prisma.questionAsset.findMany({
-      where: { id: { in: assetIds } },
+      where: {
+        OR: [
+          { id: { in: assetIds } },
+          { derivedFromAssetId: { in: assetIds }, assetKind: "display_derivative" },
+        ],
+      },
       select: {
         id: true,
         assetKind: true,
@@ -1350,10 +1562,41 @@ export async function getQuestionDetail(questionId: string): Promise<QuestionDet
         width: true,
         height: true,
         sha256: true,
+        derivedFromAssetId: true,
+        derivationMetaJson: true,
         createdAt: true,
       },
     })
     : [];
+
+  const appearances = question.appearances.map(mapAppearanceDto);
+  const assetDtos = rawAssets.map(toQuestionAssetDto);
+
+  if (options.detailLevel === "L0" || options.detailLevel === "L1" || options.detailLevel === "L2") {
+    const compactResponses = options.includeResponses
+      ? question.responses.map((row) => buildResponseView(row, question.currentVersionId))
+      : undefined;
+    const projection = projectQuestionForAgent({
+      tier: options.detailLevel,
+      questionId: question.id,
+      subject: question.subject,
+      level: question.level,
+      currentVersion,
+      versions: options.includeVersionHistory ? versions : undefined,
+      appearances,
+      annotations,
+      assets: assetDtos,
+      responses: compactResponses,
+      usageCount: question._count.usageRecords,
+      includeAnswerAnalysis: options.includeAnswerAnalysis,
+      includeResponses: options.includeResponses,
+      includeVersionHistory: options.includeVersionHistory,
+    });
+    return {
+      detailLevel: options.detailLevel,
+      projection,
+    };
+  }
 
   const responses: QuestionDetailResponseItem[] = question.responses.map((row) => {
     const view = buildResponseView(row, question.currentVersionId);
@@ -1383,7 +1626,7 @@ export async function getQuestionDetail(questionId: string): Promise<QuestionDet
     analysisStatus: QuestionAnalysisStatusSchema.parse(question.analysisStatus),
     currentVersion,
     versions,
-    appearances: question.appearances.map(mapAppearanceDto),
+    appearances,
     annotations,
     annotationsBySource: {
       ai: annotations.filter((a) => a.source === "ai"),
@@ -1391,7 +1634,7 @@ export async function getQuestionDetail(questionId: string): Promise<QuestionDet
       classroom: annotations.filter((a) => a.source === "classroom"),
     },
     responses,
-    assets: rawAssets.map(toQuestionAssetDto),
+    assets: assetDtos,
     assetIds,
     actualUsageCount: question._count.usageRecords,
     activeShortlistCount: question._count.shortlistItems,

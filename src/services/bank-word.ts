@@ -3,6 +3,9 @@ import path from "node:path";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import {
+  ensureBmpDisplayDerivative,
+  findDisplayDerivativeForAsset,
+  isBmpMimeType,
   QuestionAssetFileMissingError,
   QuestionAssetNotFoundError,
   readQuestionAsset,
@@ -28,6 +31,21 @@ async function loadQuestionImageAsset(assetId: string): Promise<Buffer> {
       !asset.mimeType.startsWith("image/")
     ) {
       throw new ServiceError(`缺少或无效的题图资产: ${assetId}`, 400);
+    }
+    if (isBmpMimeType(asset.mimeType)) {
+      const existingDeriv = await findDisplayDerivativeForAsset(assetId);
+      if (existingDeriv) {
+        return existingDeriv.buffer;
+      }
+      const derivResult = await ensureBmpDisplayDerivative(assetId);
+      if (derivResult.status !== "ready") {
+        throw new ServiceError(
+          `BMP 题图转换失败，无法导出: ${assetId} (${derivResult.reason})`,
+          400,
+        );
+      }
+      const loaded = await readQuestionAsset(derivResult.derivativeAsset.id);
+      return loaded.buffer;
     }
     return buffer;
   } catch (error) {

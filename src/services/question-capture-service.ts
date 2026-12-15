@@ -283,6 +283,7 @@ export function toQuestionAppearanceDto(row: {
 export function toQuestionAnnotationDto(row: {
   id: string;
   questionId: string;
+  questionVersionId?: string | null;
   dimension: string;
   tag: string;
   description: string | null;
@@ -296,6 +297,7 @@ export function toQuestionAnnotationDto(row: {
   return {
     id: row.id,
     questionId: row.questionId,
+    questionVersionId: row.questionVersionId ?? null,
     dimension: row.dimension,
     tag: row.tag,
     description: row.description,
@@ -902,8 +904,14 @@ export async function reviseQuestionVersion(
   return { question: detail, version };
 }
 
+const VERSION_BOUND_ANNOTATION_DIMENSIONS = new Set([
+  "prerequisite_check",
+  "image_semantics",
+]);
+
 export interface AddQuestionAnnotationInput {
   questionId: string;
+  questionVersionId?: string | null;
   dimension: string;
   tag: string;
   description?: string | null;
@@ -921,8 +929,32 @@ export async function addQuestionAnnotation(input: AddQuestionAnnotationInput): 
     throw new ServiceError("标注维度和标签不能为空", 400);
   }
   const created = await prisma.$transaction(async (tx) => {
-    const question = await tx.question.findUnique({ where: { id: input.questionId }, select: { id: true } });
+    const question = await tx.question.findUnique({
+      where: { id: input.questionId },
+      select: { id: true, currentVersionId: true },
+    });
     if (!question) throw new ServiceError(`题目不存在: ${input.questionId}`, 404);
+
+    let resolvedVersionId: string | null;
+    if (input.questionVersionId !== undefined) {
+      if (input.questionVersionId) {
+        const version = await tx.questionVersion.findFirst({
+          where: { id: input.questionVersionId, questionId: input.questionId },
+          select: { id: true },
+        });
+        if (!version) {
+          throw new ServiceError("目标题目版本不存在或不属于该题目", 400);
+        }
+        resolvedVersionId = version.id;
+      } else {
+        resolvedVersionId = null;
+      }
+    } else {
+      resolvedVersionId = VERSION_BOUND_ANNOTATION_DIMENSIONS.has(dimension)
+        ? (question.currentVersionId ?? null)
+        : null;
+    }
+
     if (input.supersedesId) {
       const target = await tx.questionAnnotation.findUnique({ where: { id: input.supersedesId } });
       if (!target || target.questionId !== input.questionId) {
@@ -936,6 +968,7 @@ export async function addQuestionAnnotation(input: AddQuestionAnnotationInput): 
     return tx.questionAnnotation.create({
       data: {
         questionId: input.questionId,
+        questionVersionId: resolvedVersionId,
         dimension,
         tag,
         description: input.description?.trim() || null,
@@ -952,6 +985,7 @@ export async function addQuestionAnnotation(input: AddQuestionAnnotationInput): 
 
 export interface BatchAnnotateQuestionItemInput {
   questionId: string;
+  questionVersionId?: string | null;
   dimension: string;
   tag: string;
   description?: string | null;
@@ -999,12 +1033,35 @@ export async function batchAnnotateQuestions(
     const uniqueQuestionIds = Array.from(new Set(items.map((item) => item.questionId)));
     const foundQuestions = await tx.question.findMany({
       where: { id: { in: uniqueQuestionIds } },
-      select: { id: true },
+      select: { id: true, currentVersionId: true },
     });
-    const foundSet = new Set(foundQuestions.map((q) => q.id));
+    const currentVersionByQuestion = new Map(foundQuestions.map((q) => [q.id, q.currentVersionId ?? null]));
     for (const qid of uniqueQuestionIds) {
-      if (!foundSet.has(qid)) {
+      if (!currentVersionByQuestion.has(qid)) {
         throw new ServiceError(`题目不存在: ${qid}`, 404);
+      }
+    }
+
+    const explicitVersionIds = Array.from(
+      new Set(
+        items
+          .map((item) => item.questionVersionId)
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+      ),
+    );
+    const versionOwnerById = new Map<string, string>();
+    if (explicitVersionIds.length > 0) {
+      const versionRows = await tx.questionVersion.findMany({
+        where: { id: { in: explicitVersionIds } },
+        select: { id: true, questionId: true },
+      });
+      for (const vr of versionRows) {
+        versionOwnerById.set(vr.id, vr.questionId);
+      }
+      for (const item of items) {
+        if (item.questionVersionId && versionOwnerById.get(item.questionVersionId) !== item.questionId) {
+          throw new ServiceError("目标题目版本不存在或不属于该题目", 400);
+        }
       }
     }
 
@@ -1028,13 +1085,20 @@ export async function batchAnnotateQuestions(
       const normEvidence = item.evidence != null && item.evidence.trim() !== "" ? item.evidence.trim() : null;
       const normDescription = item.description != null && item.description.trim() !== "" ? item.description.trim() : null;
       const normTargetPart = item.targetPart != null && item.targetPart.trim() !== "" ? item.targetPart.trim() : null;
+      const resolvedVersionId = item.questionVersionId !== undefined
+        ? (item.questionVersionId || null)
+        : (VERSION_BOUND_ANNOTATION_DIMENSIONS.has(dim)
+          ? (currentVersionByQuestion.get(item.questionId) ?? null)
+          : null);
 
       const currentActive = byQuestion.get(item.questionId) ?? [];
       const teacherLocked = currentActive.find(
         (row) =>
           row.source === "teacher"
           && normalizeAnnotationKey(row.dimension) === normDim
-          && normalizeAnnotationKey(row.tag) === normTag,
+          && normalizeAnnotationKey(row.tag) === normTag
+          && (resolvedVersionId === null || row.questionVersionId === null || row.questionVersionId === resolvedVersionId)
+          && (dim !== "image_semantics" || (row.targetPart ?? null) === normTargetPart),
       );
       if (teacherLocked) {
         results.push({
@@ -1050,6 +1114,8 @@ export async function batchAnnotateQuestions(
           row.source === "ai"
           && normalizeAnnotationKey(row.dimension) === normDim
           && normalizeAnnotationKey(row.tag) === normTag
+          && (row.questionVersionId ?? null) === resolvedVersionId
+          && (dim !== "image_semantics" || (row.targetPart ?? null) === normTargetPart)
           && (row.evidence != null && row.evidence.trim() !== "" ? row.evidence.trim() : null) === normEvidence,
       );
       if (existingAi) {
@@ -1064,6 +1130,7 @@ export async function batchAnnotateQuestions(
       const created = await tx.questionAnnotation.create({
         data: {
           questionId: item.questionId,
+          questionVersionId: resolvedVersionId,
           dimension: dim,
           tag,
           description: normDescription,
@@ -1153,9 +1220,19 @@ export async function confirmQuestionAnnotation(input: ConfirmQuestionAnnotation
       throw new ServiceError("标注状态已变化，请重新读取", 409);
     }
 
+    let resolvedVersionId = old.questionVersionId ?? null;
+    if (!resolvedVersionId && VERSION_BOUND_ANNOTATION_DIMENSIONS.has(old.dimension)) {
+      const question = await tx.question.findUnique({
+        where: { id: old.questionId },
+        select: { currentVersionId: true },
+      });
+      resolvedVersionId = question?.currentVersionId ?? null;
+    }
+
     const created = await tx.questionAnnotation.create({
       data: {
         questionId: old.questionId,
+        questionVersionId: resolvedVersionId,
         dimension: old.dimension,
         tag: nextTag,
         description: nextDescription,

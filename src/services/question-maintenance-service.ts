@@ -734,12 +734,18 @@ export async function getQuestionLineage(questionId: string): Promise<QuestionLi
   };
 }
 
+const VERSION_BOUND_ANNOTATION_DIMENSIONS = new Set([
+  "prerequisite_check",
+  "image_semantics",
+]);
+
 export interface BatchEditAnnotationAddItem {
   dimension: string;
   tag: string;
   description?: string | null;
   evidence?: string | null;
   targetPart?: string | null;
+  questionVersionId?: string | null;
 }
 
 export interface BatchEditAnnotationDeactivateRule {
@@ -749,6 +755,7 @@ export interface BatchEditAnnotationDeactivateRule {
 
 export interface BatchEditQuestionAnnotationsInput {
   questionIds: string[];
+  questionVersionId?: string | null;
   addAnnotations?: BatchEditAnnotationAddItem[];
   deactivateTags?: BatchEditAnnotationDeactivateRule[];
   source?: AnnotationSource;
@@ -803,12 +810,31 @@ export async function batchEditQuestionAnnotations(
   const receipts = await prisma.$transaction(async (tx) => {
     const foundQuestions = await tx.question.findMany({
       where: { id: { in: uniqueQuestionIds } },
-      select: { id: true },
+      select: { id: true, currentVersionId: true },
     });
-    const foundSet = new Set(foundQuestions.map((q) => q.id));
+    const currentVersionByQuestion = new Map(foundQuestions.map((q) => [q.id, q.currentVersionId ?? null]));
     for (const qid of uniqueQuestionIds) {
-      if (!foundSet.has(qid)) {
+      if (!currentVersionByQuestion.has(qid)) {
         throw new ServiceError(`题目不存在: ${qid}`, 404);
+      }
+    }
+
+    const explicitVersionIds = Array.from(
+      new Set([
+        ...(input.questionVersionId ? [input.questionVersionId] : []),
+        ...addList
+          .map((item) => item.questionVersionId)
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0),
+      ]),
+    );
+    const versionOwnerById = new Map<string, string>();
+    if (explicitVersionIds.length > 0) {
+      const versionRows = await tx.questionVersion.findMany({
+        where: { id: { in: explicitVersionIds } },
+        select: { id: true, questionId: true },
+      });
+      for (const vr of versionRows) {
+        versionOwnerById.set(vr.id, vr.questionId);
       }
     }
 
@@ -869,13 +895,33 @@ export async function batchEditQuestionAnnotations(
         const normEvidence = item.evidence != null && item.evidence.trim() !== "" ? item.evidence.trim() : null;
         const normDescription = item.description != null && item.description.trim() !== "" ? item.description.trim() : null;
         const normTargetPart = item.targetPart != null && item.targetPart.trim() !== "" ? item.targetPart.trim() : null;
+        const requestedVersionId = item.questionVersionId !== undefined
+          ? item.questionVersionId
+          : input.questionVersionId;
+        let resolvedVersionId: string | null;
+        if (requestedVersionId !== undefined) {
+          if (requestedVersionId) {
+            if (versionOwnerById.get(requestedVersionId) !== qid) {
+              throw new ServiceError("目标题目版本不存在或不属于该题目", 400);
+            }
+            resolvedVersionId = requestedVersionId;
+          } else {
+            resolvedVersionId = null;
+          }
+        } else {
+          resolvedVersionId = VERSION_BOUND_ANNOTATION_DIMENSIONS.has(dim)
+            ? (currentVersionByQuestion.get(qid) ?? null)
+            : null;
+        }
 
         if (source !== "teacher") {
           const teacherLocked = currentActive.find(
             (row) =>
               row.source === "teacher"
               && normalizeAnnotationKey(row.dimension) === normDim
-              && normalizeAnnotationKey(row.tag) === normTag,
+              && normalizeAnnotationKey(row.tag) === normTag
+              && (resolvedVersionId === null || row.questionVersionId === null || row.questionVersionId === resolvedVersionId)
+              && (dim !== "image_semantics" || (row.targetPart ?? null) === normTargetPart),
           );
           if (teacherLocked) {
             protectedTeacherSkippedCount += 1;
@@ -889,6 +935,8 @@ export async function batchEditQuestionAnnotations(
             row.source === source
             && normalizeAnnotationKey(row.dimension) === normDim
             && normalizeAnnotationKey(row.tag) === normTag
+            && (row.questionVersionId ?? null) === resolvedVersionId
+            && (dim !== "image_semantics" || (row.targetPart ?? null) === normTargetPart)
             && (row.evidence != null && row.evidence.trim() !== "" ? row.evidence.trim() : null) === normEvidence,
         );
         if (identicalExisting) {
@@ -899,6 +947,7 @@ export async function batchEditQuestionAnnotations(
         const created = await tx.questionAnnotation.create({
           data: {
             questionId: qid,
+            questionVersionId: resolvedVersionId,
             dimension: dim,
             tag,
             description: normDescription,

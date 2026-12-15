@@ -7,6 +7,23 @@ export const DEFAULT_ANNOTATION_DIMENSIONS = [
   "context_familiarity",
 ] as const;
 
+export const EXTENDED_ANNOTATION_DIMENSIONS = [
+  ...DEFAULT_ANNOTATION_DIMENSIONS,
+  "prerequisite_check",
+  "image_semantics",
+] as const;
+
+export const PREREQUISITE_CHECK_TAGS = [
+  "checked_with_prerequisites",
+  "checked_none",
+] as const;
+
+export const IMAGE_SEMANTICS_TAGS = [
+  "verified_diagram",
+  "decorative_diagram",
+  "unreadable_diagram",
+] as const;
+
 export type DefaultAnnotationDimension = (typeof DEFAULT_ANNOTATION_DIMENSIONS)[number];
 
 export interface QuestionPromptSource {

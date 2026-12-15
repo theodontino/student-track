@@ -7,6 +7,7 @@ export const QuestionAssetKindSchema = z.enum([
   "page_raster",
   "question_crop",
   "diagram_crop",
+  "display_derivative",
   "response_crop",
 ]);
 export type QuestionAssetKind = z.infer<typeof QuestionAssetKindSchema>;
@@ -112,6 +113,8 @@ export const QuestionAssetDtoSchema = z.object({
   width: z.number().int().positive().nullable(),
   height: z.number().int().positive().nullable(),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  derivedFromAssetId: nonEmptyId.nullable().optional(),
+  derivationMeta: z.record(z.string(), z.unknown()).nullable().optional(),
   createdAt: z.string(),
 }).strict();
 export type QuestionAssetDto = z.infer<typeof QuestionAssetDtoSchema>;
@@ -162,6 +165,7 @@ export type QuestionSourceAppearanceDto = z.infer<typeof QuestionSourceAppearanc
 export const QuestionAnnotationDtoSchema = z.object({
   id: nonEmptyId,
   questionId: nonEmptyId,
+  questionVersionId: nonEmptyId.nullable().optional(),
   dimension: z.string(),
   tag: z.string(),
   description: z.string().nullable(),

@@ -85,7 +85,7 @@ async function seedQuestion(materialId: string, questionNo: string, stemText: st
       createdBy: "teacher",
     },
   });
-  await prisma.question.update({ where: { id: q.id }, data: { currentVersionId: v.id } });
+  const updatedQ = await prisma.question.update({ where: { id: q.id }, data: { currentVersionId: v.id } });
   await prisma.questionSourceAppearance.create({
     data: {
       materialId,
@@ -98,7 +98,7 @@ async function seedQuestion(materialId: string, questionNo: string, stemText: st
     },
   });
   cleanup.questionIds.push(q.id);
-  return q;
+  return updatedQ;
 }
 
 describe("M2.1 hard-exclusion search, annotation lifecycle, and shortlist ordering", () => {
@@ -136,10 +136,15 @@ describe("M2.1 hard-exclusion search, annotation lifecycle, and shortlist orderi
           { questionId: q.id, dimension: "capability", tag: "价态推导", source: "teacher" },
         ]),
         { questionId: q1.id, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "ai" },
+        { questionId: q1.id, questionVersionId: q1.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "ai" },
         { questionId: q2.id, dimension: "prerequisite_knowledge", tag: "离子反应", source: "teacher" },
+        { questionId: q2.id, questionVersionId: q2.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" },
         { questionId: qUsed.id, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "teacher" },
+        { questionId: qUsed.id, questionVersionId: qUsed.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" },
         { questionId: qElectro.id, dimension: "prerequisite_knowledge", tag: "电化学", source: "teacher" },
+        { questionId: qElectro.id, questionVersionId: qElectro.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" },
         { questionId: qOutside.id, dimension: "prerequisite_knowledge", tag: "氧化还原", source: "teacher" },
+        { questionId: qOutside.id, questionVersionId: qOutside.currentVersionId, dimension: "prerequisite_check", tag: "checked_with_prerequisites", source: "teacher" },
       ],
     });
 
@@ -183,7 +188,7 @@ describe("M2.1 hard-exclusion search, annotation lifecycle, and shortlist orderi
     expect(payload.unverifiedQuestions).toHaveLength(1);
     expect(payload.unverifiedQuestions[0]).toMatchObject({
       questionId: qUnverified.id,
-      reason: "missing_prerequisite_verification",
+      reason: "missing_prerequisite_check",
     });
     expect(payload.shortfall).toMatchObject({ requested: 3, matched: 2, gap: 1 });
     expect(payload.excludedSummary).toEqual({

@@ -24,6 +24,7 @@ const SHAREABLE_ASSET_KINDS = new Set([
   "source_material",
   "question_crop",
   "diagram_crop",
+  "display_derivative",
 ]);
 
 const NON_STUDENT_ASSET_KINDS = new Set([
@@ -31,6 +32,7 @@ const NON_STUDENT_ASSET_KINDS = new Set([
   "page_raster",
   "question_crop",
   "diagram_crop",
+  "display_derivative",
 ]);
 
 const STUDENT_ASSET_KINDS = new Set(["response_crop"]);
@@ -88,6 +90,8 @@ const RecordsSchema = z.object({
     height: z.number().int().positive().nullable(),
     sha256: sha256Schema,
     relativeLocator: z.string().min(1),
+    derivedFromAssetId: z.string().min(1).nullable().optional(),
+    derivationMetaJson: z.string().nullable().optional(),
     createdAt: isoDateSchema,
   })),
   sourceMaterials: z.array(z.object({
@@ -148,6 +152,7 @@ const RecordsSchema = z.object({
   questionAnnotations: z.array(z.object({
     id: z.string().min(1),
     questionId: z.string().min(1),
+    questionVersionId: z.string().min(1).nullable().optional(),
     dimension: z.string(),
     tag: z.string(),
     description: z.string().nullable(),
@@ -708,6 +713,19 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
     if (v.originalImageAssetId) questionAssetIds.add(v.originalImageAssetId);
     for (const assetId of parseDiagramAssetIds(v.diagramAssetIdsJson)) questionAssetIds.add(assetId);
   }
+  const initialQuestionAssetIds = Array.from(questionAssetIds);
+  if (initialQuestionAssetIds.length > 0) {
+    const derivedAssets = await db.questionAsset.findMany({
+      where: {
+        derivedFromAssetId: { in: initialQuestionAssetIds },
+        assetKind: "display_derivative",
+      },
+      select: { id: true },
+    });
+    for (const d of derivedAssets) {
+      questionAssetIds.add(d.id);
+    }
+  }
 
   let semesters: QuestionBankBundleRecords["semesters"] = [];
   let classes: QuestionBankBundleRecords["classes"] = [];
@@ -948,6 +966,8 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
       height: a.height,
       sha256: a.sha256,
       relativeLocator: a.relativeLocator,
+      derivedFromAssetId: a.derivedFromAssetId ?? null,
+      derivationMetaJson: a.derivationMetaJson ?? null,
       createdAt: a.createdAt.toISOString(),
     })),
     sourceMaterials: sourceMaterials.map((m) => ({
@@ -1008,6 +1028,7 @@ export async function exportQuestionBankBundle(input: ExportBundleInput): Promis
     questionAnnotations: annotations.map((a) => ({
       id: a.id,
       questionId: a.questionId,
+      questionVersionId: a.questionVersionId ?? null,
       dimension: a.dimension,
       tag: a.tag,
       description: a.description,
@@ -1380,8 +1401,13 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
   }
 
   await db.$transaction(async (tx) => {
+    const orderedAssets = sortTopologically(
+      records.assets,
+      (a) => a.derivedFromAssetId,
+      "Cycle detected in QuestionAsset.derivedFromAssetId",
+    );
     const assetIdMap = new Map<string, string>();
-    for (const a of records.assets) {
+    for (const a of orderedAssets) {
       const existing = await tx.questionAsset.findFirst({
         where: { OR: [{ id: a.id }, { sha256: a.sha256 }] },
       });
@@ -1398,6 +1424,10 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
             height: a.height,
             sha256: a.sha256,
             relativeLocator: destRelativeLocatorByAssetId.get(a.id) ?? a.relativeLocator,
+            derivedFromAssetId: a.derivedFromAssetId
+              ? (assetIdMap.get(a.derivedFromAssetId) ?? a.derivedFromAssetId)
+              : null,
+            derivationMetaJson: a.derivationMetaJson ?? null,
             createdAt: new Date(a.createdAt),
           },
         });
@@ -1545,6 +1575,9 @@ export async function restoreQuestionBankBundle(input: RestoreBundleInput): Prom
           data: {
             id: ann.id,
             questionId: questionIdMap.get(ann.questionId) ?? ann.questionId,
+            questionVersionId: ann.questionVersionId
+              ? (versionIdMap.get(ann.questionVersionId) ?? ann.questionVersionId)
+              : null,
             dimension: ann.dimension,
             tag: ann.tag,
             description: ann.description,

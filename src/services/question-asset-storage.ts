@@ -1,6 +1,9 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import sharp from "sharp";
 import {
   QuestionAssetKindSchema,
@@ -23,9 +26,18 @@ const MIME_EXTENSIONS: Record<string, string> = {
   "image/jpg": "jpg",
   "image/webp": "webp",
   "image/svg+xml": "svg",
+  "image/bmp": "bmp",
+  "image/x-ms-bmp": "bmp",
   "application/json": "json",
   "text/plain": "txt",
 };
+
+const execFileAsync = promisify(execFile);
+
+export function isBmpMimeType(mimeType: string): boolean {
+  const normalized = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return normalized === "image/bmp" || normalized === "image/x-ms-bmp";
+}
 
 const PROBEABLE_IMAGE_MIMES = new Set([
   "image/png",
@@ -133,6 +145,22 @@ async function probeImageDimensions(
   }
 }
 
+function parseDerivationMeta(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (/path|locator|dir|file/i.test(key)) continue;
+      sanitized[key] = value;
+    }
+    return sanitized;
+  } catch {
+    return null;
+  }
+}
+
 export function toQuestionAssetDto(record: {
   id: string;
   assetKind: string;
@@ -141,6 +169,8 @@ export function toQuestionAssetDto(record: {
   width: number | null;
   height: number | null;
   sha256: string;
+  derivedFromAssetId?: string | null;
+  derivationMetaJson?: string | null;
   createdAt: Date;
 }): QuestionAssetDto {
   return {
@@ -151,6 +181,8 @@ export function toQuestionAssetDto(record: {
     width: record.width,
     height: record.height,
     sha256: record.sha256,
+    derivedFromAssetId: record.derivedFromAssetId ?? null,
+    derivationMeta: parseDerivationMeta(record.derivationMetaJson),
     createdAt: record.createdAt.toISOString(),
   };
 }
@@ -295,4 +327,256 @@ export async function stitchVertical(
     width: totalWidth,
     height: totalHeight,
   });
+}
+
+export type BmpDisplayDerivativeResult =
+  | {
+      status: "ready";
+      sourceAssetId: string;
+      sourceSha256: string;
+      derivativeAsset: QuestionAssetDto;
+      converter: string;
+      created: boolean;
+    }
+  | {
+      status: "missing";
+      sourceAssetId: string;
+      sourceSha256: string | null;
+      reason: string;
+    };
+
+async function normalizePngBuffer(
+  rawPng: Buffer,
+): Promise<{ buffer: Buffer; width: number; height: number }> {
+  const canonical = await sharp(rawPng, { limitInputPixels: MAX_INPUT_PIXELS })
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+  const meta = await sharp(canonical, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
+  if (!meta.width || !meta.height || meta.width < 1 || meta.height < 1) {
+    throw new Error("Converted PNG lacks valid dimensions");
+  }
+  return { buffer: canonical, width: meta.width, height: meta.height };
+}
+
+async function convertBmpViaSips(inPath: string, outPath: string): Promise<Buffer> {
+  await execFileAsync(
+    "/usr/bin/sips",
+    ["-s", "format", "png", inPath, "--out", outPath],
+    { timeout: 15_000 },
+  );
+  return fs.readFile(outPath);
+}
+
+async function convertBmpViaPythonPil(inPath: string, outPath: string): Promise<Buffer> {
+  const pyScript = [
+    "import sys",
+    "from PIL import Image",
+    "with Image.open(sys.argv[1]) as im:",
+    "    im.save(sys.argv[2], format='PNG')",
+  ].join("\n");
+  await execFileAsync("python3", ["-c", pyScript, inPath, outPath], { timeout: 15_000 });
+  return fs.readFile(outPath);
+}
+
+async function convertBmpBufferToPng(
+  bmpBuffer: Buffer,
+): Promise<{ buffer: Buffer; width: number; height: number; converter: string }> {
+  if (bmpBuffer.byteLength < 14 || bmpBuffer.subarray(0, 2).toString("ascii") !== "BM") {
+    throw new Error("invalid_bmp_header");
+  }
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "st-bmp-conv-"));
+  const inPath = path.join(tmpDir, "source.bmp");
+  const outPath = path.join(tmpDir, "converted.png");
+  try {
+    await fs.writeFile(inPath, bmpBuffer, { mode: 0o600 });
+    let lastError: unknown = null;
+
+    if (process.platform === "darwin") {
+      try {
+        const sipsPng = await convertBmpViaSips(inPath, outPath);
+        const normalized = await normalizePngBuffer(sipsPng);
+        return { ...normalized, converter: "sips" };
+      } catch (err) {
+        lastError = err;
+        await fs.rm(outPath, { force: true }).catch(() => undefined);
+      }
+    }
+
+    try {
+      const pilPng = await convertBmpViaPythonPil(inPath, outPath);
+      const normalized = await normalizePngBuffer(pilPng);
+      return { ...normalized, converter: "pillow" };
+    } catch (err) {
+      lastError = err;
+    }
+
+    const reason = lastError instanceof Error ? lastError.message : "bmp_conversion_failed";
+    throw new Error(reason);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export async function findDisplayDerivativeForAsset(
+  sourceAssetId: string,
+): Promise<{ asset: QuestionAssetDto; buffer: Buffer } | null> {
+  const derivative = await prisma.questionAsset.findFirst({
+    where: { derivedFromAssetId: sourceAssetId, assetKind: "display_derivative" },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!derivative) return null;
+
+  try {
+    const { asset, buffer } = await readQuestionAsset(derivative.id);
+    if (sha256Hex(buffer) !== asset.sha256) {
+      return null;
+    }
+    return { asset, buffer };
+  } catch (error) {
+    if (error instanceof QuestionAssetNotFoundError || error instanceof QuestionAssetFileMissingError) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function ensureBmpDisplayDerivative(
+  sourceAssetId: string,
+): Promise<BmpDisplayDerivativeResult> {
+  let sourceAsset: QuestionAssetDto;
+  let sourceBuffer: Buffer;
+  try {
+    const loaded = await readQuestionAsset(sourceAssetId);
+    sourceAsset = loaded.asset;
+    sourceBuffer = loaded.buffer;
+  } catch (error) {
+    if (error instanceof QuestionAssetNotFoundError) {
+      return { status: "missing", sourceAssetId, sourceSha256: null, reason: "source_asset_not_found" };
+    }
+    if (error instanceof QuestionAssetFileMissingError) {
+      const rec = await prisma.questionAsset.findUnique({
+        where: { id: sourceAssetId },
+        select: { sha256: true },
+      });
+      return {
+        status: "missing",
+        sourceAssetId,
+        sourceSha256: rec?.sha256 ?? null,
+        reason: "source_file_missing",
+      };
+    }
+    throw error;
+  }
+
+  if (sha256Hex(sourceBuffer) !== sourceAsset.sha256) {
+    return {
+      status: "missing",
+      sourceAssetId,
+      sourceSha256: sourceAsset.sha256,
+      reason: "source_sha256_mismatch",
+    };
+  }
+
+  const existingDeriv = await prisma.questionAsset.findFirst({
+    where: { derivedFromAssetId: sourceAssetId, assetKind: "display_derivative" },
+    orderBy: { createdAt: "desc" },
+  });
+  if (existingDeriv) {
+    const meta = parseDerivationMeta(existingDeriv.derivationMetaJson);
+    if (meta?.sourceSha256 === sourceAsset.sha256) {
+      try {
+        const loaded = await readQuestionAsset(existingDeriv.id);
+        if (sha256Hex(loaded.buffer) === loaded.asset.sha256) {
+          return {
+            status: "ready",
+            sourceAssetId,
+            sourceSha256: sourceAsset.sha256,
+            derivativeAsset: loaded.asset,
+            converter: typeof meta.converter === "string" ? meta.converter : "cached",
+            created: false,
+          };
+        }
+      } catch (error) {
+        if (!(error instanceof QuestionAssetNotFoundError || error instanceof QuestionAssetFileMissingError)) {
+          throw error;
+        }
+      }
+    }
+  }
+
+  let converted: { buffer: Buffer; width: number; height: number; converter: string };
+  try {
+    converted = await convertBmpBufferToPng(sourceBuffer);
+  } catch (error) {
+    return {
+      status: "missing",
+      sourceAssetId,
+      sourceSha256: sourceAsset.sha256,
+      reason: `bmp_conversion_failed: ${error instanceof Error ? error.message : "unknown"}`,
+    };
+  }
+
+  const digest = sha256Hex(converted.buffer);
+  const relativeLocator = path.posix.join(ASSET_SUBDIR, digest.slice(0, 2), `${digest}.png`);
+  const destination = resolveSafeAssetPath(relativeLocator);
+  const derivationMetaJson = JSON.stringify({
+    converter: converted.converter,
+    sourceSha256: sourceAsset.sha256,
+    sourceMimeType: sourceAsset.mimeType,
+    deterministic: true,
+  });
+
+  const existingBySha = await prisma.questionAsset.findUnique({ where: { sha256: digest } });
+  if (existingBySha) {
+    const existingPath = resolveSafeAssetPath(existingBySha.relativeLocator);
+    await writeFileAtomic(existingPath, converted.buffer, digest);
+    if (existingBySha.assetKind === "display_derivative" && !existingBySha.derivedFromAssetId) {
+      const updated = await prisma.questionAsset.update({
+        where: { id: existingBySha.id },
+        data: { derivedFromAssetId: sourceAssetId, derivationMetaJson },
+      });
+      return {
+        status: "ready",
+        sourceAssetId,
+        sourceSha256: sourceAsset.sha256,
+        derivativeAsset: toQuestionAssetDto(updated),
+        converter: converted.converter,
+        created: false,
+      };
+    }
+    return {
+      status: "ready",
+      sourceAssetId,
+      sourceSha256: sourceAsset.sha256,
+      derivativeAsset: toQuestionAssetDto(existingBySha),
+      converter: converted.converter,
+      created: false,
+    };
+  }
+
+  await writeFileAtomic(destination, converted.buffer, digest);
+  const createdRow = await prisma.questionAsset.upsert({
+    where: { sha256: digest },
+    create: {
+      assetKind: "display_derivative",
+      mimeType: "image/png",
+      sizeBytes: converted.buffer.byteLength,
+      width: converted.width,
+      height: converted.height,
+      sha256: digest,
+      relativeLocator,
+      derivedFromAssetId: sourceAssetId,
+      derivationMetaJson,
+    },
+    update: {},
+  });
+
+  return {
+    status: "ready",
+    sourceAssetId,
+    sourceSha256: sourceAsset.sha256,
+    derivativeAsset: toQuestionAssetDto(createdRow),
+    converter: converted.converter,
+    created: true,
+  };
 }
