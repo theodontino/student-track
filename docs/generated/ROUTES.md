@@ -7,6 +7,8 @@
 | `/api/agent/v1` | `GET`, `POST` |
 | `/api/alerts` | `GET` |
 | `/api/attendance` | `GET`, `PUT` |
+| `/api/b4/lesson-prep/preview` | `GET`, `POST` |
+| `/api/b4/reports/query` | `POST` |
 | `/api/class-groups/[id]/lessons` | `POST` |
 | `/api/class-groups/[id]` | `DELETE`, `PUT` |
 | `/api/classes/[id]/restore` | `POST` |
