@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { z } from "zod";
+import {detectStudentAnswerLeakMarkers} from "@/lib/question-bank/paper-parser";
 import { prisma } from "@/lib/prisma";
 import {
   ensureBmpDisplayDerivative,
@@ -21,7 +22,21 @@ const WordTargetSchema = z.object({
 const BankWordTargetsSchema = z.object({
   mode: z.enum(["teacher", "student"]),
   targets: z.array(WordTargetSchema).min(1).max(100),
-});
+  lesson: z.object({
+    title: z.string().trim().min(1),
+    goal: z.string().trim().min(1),
+    walkMinutes: z.number().int().nonnegative().optional(),
+    carryMinutes: z.number().int().nonnegative().optional(),
+    activities: z.array(z.object({
+      role: z.string().trim().min(1),
+      minutes: z.number().int().positive(),
+      instruction: z.string().trim(),
+    })).max(100),
+  }).optional(),
+}).refine(
+  ({ targets, lesson }) => !lesson || targets.length === lesson.activities.length,
+  { message: "教学环节必须与导出题目逐一对应", path: ["lesson", "activities"] },
+);
 
 async function loadQuestionImageAsset(assetId: string): Promise<Buffer> {
   try {
@@ -62,7 +77,7 @@ async function loadQuestionImageAsset(assetId: string): Promise<Buffer> {
 
 /** Export specific question versions (or each question's current version) to Word. */
 export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
-  const { mode, targets } = BankWordTargetsSchema.parse(payload);
+  const { mode, targets, lesson } = BankWordTargetsSchema.parse(payload);
   const items: Record<string, unknown>[] = [];
   let size = 0;
   for (const target of targets) {
@@ -103,7 +118,7 @@ export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
           id === v.originalImageAssetId &&
           !isRequiredDiagram &&
           mode === "student" &&
-          entry
+          (entry || lesson)
         ) {
           continue;
         }
@@ -119,6 +134,10 @@ export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
       const m = text.match(/^([A-Za-z])[.．、]\s*([\s\S]*)$/);
       return { key: m?.[1] || "", text: m?.[2] || text };
     });
+    if(lesson&&mode==="student"){
+      const visible=[lesson.title,stem,...options.map((o:{text:string})=>o.text),raw.q_type||""].join("\n");
+      if(detectStudentAnswerLeakMarkers(visible).length||/【(?:参考答案|答案|解析|教师批注|学生姓名|教师提示)】/.test(visible))throw new ServiceError("学生材料疑含答案或私人批注，请检查题面和标题",400);
+    }
     items.push({
       stem,
       options,
@@ -144,7 +163,9 @@ export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
         ? resolve(Buffer.concat(buffers))
         : reject(Error("Word export failed")),
     );
-    child.stdin.end(JSON.stringify({ mode, items }));
+    // Keep teacher-only lesson fields out of the student renderer entirely.
+    const visibleLesson = lesson && mode === "student" ? { title: lesson.title } : lesson;
+    child.stdin.end(JSON.stringify({ mode, items, lesson: visibleLesson }));
   });
 }
 

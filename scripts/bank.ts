@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { exportLesson } from "../src/services/lesson-plan-service";
 import { readFileSync, writeFileSync } from "node:fs";
 import { libraryList, libraryWrite } from "../src/services/bank-library";
 import { bankWord, exportSessionShortlistWord } from "../src/services/bank-word";
@@ -17,6 +18,12 @@ async function main() {
     );
     return { saved: true };
   }
+  if(op==="lesson-word" && (arg==="teacher"||arg==="student") && text && offset && [6,7].includes(process.argv.length)){
+    const revision=process.argv[6]===undefined?undefined:Number(process.argv[6]);
+    if(revision!==undefined&&(!Number.isSafeInteger(revision)||revision<1))throw Error("invalid revision");
+    writeFileSync(text,await exportLesson(offset,arg,revision),{flag:"wx",mode:0o600});
+    return {saved:true};
+  }
   if (op === "shortlist-word" && arg && text && offset && process.argv.length === 6) {
     if (arg !== "student" && arg !== "teacher") {
       throw Error("mode must be student or teacher");
@@ -29,7 +36,7 @@ async function main() {
     return { saved: true };
   }
   throw Error(
-    "bank ready|pending|materials [query] [offset] / write --apply < edit.json / word student|teacher output.docx id ... / shortlist-word student|teacher output.docx sessionId",
+    "bank ready|pending|materials [query] [offset] / write --apply < edit.json / word student|teacher output.docx id ... / lesson-word student|teacher output.docx sessionId [revision] / shortlist-word student|teacher output.docx sessionId",
   );
 }
 main()

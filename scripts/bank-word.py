@@ -4,6 +4,7 @@ import base64, json, re, sys
 from io import BytesIO
 from typing import Optional
 from docx import Document
+from docx.text.paragraph import Paragraph
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Cm, Mm, Pt, RGBColor
@@ -98,17 +99,56 @@ def _embed_image(par, rel: str, stats: dict) -> None:
     stats["embedded"].add(rel)
 
 
-def _question_block(doc: Document, q: dict, no: int, mode: str, stats: dict) -> None:
+def _lesson_stem(doc, stem, stats):
+    # Convert only rectangular pipe tables with an explicit delimiter row.
+    lines = stem.split("\n")
+    pos = 0
+    while pos < len(lines):
+        end = pos
+        while end < len(lines) and re.fullmatch(r"\s*\|.*\|\s*", lines[end]) and "\\|" not in lines[end]:
+            end += 1
+        rows = [[cell.strip() for cell in row.strip()[1:-1].split("|")] for row in lines[pos:end]]
+        if (len(rows) >= 3 and 1 < len(rows[0]) <= 8
+                and all(len(row) == len(rows[0]) for row in rows)
+                and all(re.fullmatch(r":?-{3,}:?", cell) for cell in rows[1])
+                and not any(IMG_RE.search(row) for row in lines[pos:end])):
+            table = doc.add_table(rows=0, cols=len(rows[0]))
+            table.style = "Table Grid"
+            for index, values in enumerate([rows[0], *rows[2:]]):
+                for cell, value in zip(table.add_row().cells, values):
+                    par = cell.paragraphs[0]
+                    par.paragraph_format.keep_with_next = True
+                    par.paragraph_format.space_after = Pt(2)
+                    _write_plain(par, value, 10, index == 0)
+        else:
+            end = max(pos + 1, end)
+            par = doc.add_paragraph()
+            par.paragraph_format.space_after = Pt(2)
+            _write_rich(par, "\n".join(lines[pos:end]), 10.5, False, stats)
+        pos = end
+
+
+def _question_block(doc: Document, q: dict, no: int, mode: str, stats: dict, is_lesson=False) -> None:
     stem = LEADING_NUM_RE.sub("", q["stem"] or "")
     head = doc.add_paragraph()
+    activity = q.get("activity") if mode == "teacher" else None
+    if activity:
+        head.paragraph_format.keep_with_next = True
     tag = head.add_run(f"{no}．{q['q_type'] or '未知'}")
     tag.font.size, tag.font.bold = Pt(11), True
+    if activity:
+        label = head.add_run(f"　{activity['role']} · {activity['minutes']} 分钟")
+        label.font.bold = True
+        label.font.color.rgb = RGBColor(0x1F, 0x4E, 0x79)
     if q.get("section_title"):
         src = head.add_run(f"　[{q['section_title']}]")
         src.font.size, src.font.color.rgb = Pt(8.5), RGBColor(0x88, 0x88, 0x88)
-    body = doc.add_paragraph()
-    body.paragraph_format.space_after = Pt(2)
-    _write_rich(body, stem, 10.5, False, stats)
+    if is_lesson:
+        _lesson_stem(doc, stem, stats)
+    else:
+        body = doc.add_paragraph()
+        body.paragraph_format.space_after = Pt(2)
+        _write_rich(body, stem, 10.5, False, stats)
 
     if (opts := q.get("options") or []) and not _options_in_stem(stem, opts):
         for o in opts:
@@ -119,10 +159,22 @@ def _question_block(doc: Document, q: dict, no: int, mode: str, stats: dict) -> 
             _write_rich(p, line, 10.5, False, stats)
 
     if mode == "teacher":
+        if activity and activity["instruction"]:
+            hint = doc.add_paragraph()
+            hint.paragraph_format.keep_with_next = True
+            _write_plain(hint, "【教学提示】", 10, True)
+            _write_plain(hint, activity["instruction"], 10)
         _answer_block(doc, q, stats)
 
-    for _ in range(3 if mode == "student" else 1):   # 答题空行，方便手写
+    student_lines = 4 if is_lesson else 3
+    for _ in range(student_lines if mode == "student" else 1):   # 答题空行，方便手写
         doc.add_paragraph()
+
+    if is_lesson:
+        # Keep the prompt, answer space and guidance together where they fit.
+        group = [head, *(Paragraph(el, doc) for el in head._p.itersiblings(qn("w:p")))]
+        for par in group[:-1]:
+            par.paragraph_format.keep_with_next = True
 
 
 def _answer_block(doc: Document, q: dict, stats: dict) -> None:
@@ -130,6 +182,8 @@ def _answer_block(doc: Document, q: dict, stats: dict) -> None:
     tags = "、".join(q.get("tags") or [])
     for label, text in (("【答案】", answer), ("【解析】", (q.get("analysis") or "").strip() or "（无）"),
                         ("【知识点】", tags or "（无）")):
+        if q.get("activity") and label == "【知识点】" and not tags:
+            continue
         p = doc.add_paragraph()
         p.paragraph_format.space_after = Pt(1)
         r = p.add_run(label)
@@ -140,11 +194,31 @@ def _answer_block(doc: Document, q: dict, stats: dict) -> None:
 
 data = json.load(sys.stdin)
 mode = data["mode"]
-doc = _init_document("化学练习" if mode == "student" else "化学练习（教师版）")
+lesson = data.get("lesson")
+title = lesson["title"] if lesson else "化学练习"
+doc = _init_document(title if mode == "student" else title + "（教师版）")
+if lesson and mode == "teacher":
+    goal = doc.add_paragraph()
+    goal.paragraph_format.keep_with_next = True
+    _write_plain(goal, "【教学目标】", 11, True)
+    _write_plain(goal, lesson["goal"], 11)
+    times = [f"第{i}题 {a['minutes']} 分" for i, a in enumerate(lesson["activities"], 1)]
+    total = sum(a["minutes"] for a in lesson["activities"])
+    for key, name in (("walkMinutes", "巡堂"), ("carryMinutes", "处理遗留")):
+        if key in lesson:
+            times.append(f"{name} {lesson[key]} 分")
+            total += lesson[key]
+    schedule = doc.add_paragraph()
+    schedule.paragraph_format.keep_with_next = True
+    _write_plain(schedule, f"【课堂安排 · {total} 分钟】", 10.5, True)
+    chunks = ["　".join(times[k:k + 4]) for k in range(0, len(times), 4)]
+    _write_plain(schedule, "\n".join(chunks), 10)
 for n, q in enumerate(data["items"], 1):
+    if lesson and mode == "teacher":
+        q = {**q, "activity": lesson["activities"][n - 1]}
     images = q["images"]
     stats = {"embedded": set(), "missing": []}
-    _question_block(doc, q, n, mode, stats)
+    _question_block(doc, q, n, mode, stats, bool(lesson))
     if stats["missing"]:
         raise ValueError("missing diagram")
 doc.save(sys.stdout.buffer)
