@@ -31,6 +31,7 @@ function prepareE2EServerWorkspace(projectRoot: string, rootDir: string) {
   for (const script of [
     "purge-expired-recycle-bin.ts", "chem-qb-import-core.ts",
     "chem-qb-import-writer.ts", "preflight-from-chem-qb.ts",
+    "bank-word.py", "bank_word_formula.py",
   ]) {
     fs.copyFileSync(path.join(projectRoot, "scripts", script), path.join(serverRoot, "scripts", script));
   }

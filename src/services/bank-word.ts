@@ -24,6 +24,7 @@ const WordTargetSchema = z.object({
 const BankWordTargetsSchema = z.object({
   mode: z.enum(["teacher", "student"]),
   targets: z.array(WordTargetSchema).min(1).max(100),
+  paperTitle: z.string().trim().min(1).max(200).optional(),
   lesson: z.object({
     title: z.string().trim().min(1),
     goal: z.string().trim().min(1),
@@ -157,7 +158,8 @@ async function loadQuestionImageAsset(assetId: string): Promise<Buffer> {
 
 /** Export specific question versions (or each question's current version) to Word. */
 export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
-  const { mode, targets, lesson } = BankWordTargetsSchema.parse(payload);
+  const { mode, targets, lesson, paperTitle } = BankWordTargetsSchema.parse(payload);
+  if (lesson && paperTitle) throw new ServiceError("独立试卷不能携带伪课堂安排", 400);
   const items: Record<string, unknown>[] = [];
   let size = 0;
   for (const target of targets) {
@@ -296,23 +298,23 @@ export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
       return { key: m?.[1] || "", text: m?.[2] || text };
     });
     const visibleStemAndOptions = [
-      ...(lesson ? [lesson.title, ...(mode === "teacher" ? [lesson.goal] : [])] : []),
+      ...(lesson ? [lesson.title, ...(mode === "teacher" ? [lesson.goal] : [])] : paperTitle ? [paperTitle] : []),
       stem,
       ...options.map((o: { text: string }) => o.text),
     ].join("\n");
-    if ((mode === "student" || lesson) && UNRESOLVED_FORMULA_PLACEHOLDER_RE.test(visibleStemAndOptions)) {
+    if ((mode === "student" || lesson || paperTitle) && UNRESOLVED_FORMULA_PLACEHOLDER_RE.test(visibleStemAndOptions)) {
       throw new ServiceError("题目包含未识别公式占位符，无法导出 Word", 400);
     }
     if (
       mode === "student" &&
       UNRESOLVED_STUDENT_IMAGE_PLACEHOLDER_RE.test(
-        [lesson?.title || "", stem, ...options.map((o: { text: string }) => o.text)].join("\n"),
+        [lesson?.title || paperTitle || "", stem, ...options.map((o: { text: string }) => o.text)].join("\n"),
       )
     ) {
       throw new ServiceError("学生讲义仍含未解析图片或待补占位符，无法导出 Word", 400);
     }
-    if(lesson&&mode==="student"){
-      const visible=[lesson.title,stem,...options.map((o:{text:string})=>o.text),raw.q_type||""].join("\n");
+    if((lesson||paperTitle)&&mode==="student"){
+      const visible=[lesson?.title??paperTitle??"",stem,...options.map((o:{text:string})=>o.text),raw.q_type||""].join("\n");
       if(detectStudentAnswerLeakMarkers(visible).length||/【(?:参考答案|答案|解析|教师批注|学生姓名|教师提示)】/.test(visible))throw new ServiceError("学生材料疑含答案或私人批注，请检查题面和标题",400);
     }
     items.push({
@@ -352,7 +354,7 @@ export async function bankWordForTargets(payload: unknown): Promise<Buffer> {
     });
     // Keep teacher-only lesson fields out of the student renderer entirely.
     const visibleLesson = lesson && mode === "student" ? { title: lesson.title } : lesson;
-    child.stdin.end(JSON.stringify({ mode, items, lesson: visibleLesson }));
+    child.stdin.end(JSON.stringify({ mode, items, lesson: visibleLesson, paperTitle }));
   });
 }
 

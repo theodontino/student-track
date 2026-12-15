@@ -207,7 +207,7 @@ def _answer_block(doc: Document, q: dict, stats: dict) -> None:
 data = json.load(sys.stdin)
 mode = data["mode"]
 lesson = data.get("lesson")
-title = lesson["title"] if lesson else "化学练习"
+title = lesson["title"] if lesson else (data.get("paperTitle") or "化学练习")
 doc = _init_document(title if mode == "student" else title + "（教师版）")
 if lesson and mode == "teacher":
     goal = doc.add_paragraph()
@@ -230,7 +230,7 @@ for n, q in enumerate(data["items"], 1):
         q = {**q, "activity": lesson["activities"][n - 1]}
     images = q["images"]
     stats = {"embedded": set(), "missing": [], "unrendered_formulas": []}
-    _question_block(doc, q, n, mode, stats, bool(lesson))
+    _question_block(doc, q, n, mode, stats, bool(lesson or data.get("paperTitle")))
     if stats["missing"] or stats.get("unrendered_formulas"):
         parts = []
         if stats["missing"]:

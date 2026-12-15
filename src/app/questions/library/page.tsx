@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { requestJson } from "@/lib/api-client";
 import { Button } from "@/components/ui";
+import IndependentPaperPanel, { type PickedPaperQuestion } from "@/features/questions/IndependentPaperPanel";
 
 const tabs = ["正式题库", "待修复", "来源材料"];
 const reasons: Record<string, string> = {
@@ -55,7 +56,7 @@ export default function Library() {
     [edit, E] = useState<Item>(),
     [msg, M] = useState(""),
     [busy, B] = useState(false);
-  const [basket, S] = useState<string[]>([]);
+  const [basket, S] = useState<PickedPaperQuestion[]>([]);
   useEffect(() => {
     let live = true;
     const timer = setTimeout(() => {
@@ -155,26 +156,6 @@ export default function Library() {
           : "需要人工确认区域，可对照原件手动录入",
       );
       refresh();
-    } catch (e) {
-      M((e as Error).message);
-    } finally {
-      B(false);
-    }
-  }
-  async function word(mode: string) {
-    B(true);
-    try {
-      const res = await fetch(api + "/word", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: basket, mode }),
-      });
-      if (!res.ok) throw Error("生成 Word 失败，请检查配图和导出环境");
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(await res.blob());
-      a.download = (mode === "student" ? "学生练习" : "教师解析") + ".docx";
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     } catch (e) {
       M((e as Error).message);
     } finally {
@@ -353,18 +334,7 @@ export default function Library() {
               这里的题目不会出现在课堂选题中。对照原件补齐内容后再转入正式题库。
             </p>
           )}
-          {basket.length > 0 && (
-            <div className="flex flex-wrap items-center gap-3 rounded-xl bg-teal-50 p-3 text-sm text-teal-900">
-              按勾选顺序 · {basket.length} 题
-              <Button disabled={busy} onClick={() => word("student")}>
-                学生版 Word
-              </Button>
-              <Button disabled={busy} onClick={() => word("teacher")}>
-                教师版 Word
-              </Button>
-              <button onClick={() => S([])}>清空</button>
-            </div>
-          )}
+          {tab === 0 && <IndependentPaperPanel items={basket} setItems={S} searchText={q}/>}
           {!data ? (
             "加载中…"
           ) : (
@@ -411,12 +381,13 @@ export default function Library() {
                         <label>
                           <input
                             type="checkbox"
-                            checked={basket.includes(r.id)}
+                            checked={basket.some(i=>i.questionId===r.id)}
+                            disabled={!r.version}
                             onChange={(e) =>
                               S(
-                                e.target.checked
-                                  ? [...basket, r.id]
-                                  : basket.filter((id) => id !== r.id),
+                                e.target.checked && r.version
+                                  ? [...basket, {questionId:r.id,versionId:r.version,stem:[r.shared,r.stem].filter(Boolean).join("\n")}]
+                                  : basket.filter((i) => i.questionId !== r.id),
                               )
                             }
                           />{" "}

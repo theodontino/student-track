@@ -1283,6 +1283,7 @@ model Question {
   versions         QuestionVersion[]
   annotations      QuestionAnnotation[]
   responses        StudentQuestionResponse[]
+  basketItems      QuestionBasketItem[]
   shortlistItems   LessonQuestionShortlistItem[]
   usageRecords     QuestionUsageRecord[]
 
@@ -1336,6 +1337,7 @@ model QuestionVersion {
   originalImageAsset   QuestionAsset?              @relation("QuestionVersionOriginalImage", fields: [originalImageAssetId], references: [id], onDelete: SetNull)
   annotations          QuestionAnnotation[]
   responses            StudentQuestionResponse[]
+  basketItems          QuestionBasketItem[]
   shortlistPinnedItems LessonQuestionShortlistItem[] @relation("ShortlistPinnedVersion")
   usageRecords         QuestionUsageRecord[]
 
@@ -2002,4 +2004,55 @@ model RenewalTargetRevision {
   confirmedAt DateTime @default(now())
   cycle RenewalCycle @relation(fields:[cycleId],references:[id],onDelete:Restrict)
   @@unique([cycleId,revision])
+}
+
+// Independent teaching assets. No session, enrollment or usage rows.
+model QuestionBasketRevision {
+  id String @id @default(cuid())
+  basketKey String
+  revision Int
+  requestKey String @unique
+  requestHash String
+  title String
+  selectionJson String
+  contentHash String
+  ownerKey String
+  createdAt DateTime @default(now())
+  items QuestionBasketItem[]
+  papers PaperSetRevision[]
+  @@unique([basketKey, revision])
+  @@index([ownerKey, createdAt])
+}
+model QuestionBasketItem {
+  id String @id @default(cuid())
+  basketRevisionId String
+  position Int
+  questionId String
+  versionId String
+  versionHash String
+  sourceRefsJson String
+  basketRevision QuestionBasketRevision @relation(fields:[basketRevisionId], references:[id], onDelete:Cascade)
+  question Question @relation(fields:[questionId], references:[id], onDelete:Restrict)
+  version QuestionVersion @relation(fields:[versionId], references:[id], onDelete:Restrict)
+  @@unique([basketRevisionId, position])
+  @@unique([basketRevisionId, questionId])
+  @@index([versionId])
+  @@index([questionId])
+}
+model PaperSetRevision {
+  id String @id @default(cuid())
+  paperKey String
+  revision Int
+  requestKey String @unique
+  requestHash String
+  title String
+  basketRevisionId String
+  basketContentHash String
+  ownerKey String
+  approvedBy String
+  approvedAt DateTime @default(now())
+  basketRevision QuestionBasketRevision @relation(fields:[basketRevisionId], references:[id], onDelete:Restrict)
+  @@unique([paperKey,revision])
+  @@index([ownerKey,approvedAt])
+  @@index([basketRevisionId])
 }

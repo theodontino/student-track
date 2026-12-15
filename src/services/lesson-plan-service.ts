@@ -133,7 +133,8 @@ type PinnedVersionRow = {
 /** Re-verify every slot's pinned (questionId, versionId) independently of the 200-item candidate pool. */
 export async function verifyPinnedLessonActivities(
   activities: PinnedSlotInput[],
-  brief: LessonInput,
+  brief: Pick<LessonInput, "materialIds" | "excludedKnowledgeTags" | "verificationMode" | "coveredPrerequisites" | "progressByStudent">,
+  db: PrismaClient | Prisma.TransactionClient = prisma,
 ) {
   if (!activities.length) {
     return {
@@ -150,7 +151,7 @@ export async function verifyPinnedLessonActivities(
       ]),
     ).values(),
   ];
-  const versions = await prisma.questionVersion.findMany({
+  const versions = await db.questionVersion.findMany({
     where: { OR: uniquePairs },
     select: {
       id: true,
@@ -226,7 +227,7 @@ export async function verifyPinnedLessonActivities(
   const allAssetIds = [...allAssetIdSet];
   const [assetRows, derivRows] = allAssetIds.length
     ? await Promise.all([
-        prisma.questionAsset.findMany({
+        db.questionAsset.findMany({
           where: { id: { in: allAssetIds } },
           select: {
             id: true,
@@ -237,7 +238,7 @@ export async function verifyPinnedLessonActivities(
             derivedFromAssetId: true,
           },
         }),
-        prisma.questionAsset.findMany({
+        db.questionAsset.findMany({
           where: {
             derivedFromAssetId: { in: allAssetIds },
             assetKind: "display_derivative",

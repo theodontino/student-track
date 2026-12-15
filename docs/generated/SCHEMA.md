@@ -521,6 +521,19 @@ erDiagram
     DATETIME createdAt
     DATETIME updatedAt
   }
+  PaperSetRevision {
+    TEXT id PK
+    TEXT paperKey
+    INTEGER revision
+    TEXT requestKey UK
+    TEXT requestHash
+    TEXT title
+    TEXT basketRevisionId FK
+    TEXT basketContentHash
+    TEXT ownerKey
+    TEXT approvedBy
+    DATETIME approvedAt
+  }
   Question {
     TEXT id PK
     TEXT subject
@@ -556,6 +569,27 @@ erDiagram
     TEXT relativeLocator
     TEXT derivedFromAssetId FK
     TEXT derivationMetaJson
+    DATETIME createdAt
+  }
+  QuestionBasketItem {
+    TEXT id PK
+    TEXT basketRevisionId FK
+    INTEGER position
+    TEXT questionId FK
+    TEXT versionId FK
+    TEXT versionHash
+    TEXT sourceRefsJson
+  }
+  QuestionBasketRevision {
+    TEXT id PK
+    TEXT basketKey
+    INTEGER revision
+    TEXT requestKey UK
+    TEXT requestHash
+    TEXT title
+    TEXT selectionJson
+    TEXT contentHash
+    TEXT ownerKey
     DATETIME createdAt
   }
   QuestionCaptureDraft {
@@ -1303,6 +1337,7 @@ erDiagram
   Question o|--o{ Question : "parentQuestionId"
   Question ||--o{ LessonQuestionShortlistItem : "questionId"
   Question ||--o{ QuestionAnnotation : "questionId"
+  Question ||--o{ QuestionBasketItem : "questionId"
   Question ||--o{ QuestionSourceAppearance : "questionId"
   Question ||--o{ QuestionUsageRecord : "questionId"
   Question ||--o{ QuestionVersion : "questionId"
@@ -1314,10 +1349,13 @@ erDiagram
   QuestionAsset o|--o{ StudentQuestionResponse : "initialImageAssetId"
   QuestionAsset o|--o{ StudentQuestionResponse : "revisedImageAssetId"
   QuestionAsset ||--o{ SourceMaterial : "fileAssetId"
+  QuestionBasketRevision ||--o{ PaperSetRevision : "basketRevisionId"
+  QuestionBasketRevision ||--o{ QuestionBasketItem : "basketRevisionId"
   QuestionSourceAppearance o|--o{ StudentQuestionResponse : "sourceAppearanceId"
   QuestionVersion o|--o{ LessonQuestionShortlistItem : "pinnedVersionId"
   QuestionVersion o|--o{ QuestionAnnotation : "questionVersionId"
   QuestionVersion o|--o{ QuestionUsageRecord : "questionVersionId"
+  QuestionVersion ||--o{ QuestionBasketItem : "versionId"
   QuestionVersion ||--o{ StudentQuestionResponse : "questionVersionId"
   RenewalCycle ||--o{ RenewalRecord : "cycleId"
   RenewalCycle ||--o{ RenewalTargetRevision : "cycleId"
@@ -2075,6 +2113,24 @@ erDiagram
 | `updatedAt` | `DATETIME` | 是 |  |
 
 
+### PaperSetRevision
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `paperKey` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `requestKey` | `TEXT` | 是 | unique |
+| `requestHash` | `TEXT` | 是 |  |
+| `title` | `TEXT` | 是 |  |
+| `basketRevisionId` | `TEXT` | 是 | FK |
+| `basketContentHash` | `TEXT` | 是 |  |
+| `ownerKey` | `TEXT` | 是 |  |
+| `approvedBy` | `TEXT` | 是 |  |
+| `approvedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`paperKey + revision`。
+
 ### Question
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -2123,6 +2179,37 @@ erDiagram
 | `derivationMetaJson` | `TEXT` | 否 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
+
+### QuestionBasketItem
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `basketRevisionId` | `TEXT` | 是 | FK |
+| `position` | `INTEGER` | 是 |  |
+| `questionId` | `TEXT` | 是 | FK |
+| `versionId` | `TEXT` | 是 | FK |
+| `versionHash` | `TEXT` | 是 |  |
+| `sourceRefsJson` | `TEXT` | 是 |  |
+
+复合唯一约束：`basketRevisionId + questionId`、`basketRevisionId + position`。
+
+### QuestionBasketRevision
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `basketKey` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `requestKey` | `TEXT` | 是 | unique |
+| `requestHash` | `TEXT` | 是 |  |
+| `title` | `TEXT` | 是 |  |
+| `selectionJson` | `TEXT` | 是 |  |
+| `contentHash` | `TEXT` | 是 |  |
+| `ownerKey` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`basketKey + revision`。
 
 ### QuestionCaptureDraft
 

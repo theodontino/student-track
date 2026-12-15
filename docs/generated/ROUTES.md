@@ -52,6 +52,7 @@
 | `/api/questions/library/word` | `POST` |
 | `/api/questions/materials` | `GET`, `POST` |
 | `/api/questions/matrix` | `GET` |
+| `/api/questions/paper-assets` | `GET`, `POST` |
 | `/api/questions` | `GET` |
 | `/api/questions/selections/[id]` | `GET` |
 | `/api/questions/selections` | `GET`, `POST` |
