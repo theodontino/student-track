@@ -2,6 +2,7 @@ import { buildObservationCoverageReport } from "@/services/fixed-reports-service
 import { prisma } from "@/lib/prisma";
 import { listSemesterStudentIds } from "@/services/student-enrollment-service";
 import { buildQuestionResponseMatrix, computeMatrixSummary } from "@/services/question-matrix-service";
+import { evidenceTimeAtOrBefore } from "./time";
 
 export type MetricId = "active_students" | "valid_attempts" | "independent_correct_rate" | "observation_coverage";
 export type MetricScope = { semesterId: string; classIds: string[]; studentIds?: string[] };
@@ -195,8 +196,7 @@ export async function queryMetric(
       if (row.session && row.session.classId !== row.classId) continue;
       if (seen.has(row.idempotencyKey)) continue;
       seen.add(row.idempotencyKey);
-      const time = Date.parse(row.occurredAt);
-      if (!Number.isFinite(time) || time > now.getTime()) {
+      if (!evidenceTimeAtOrBefore(row.occurredAt, now)) {
         breakdown.invalidTime++;
         continue;
       }
@@ -270,8 +270,7 @@ export async function queryMetric(
       cells.some(
         (cell) =>
           !cell.occurredAt ||
-          !Number.isFinite(Date.parse(cell.occurredAt)) ||
-          Date.parse(cell.occurredAt) > now.getTime(),
+          !evidenceTimeAtOrBefore(cell.occurredAt, now),
       )
     )
       return {

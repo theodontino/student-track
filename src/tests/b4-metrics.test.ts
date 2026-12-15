@@ -151,6 +151,25 @@ describe("metric adapter with synthetic database", () => {
     expect(result.status).toBe("unsupported");
   });
 
+  it("excludes ambiguous, invalid, and future times from attempts and refuses unsafe matrix cells", async () => {
+    const scope = { semesterId: ids.sem, classIds: [ids.a], studentIds: [ids.one] };
+    const auth = { classIds: [ids.a], studentIds: [ids.one] };
+    try {
+      for (const occurredAt of ["2020-02-30", "2020-05-01T00:00:00", "2999-01-01T00:00:00Z"]) {
+        await prisma.studentQuestionResponse.update({ where: { id: ids.r1 }, data: { occurredAt } });
+        const attempts = await queryMetric({ metricId: "valid_attempts", scope }, auth);
+        expect(attempts.value).toBe(0);
+        expect(attempts.evidence).toEqual([]);
+        expect(attempts.breakdown?.invalidTime).toBe(1);
+        const matrix = await queryMetric({ metricId: "independent_correct_rate", scope }, auth);
+        expect(matrix.status).toBe("unsupported");
+        expect(matrix.evidence).toEqual([]);
+      }
+    } finally {
+      await prisma.studentQuestionResponse.update({ where: { id: ids.r1 }, data: { occurredAt: "2020-05-01T00:00:00.000Z" } });
+    }
+  });
+
   it("rejects inherited object properties as metric IDs", async () => {
     await expect(
       queryMetric(

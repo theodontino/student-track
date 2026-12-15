@@ -134,6 +134,7 @@ describe("read-only evidence projection", () => {
       asOf: new Date("2100-01-01T00:00:00Z"),
     };
     const result = await queryEvidenceEpisodes(scope, authorization);
+    expect(result).toMatchObject({ status: "partial", replayEligible: false });
     expect(result.episodes).toHaveLength(3);
     expect(result.episodes.find((e) => e.canonicalKey === "event:b4-e-event")?.evidence).toEqual([
       { type: "event", id: "b4-e-event" },
@@ -146,6 +147,12 @@ describe("read-only evidence projection", () => {
       "submitted",
     ]);
     expect(result.opportunities.every((o) => o.observation === "unknown")).toBe(true);
+    await prisma.attendance.update({ where: { id: "b4-attendance" }, data: { present: true } });
+    await prisma.event.update({ where: { id: "b4-e-event" }, data: { description: "修订后的事实" } });
+    const revised = await queryEvidenceEpisodes(scope, authorization);
+    expect(revised).toMatchObject({ status: "partial", replayEligible: false });
+    expect(revised.opportunities.find((o) => o.sourceId === "b4-attendance")?.outcome).toBe("unknown");
+    expect(revised.episodes.find((e) => e.canonicalKey === "event:b4-e-event")?.description).toBe("修订后的事实");
     const narrowed = await queryEvidenceEpisodes(scope, { ...authorization, classIds: [ids.b] });
     expect(narrowed.episodes.map((e) => e.canonicalKey)).toEqual(["event:b4-e-event-b"]);
     expect(narrowed.opportunities).toEqual([]);
@@ -155,7 +162,9 @@ describe("read-only evidence projection", () => {
     const outside = await queryEvidenceEpisodes(scope, authorization);
     expect(outside.episodes.flatMap((e) => e.evidence).some((ref) => ref.type === "recording")).toBe(false);
     await prisma.event.delete({ where: { id: "b4-e-event" } });
-    expect((await queryEvidenceEpisodes(scope, authorization)).episodes.map((e) => e.canonicalKey)).not.toContain(
+    const deleted = await queryEvidenceEpisodes(scope, authorization);
+    expect(deleted).toMatchObject({ status: "partial", replayEligible: false });
+    expect(deleted.episodes.map((e) => e.canonicalKey)).not.toContain(
       "event:b4-e-event",
     );
     expect(await prisma.studentQuestionResponse.count({ where: { studentId: ids.student } })).toBe(3);

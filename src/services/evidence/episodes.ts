@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { evidenceTimeAtOrBefore, validEvidenceDay } from "./time";
 
 export type EvidenceAuthorization = { classIds: string[]; studentIds: string[] };
 export type EvidenceScope = {
@@ -40,26 +41,19 @@ export type Opportunity = {
   observation: "unknown";
 };
 
-const datePattern = /^\d{4}-\d{2}-\d{2}$/;
-function validDate(value: string): boolean {
-  if (!datePattern.test(value)) return false;
-  const date = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
-}
-
 /** Live projection only: deleted sources disappear and past revisions cannot be reconstructed. */
 /** Authorization must be supplied separately by a trusted caller. Candidate matching is not performed. */
 export async function queryEvidenceEpisodes(
   scope: EvidenceScope,
   authorization: EvidenceAuthorization,
-): Promise<{ episodes: EvidenceEpisode[]; opportunities: Opportunity[]; crossSourceMatching: "not_evaluated" }> {
+): Promise<{ status: "partial"; replayEligible: false; episodes: EvidenceEpisode[]; opportunities: Opportunity[]; crossSourceMatching: "not_evaluated" }> {
   if (
     !scope.semesterId ||
     !authorization ||
     !Array.isArray(authorization.studentIds) ||
     !Array.isArray(authorization.classIds) ||
-    !validDate(scope.from) ||
-    !validDate(scope.through) ||
+    !validEvidenceDay(scope.from) ||
+    !validEvidenceDay(scope.through) ||
     scope.from > scope.through ||
     !Number.isFinite(scope.asOf.valueOf())
   )
@@ -67,7 +61,7 @@ export async function queryEvidenceEpisodes(
   const students = scope.studentIds.filter((id) => authorization.studentIds.includes(id));
   const classes = scope.classIds.filter((id) => authorization.classIds.includes(id));
   if (!students.length || !classes.length)
-    return { episodes: [], opportunities: [], crossSourceMatching: "not_evaluated" };
+    return { status: "partial", replayEligible: false, episodes: [], opportunities: [], crossSourceMatching: "not_evaluated" };
   // Day-only source dates are included only after the entire UTC day has elapsed.
   const lastCompleteDay = new Date(scope.asOf.valueOf() - 86400000).toISOString().slice(0, 10);
   const through = scope.through < lastCompleteDay ? scope.through : lastCompleteDay;
@@ -120,7 +114,7 @@ export async function queryEvidenceEpisodes(
     }),
     prisma.attendance.findMany({
       where: { studentId: { in: students }, session: sessionWhere, createdAt: { lte: scope.asOf } },
-      include: { session: { select: { classId: true } } },
+      include: { session: { select: { classId: true, date: true } } },
     }),
   ]);
   const transferGroups = new Map<string, { id: string; revision: number }[]>();
@@ -150,7 +144,7 @@ export async function queryEvidenceEpisodes(
       transferGroups.set(key, group);
     }
   }
-  const episodes: EvidenceEpisode[] = events.map((event) => {
+  const episodes: EvidenceEpisode[] = events.filter((event) => validEvidenceDay(event.session.date)).map((event) => {
     const evidence: EvidenceRef[] = [{ type: "event", id: event.id }];
     const offset = event.audioOffsetMs;
     if (
@@ -195,7 +189,7 @@ export async function queryEvidenceEpisodes(
       evidence,
     };
   });
-  const opportunities: Opportunity[] = attendance.map((row) => ({
+  const opportunities: Opportunity[] = attendance.filter((row) => validEvidenceDay(row.session.date)).map((row) => ({
     studentId: row.studentId,
     classId: row.session.classId!,
     sessionId: row.sessionId,
@@ -209,21 +203,8 @@ export async function queryEvidenceEpisodes(
     if (row.session && (row.session.classId !== row.classId || row.session.semesterId !== scope.semesterId)) continue;
     // String dates are accepted only when their calendar day is valid and in range.
     const day = row.occurredAt.slice(0, 10);
-    if (!validDate(day) || day < scope.from || day > scope.through) continue;
+    if (day < scope.from || day > scope.through || !evidenceTimeAtOrBefore(row.occurredAt, scope.asOf)) continue;
     const isDay = row.occurredAt === day;
-    if (isDay) {
-      if (day > through) continue;
-    } else {
-      // Require an explicit offset: local time without a zone cannot be compared safely.
-      if (
-        !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
-          row.occurredAt,
-        )
-      )
-        continue;
-      const instant = new Date(row.occurredAt);
-      if (!Number.isFinite(instant.valueOf()) || instant > scope.asOf) continue;
-    }
     const outcome =
       row.submissionStatus === "submitted" ||
       row.submissionStatus === "missing" ||
@@ -257,5 +238,5 @@ export async function queryEvidenceEpisodes(
   episodes.sort(
     (a, b) => (a.occurredAt ?? "").localeCompare(b.occurredAt ?? "") || a.canonicalKey.localeCompare(b.canonicalKey),
   );
-  return { episodes, opportunities, crossSourceMatching: "not_evaluated" };
+  return { status: "partial", replayEligible: false, episodes, opportunities, crossSourceMatching: "not_evaluated" };
 }
