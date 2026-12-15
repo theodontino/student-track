@@ -175,6 +175,10 @@ describe("B5-03 frozen teacher approval batch & Agent execution gate", () => {
       TEACHER,
     );
     expect(sendBatch.requiresHumanSend).toBe(true);
+    await expect(executeApprovedBatch(prisma, {
+      batchId: sendBatch.id, expectedBatchHash: sendBatch.batchHash,
+      executionKey: `${P}exec-1`, actor: AGENT,
+    })).rejects.toThrow("executionKey 已绑定");
     await decideApprovalBatch(prisma, {
       batchId: sendBatch.id,
       decision: "approve",
@@ -213,5 +217,17 @@ describe("B5-03 frozen teacher approval batch & Agent execution gate", () => {
       actor: AGENT,
     });
     expect(wcgExec.results[0]?.status).toBe("prefill_ready_no_send");
+
+    const resetBatch = await freezePersistedApprovalBatch(prisma, {
+      batchType: "element_reset", title: "合成清算批次",
+      items: [{ itemId: "reset-1", summary: "合成清算", payload: {} }],
+    }, TEACHER);
+    await decideApprovalBatch(prisma, {
+      batchId: resetBatch.id, decision: "approve", expectedBatchHash: resetBatch.batchHash, actor: TEACHER,
+    });
+    await expect(executeApprovedBatch(prisma, {
+      batchId: resetBatch.id, expectedBatchHash: resetBatch.batchHash, executionKey: `${P}exec-reset`, actor: AGENT,
+    })).rejects.toThrow("未执行任何清算");
+    expect((await prisma.approvalBatch.findUniqueOrThrow({ where: { id: resetBatch.id } })).status).toBe("approved");
   });
 });

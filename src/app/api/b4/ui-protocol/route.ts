@@ -5,6 +5,7 @@ import {
   getAgentUiProtocolManifest,
   renderReportDefinitionToMarkdown,
 } from "@/services/b4-ui/agent-host-adapter";
+import { parseReportDefinition } from "@/lib/b4-ui/catalog";
 import { ServiceError } from "@/services/service-error";
 
 export const runtime = "nodejs";
@@ -35,8 +36,10 @@ export async function POST(request: NextRequest) {
         { headers: { "Cache-Control": "no-store" } },
       );
     }
+    const validated = parseReportDefinition(parsed.definition);
+    if (!validated.ok) throw new ServiceError(`动态 UI 协议校验失败: ${validated.error}`, 400);
     return NextResponse.json(
-      { surface: "cli_json", manifest: getAgentUiProtocolManifest(), definition: parsed.definition },
+      { surface: "cli_json", manifest: getAgentUiProtocolManifest(), definition: validated.value },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {

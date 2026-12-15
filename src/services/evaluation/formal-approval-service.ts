@@ -155,6 +155,9 @@ export async function executeApprovedBatch(
 
   const replay = await db.approvalBatch.findUnique({ where: { executionKey: execKey } });
   if (replay) {
+    if (replay.id !== input.batchId || replay.batchHash !== input.expectedBatchHash) {
+      throw new ServiceError("executionKey 已绑定其他批次或版本", 409);
+    }
     return {
       batch: replay,
       results: JSON.parse(replay.executionResultJson || "[]") as BatchExecutionItemResult[],
@@ -244,9 +247,9 @@ export async function executeApprovedBatch(
       }
     }
   } else {
-    for (const item of frozenItems) {
-      results.push({ itemId: item.itemId, status: "executed", detail: "已按教师审批执行" });
-    }
+    // No persisted reset dispatcher is wired to approved batch payloads yet.
+    // Do not consume an approval or fabricate a successful clearing result.
+    throw new ServiceError("元素分清算批次尚未接通可信执行器，未执行任何清算", 409);
   }
 
   const hasInvalidated = results.some((r) => r.status === "invalidated");
