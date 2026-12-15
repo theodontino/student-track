@@ -222,7 +222,7 @@ export async function queryEvidenceEpisodes(
     });
     if (outcome !== "submitted") continue;
     episodes.push({
-      canonicalKey: `question_response:${row.idempotencyKey}`,
+      canonicalKey: `question_response:${row.id}`,
       studentId: row.studentId,
       classId: row.classId!,
       sessionId: row.sessionId,

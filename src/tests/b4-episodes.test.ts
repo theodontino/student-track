@@ -204,7 +204,7 @@ describe("read-only evidence projection", () => {
       asOf: new Date("2099-01-02T12:00:00Z"),
     };
     const result = await queryEvidenceEpisodes(scope, { studentIds: [ids.student], classIds: [ids.a, ids.b] });
-    expect(result.episodes.map((episode) => episode.canonicalKey)).toEqual(["question_response:b4-time-key-before"]);
+    expect(result.episodes.map((episode) => episode.canonicalKey)).toEqual(["question_response:b4-time-before"]);
     expect(result.crossSourceMatching).toBe("not_evaluated");
     expect((await queryEvidenceEpisodes(scope, { studentIds: [], classIds: [ids.a, ids.b] })).episodes).toEqual([]);
   });

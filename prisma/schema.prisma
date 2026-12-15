@@ -83,6 +83,7 @@ model StudentLabel {
 
 // 1. 学生基础档案
 model Student {
+  assessments EventAssessment[]
   commitments TeachingCommitment[]
   rewards RewardEntry[]
   id        String   @id @default(cuid())
@@ -181,6 +182,7 @@ model SessionMetricHistory {
 
 // 3. 关键事件记录（绑定课次，日期从 ClassSession.date 获取）
 model Event {
+  assessments EventAssessment[]
   id          String   @id @default(cuid())
   studentId   String
   sessionId   String   // 关联课次（必填）
@@ -1360,6 +1362,7 @@ model QuestionAnnotation {
 }
 
 model StudentQuestionResponse {
+  assessments EventAssessment[]
   requestHash String? // null means a legacy payload cannot be verified
   id                  String   @id @default(cuid())
   idempotencyKey      String   @unique
@@ -1630,4 +1633,58 @@ model StudentPaperReceipt {
 
   @@index([batchId, status])
   @@index([batchId, studentId])
+}
+
+// Experimental candidates only. SQLite guards in 20261215190000_b4_assessment_versions
+// enforce lifecycle, source, partial-unique and deferred lineage constraints.
+model ScoringRuleVersion {
+  id               String   @id @default(cuid())
+  version          String   @unique
+  algorithmVersion String
+  configJson       String
+  contentHash      String
+  createdAt        DateTime @default(now())
+  assessments      EventAssessment[]
+}
+
+model EventAssessment {
+  id                  String @id @default(cuid())
+  studentId           String
+  episodeKey          String
+  eventId             String?
+  responseId          String?
+  sourceHash          String
+  sourceVersion       String
+  dimension           String
+  revision            Int
+  rulesId             String
+  rubricVersion       String
+  signedGrade         Int?
+  baseWeight          Float @default(1)
+  proposedMultiplier  Float?
+  effectiveMultiplier Float?
+  assessorKind        String
+  status              String @default("pending")
+  supersedesId        String?
+  previousRevision    Int?
+  createdAt           BigInt
+  effectiveAt         BigInt?
+  revokedAt           BigInt?
+  rejectedAt          BigInt?
+  approvalRef         String?
+  closureRef          String?
+  invalidated         Boolean @default(false)
+
+  student  Student @relation(fields: [studentId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  event    Event? @relation(fields: [eventId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  response StudentQuestionResponse? @relation(fields: [responseId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  rules    ScoringRuleVersion @relation(fields: [rulesId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  previous EventAssessment? @relation("AssessmentChain", fields: [supersedesId, studentId, episodeKey, dimension, rulesId, previousRevision], references: [id, studentId, episodeKey, dimension, rulesId, revision], onDelete: NoAction, onUpdate: NoAction)
+  next     EventAssessment[] @relation("AssessmentChain")
+
+  @@unique([studentId, episodeKey, dimension, rulesId, revision], map: "assessment_revision")
+  @@unique([id, studentId, episodeKey, dimension, rulesId, revision], map: "assessment_chain")
+  @@index([studentId, dimension, rulesId, effectiveAt], map: "assessment_projection")
+  @@index([eventId])
+  @@index([responseId])
 }

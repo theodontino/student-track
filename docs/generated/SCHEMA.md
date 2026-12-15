@@ -165,6 +165,34 @@ erDiagram
     TEXT transcriptCandidateId
     DATETIME createdAt
   }
+  EventAssessment {
+    TEXT id PK
+    TEXT studentId FK
+    TEXT episodeKey FK
+    TEXT eventId FK
+    TEXT responseId FK
+    TEXT sourceHash
+    TEXT sourceVersion
+    TEXT dimension FK
+    INTEGER revision
+    TEXT rulesId FK
+    TEXT rubricVersion
+    INTEGER signedGrade
+    REAL baseWeight
+    REAL proposedMultiplier
+    REAL effectiveMultiplier
+    TEXT assessorKind
+    TEXT status
+    TEXT supersedesId FK
+    INTEGER previousRevision FK
+    BIGINT createdAt
+    BIGINT effectiveAt
+    BIGINT revokedAt
+    BIGINT rejectedAt
+    TEXT approvalRef
+    TEXT closureRef
+    BOOLEAN invalidated
+  }
   FeedbackAttachment {
     TEXT id PK
     TEXT planId FK
@@ -549,6 +577,14 @@ erDiagram
     TEXT createdBy
     DATETIME createdAt
     DATETIME updatedAt
+  }
+  ScoringRuleVersion {
+    TEXT id PK
+    TEXT version UK
+    TEXT algorithmVersion
+    TEXT configJson
+    TEXT contentHash
+    DATETIME createdAt
   }
   Semester {
     TEXT id PK
@@ -1005,6 +1041,13 @@ erDiagram
   DraftRecord o|--o{ DraftRecord : "supersedesDraftId"
   DraftRecord o|--o| SessionRecording : "transcriptDraftId"
   DraftRecord o|--o| StepBridgeTransfer : "draftId"
+  Event o|--o{ EventAssessment : "eventId"
+  EventAssessment o|--o{ EventAssessment : "previousRevision"
+  EventAssessment o|--o{ EventAssessment : "supersedesId"
+  EventAssessment ||--o{ EventAssessment : "dimension"
+  EventAssessment ||--o{ EventAssessment : "episodeKey"
+  EventAssessment ||--o{ EventAssessment : "rulesId"
+  EventAssessment ||--o{ EventAssessment : "studentId"
   FeedbackPlan o|--o{ FeedbackPlan : "basedOnPlanId"
   FeedbackPlan ||--o{ FeedbackAttachment : "planId"
   FeedbackPlan ||--o{ FeedbackExportRun : "planId"
@@ -1047,6 +1090,7 @@ erDiagram
   QuestionVersion ||--o{ StudentQuestionResponse : "questionVersionId"
   ReportSelectionSnapshot o|--o{ SavedReportView : "selectionSnapshotId"
   RewardSettlement o|--o{ RewardEntry : "settlementId"
+  ScoringRuleVersion ||--o{ EventAssessment : "rulesId"
   Semester ||--o{ Class : "semesterId"
   Semester ||--o{ ClassGroup : "semesterId"
   Semester ||--o{ ClassSession : "semesterId"
@@ -1070,6 +1114,7 @@ erDiagram
   Student ||--o{ Communication : "studentId"
   Student ||--o{ CommunicationPreferenceCandidate : "studentId"
   Student ||--o{ Event : "studentId"
+  Student ||--o{ EventAssessment : "studentId"
   Student ||--o{ RewardEntry : "studentId"
   Student ||--o{ SessionMetric : "studentId"
   Student ||--o{ StudentClassEnrollment : "studentId"
@@ -1079,6 +1124,7 @@ erDiagram
   Student ||--o{ TeacherObservation : "studentId"
   Student ||--o{ TeachingCommitment : "studentId"
   Student ||--o| CommunicationPreference : "studentId"
+  StudentQuestionResponse o|--o{ EventAssessment : "responseId"
   TeacherObservation ||--o{ TeacherObservationSource : "observationId"
   TeachingCommitment ||--o{ CommitmentMilestone : "commitmentId"
   WeComHandoffPackage o|--o{ CommunicationRevision : "handoffPackageId"
@@ -1323,6 +1369,39 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 复合唯一约束：`transcriptDraftId + transcriptCandidateId`、`studentId + sessionId + description`。
+
+### EventAssessment
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 是 | FK |
+| `episodeKey` | `TEXT` | 是 | FK |
+| `eventId` | `TEXT` | 否 | FK |
+| `responseId` | `TEXT` | 否 | FK |
+| `sourceHash` | `TEXT` | 是 |  |
+| `sourceVersion` | `TEXT` | 是 |  |
+| `dimension` | `TEXT` | 是 | FK |
+| `revision` | `INTEGER` | 是 |  |
+| `rulesId` | `TEXT` | 是 | FK |
+| `rubricVersion` | `TEXT` | 是 |  |
+| `signedGrade` | `INTEGER` | 否 |  |
+| `baseWeight` | `REAL` | 是 | default: 1 |
+| `proposedMultiplier` | `REAL` | 否 |  |
+| `effectiveMultiplier` | `REAL` | 否 |  |
+| `assessorKind` | `TEXT` | 是 |  |
+| `status` | `TEXT` | 是 | default: 'pending' |
+| `supersedesId` | `TEXT` | 否 | FK |
+| `previousRevision` | `INTEGER` | 否 | FK |
+| `createdAt` | `BIGINT` | 是 |  |
+| `effectiveAt` | `BIGINT` | 否 |  |
+| `revokedAt` | `BIGINT` | 否 |  |
+| `rejectedAt` | `BIGINT` | 否 |  |
+| `approvalRef` | `TEXT` | 否 |  |
+| `closureRef` | `TEXT` | 否 |  |
+| `invalidated` | `BOOLEAN` | 是 | default: false |
+
+复合唯一约束：`id + studentId + episodeKey + dimension + rulesId + revision`、`studentId + episodeKey + dimension + rulesId + revision`。
 
 ### FeedbackAttachment
 
@@ -1836,6 +1915,18 @@ erDiagram
 | `createdBy` | `TEXT` | 是 | default: 'teacher' |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 | `updatedAt` | `DATETIME` | 是 |  |
+
+
+### ScoringRuleVersion
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `version` | `TEXT` | 是 | unique |
+| `algorithmVersion` | `TEXT` | 是 |  |
+| `configJson` | `TEXT` | 是 |  |
+| `contentHash` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 
 ### Semester

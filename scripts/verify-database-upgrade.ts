@@ -1,12 +1,13 @@
 import "dotenv/config";
 import { createClient } from "@libsql/client";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { sqliteFileUrl } from "../src/lib/sqlite-file-url";
+import { createDatabaseBackup, restoreDatabaseBackup, verifyDatabaseBackup } from "../src/services/database-backup-service";
 
 const WINDOWS_WORKER_TEMP_ENV = "STUDENT_TRACK_INTERNAL_UPGRADE_TEMP";
 const TEMPORARY_DIRECTORY_PREFIX = "student-track-upgrade-";
@@ -285,6 +286,42 @@ async function applyMigrationFiles(projectRoot: string, databasePath: string, na
     }
   } finally {
     client.close();
+  }
+}
+
+const ASSESSMENT_MIGRATION = "20261215190000_b4_assessment_versions";
+const ASSESSMENT_TABLES = ["ScoringRuleVersion", "EventAssessment"];
+
+// Preserve whitespace inside SQL literals and quoted identifiers. SQLite stores
+// the original CREATE statements, including CHECKs and deferred foreign keys.
+function normalizeSchemaSql(sql: string) {
+  return sql.replace(/('(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\])|\s+/g,
+    (match, quoted: string | undefined) => quoted ?? match.replace(/\s+/g, " ")).trim().replace(/;$/, "");
+}
+
+async function assessmentSchema(databasePath: string) {
+  const client = createClient({ url: sqliteFileUrl(databasePath) });
+  try {
+    const result = await client.execute({
+      sql: "SELECT type, name, sql FROM sqlite_master WHERE (tbl_name IN (?, ?) OR (type = 'trigger' AND name GLOB 'assessment_*')) AND type IN ('table', 'index', 'trigger') AND sql IS NOT NULL ORDER BY type, name",
+      args: ASSESSMENT_TABLES,
+    });
+    const objects = new Map(result.rows.map((row) => [
+      `${String(row.type)}:${String(row.name)}`,
+      normalizeSchemaSql(String(row.sql)),
+    ]));
+    for (const table of ASSESSMENT_TABLES) {
+      if (!objects.has(`table:${table}`)) throw new Error(`评分迁移缺少表 ${table}`);
+    }
+    return objects;
+  } finally {
+    client.close();
+  }
+}
+
+function assertAssessmentSchema(expected: Map<string, string>, actual: Map<string, string>, label: string) {
+  for (const [name, sql] of expected) {
+    if (actual.get(name) !== sql) throw new Error(`${label} 评分表定义改变或丢失：${name}`);
   }
 }
 
@@ -730,6 +767,153 @@ async function verifySyntheticBeta3FeedbackUpgrade(projectRoot: string, temporar
   await assertNewSchema(databasePath);
 }
 
+async function seedSyntheticAssessmentLegacyDatabase(databasePath: string) {
+  const client = createClient({ url: sqliteFileUrl(databasePath) });
+  try {
+    await client.executeMultiple(`
+      INSERT INTO "Semester" ("id", "name", "startDate", "endDate")
+        VALUES ('assessment-semester', '固定合成学期', '2026-01-01', '2026-06-30');
+      INSERT INTO "Student" ("id", "studentId", "name", "gender", "updatedAt")
+        VALUES ('assessment-student', 'synthetic-assessment', '固定合成学生', '未知', '2026-01-01');
+      INSERT INTO "ClassSession" ("id", "code", "semesterId", "semesterNumber", "date")
+        VALUES ('assessment-session', 'synthetic-assessment-session', 'assessment-semester', 1, '2026-01-01');
+      INSERT INTO "Event" ("id", "studentId", "sessionId", "type", "description", "rawText")
+        VALUES ('assessment-event', 'assessment-student', 'assessment-session', '课堂表现', '固定合成事件', '固定合成原文');
+    `);
+  } finally {
+    client.close();
+  }
+}
+
+async function seedSyntheticAssessmentDatabase(databasePath: string) {
+  const client = createClient({ url: sqliteFileUrl(databasePath) });
+  try {
+    await client.executeMultiple(`
+      INSERT INTO "ScoringRuleVersion" ("id", "version", "algorithmVersion", "configJson", "contentHash")
+        VALUES ('assessment-rule', 'synthetic-v1', 'synthetic-v1', '{}', '${"a".repeat(64)}');
+      INSERT INTO "EventAssessment" (
+        "id", "studentId", "episodeKey", "eventId", "sourceHash", "sourceVersion", "dimension",
+        "revision", "rulesId", "rubricVersion", "assessorKind", "status", "createdAt"
+      ) VALUES (
+        'assessment-record', 'assessment-student', 'event:assessment-event', 'assessment-event', '${"b".repeat(64)}',
+        'synthetic-v1', 'initiative', 1, 'assessment-rule', 'synthetic-v1', 'simulation', 'pending', 1797292800000
+      );
+    `);
+  } finally {
+    client.close();
+  }
+}
+
+async function verifyAssessmentDeploy(projectRoot: string, temporaryDirectory: string, databasePath: string, names: string[]) {
+  const isolatedRoot = path.join(temporaryDirectory, "assessment-prisma");
+  const migrationsPath = path.join(isolatedRoot, "migrations");
+  await mkdir(migrationsPath, { recursive: true });
+  await copyFile(path.join(projectRoot, "prisma", "migrations", "migration_lock.toml"), path.join(migrationsPath, "migration_lock.toml"));
+  const configPath = path.join(isolatedRoot, "prisma.config.mjs");
+  await writeFile(configPath, `export default ${JSON.stringify({
+    schema: path.join(projectRoot, "prisma", "schema.prisma"),
+    migrations: { path: migrationsPath },
+    datasource: { url: sqliteFileUrl(databasePath) },
+  })};\n`);
+  const addMigrations = async (selected: string[]) => {
+    for (const name of selected) {
+      await cp(path.join(projectRoot, "prisma", "migrations", name), path.join(migrationsPath, name), { recursive: true });
+    }
+  };
+  const deploy = () => {
+    const result = spawnSync(process.execPath, [path.join(projectRoot, "node_modules", "prisma", "build", "index.js"), "migrate", "deploy", "--config", configPath], {
+      cwd: projectRoot,
+      env: { ...process.env, DATABASE_URL: sqliteFileUrl(databasePath) },
+      encoding: "utf8",
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`隔离 Prisma 升级失败：${result.stderr}\n${result.stdout}`);
+  };
+  const empty = createClient({ url: sqliteFileUrl(databasePath) });
+  try {
+    await empty.execute("PRAGMA user_version = 0");
+  } finally {
+    empty.close();
+  }
+  await addMigrations(names.filter((name) => name < ASSESSMENT_MIGRATION));
+  deploy();
+  await seedSyntheticAssessmentLegacyDatabase(databasePath);
+  const legacyColumns = {
+    Semester: ["id", "name", "startDate", "endDate"],
+    Student: ["id", "studentId", "name", "gender"],
+    ClassSession: ["id", "code", "semesterId", "semesterNumber", "date"],
+    Event: ["id", "studentId", "sessionId", "type", "description", "rawText"],
+  };
+  const legacy = await inspect(databasePath, legacyColumns);
+  assertColumnsAvailable(legacy, legacyColumns, "评分迁移前合成旧库");
+  for (const table of Object.keys(legacyColumns)) {
+    if (legacy.rowCounts[table] !== 1) throw new Error(`评分迁移前合成旧库 ${table} 行数异常`);
+  }
+  await addMigrations([ASSESSMENT_MIGRATION]);
+  deploy();
+  const upgraded = await inspect(databasePath, legacyColumns);
+  assertColumnsAvailable(upgraded, legacyColumns, "评分迁移后合成旧库");
+  assertPreserved(legacy, upgraded, "评分迁移前合成旧库");
+  return { addMigrations, deploy };
+}
+
+async function verifyAssessmentUpgrade(projectRoot: string, temporaryDirectory: string) {
+  const databasePath = path.join(temporaryDirectory, "assessment-upgrade.db");
+  const names = await migrationNames(projectRoot);
+  if (!names.includes(ASSESSMENT_MIGRATION)) throw new Error("找不到评分版本迁移");
+  const { addMigrations, deploy } = await verifyAssessmentDeploy(projectRoot, temporaryDirectory, databasePath, names);
+  const expectedSchema = await assessmentSchema(databasePath);
+  await seedSyntheticAssessmentDatabase(databasePath);
+  const columns: Record<string, string[]> = {};
+  const client = createClient({ url: sqliteFileUrl(databasePath) });
+  try {
+    for (const table of ASSESSMENT_TABLES) {
+      const info = await client.execute(`PRAGMA table_info(${quoteIdentifier(table)})`);
+      columns[table] = info.rows.map((row) => String(row.name));
+      if (await tableRowCount(client, table) === 0) throw new Error(`合成评分库 ${table} 缺少样本`);
+    }
+  } finally {
+    client.close();
+  }
+  const before = await inspect(databasePath, columns);
+  const laterMigrations = names.filter((name) => name > ASSESSMENT_MIGRATION);
+  if (laterMigrations.length) {
+    await addMigrations(laterMigrations);
+    deploy();
+  }
+  const after = await inspect(databasePath, columns);
+  assertPreserved(before, after, "评分版本后续升级");
+  assertColumnsAvailable(after, columns, "评分版本后续升级");
+  assertAssessmentSchema(expectedSchema, await assessmentSchema(databasePath), "评分版本后续升级");
+
+  const archiveDir = path.join(temporaryDirectory, "assessment-archives");
+  const mediaRoot = path.join(temporaryDirectory, "assessment-media");
+  const backup = await createDatabaseBackup({ databasePath, archiveDir, mediaRoot, prefix: "assessment" });
+  await verifyDatabaseBackup(backup.backupPath);
+  const restoredPath = path.join(temporaryDirectory, "assessment-restored.db");
+  // The restore service creates a pre-restore backup, so initialize its isolated target first.
+  await copyFile(backup.backupPath, restoredPath);
+  const target = createClient({ url: sqliteFileUrl(restoredPath) });
+  try {
+    // Reproduce a Prisma rebuild losing the custom partial index on the disposable restore target.
+    await target.execute("DROP INDEX assessment_effective");
+  } finally {
+    target.close();
+  }
+  const damaged = await assessmentSchema(restoredPath);
+  let detected = false;
+  try {
+    assertAssessmentSchema(expectedSchema, damaged, "模拟后续迁移");
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("index:assessment_effective")) throw error;
+    detected = true;
+  }
+  if (!detected) throw new Error("未发现评分有效版本唯一索引丢失");
+  await restoreDatabaseBackup({ backupPath: backup.backupPath, databasePath: restoredPath, archiveDir, mediaRoot });
+  assertPreserved(before, await inspect(restoredPath, columns), "评分版本备份恢复");
+  assertAssessmentSchema(expectedSchema, await assessmentSchema(restoredPath), "评分版本备份恢复");
+}
+
 async function verifyUpgrade(temporaryDirectory: string) {
   const projectRoot = process.cwd();
   // Automated checks never open the teaching database, even to make a copy.
@@ -737,7 +921,8 @@ async function verifyUpgrade(temporaryDirectory: string) {
   await verifySynthetic129FeedbackUpgrade(projectRoot, temporaryDirectory);
   await verifySynthetic1210FeedbackUpgrade(projectRoot, temporaryDirectory);
   await verifySyntheticBeta3FeedbackUpgrade(projectRoot, temporaryDirectory);
-  console.log("数据库升级验证通过：全新迁移链、固定合成旧库和固定 1.2.9/1.2.10/beta.3 反馈库通过完整性检查；未读取真实教学数据库。");
+  await verifyAssessmentUpgrade(projectRoot, temporaryDirectory);
+  console.log("数据库升级验证通过：全新迁移链、固定合成旧库和固定 1.2.9/1.2.10/beta.3 反馈库、评分版本升级及备份恢复通过完整性检查；未读取真实教学数据库。");
 }
 
 function checkedWorkerDirectory(value: string) {
