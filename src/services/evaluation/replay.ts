@@ -24,15 +24,23 @@ const request = z.strictObject({
   dimension: z.enum(dimensions),
   asOf: instant,
   // A count alone cannot establish which opportunities were observed.
-  opportunities: z
-    .union([
-      z.int().nonnegative(),
-      z.array(z.strictObject({ id, state: z.enum(["observed", "unobserved", "not_assigned", "excused"]) })),
-    ])
-    .nullable(),
+  opportunities: z.int().nonnegative().nullable(),
   cohort: id.optional(),
   events: z.array(event),
 });
+// Supplied separately from submitted observations by the synthetic replay caller.
+// Windows are half-open so adjacent sessions cannot claim the same instant.
+const opportunity = z
+  .strictObject({
+    id,
+    studentId: id,
+    dimension: z.enum(dimensions),
+    sessionId: id,
+    start: instant,
+    end: instant,
+    state: z.enum(["observed", "unobserved", "not_assigned", "excused"]),
+  })
+  .refine((item) => item.start < item.end);
 
 function finite(x: number) {
   if (!Number.isFinite(x)) throw new RangeError("Non-finite evaluation");
@@ -57,7 +65,7 @@ function lookup(table: Record<string, number>, key: string) {
 }
 
 /** Replay a frozen, single-dimension set of resolved facts. No approval flags or model writes. */
-export function replay(rawInput: unknown, rawRules: unknown) {
+export function replay(rawInput: unknown, rawRules: unknown, rawRoster?: unknown) {
   const input = request.parse(rawInput);
   const rules = rulesSchema.parse(rawRules);
   const p = rules.policies[input.dimension];
@@ -72,16 +80,22 @@ export function replay(rawInput: unknown, rawRules: unknown) {
     unique.set(row.key, row);
   }
 
-  const roster = new Map<string, string>();
-  const hasRoster = Array.isArray(input.opportunities);
-  if (Array.isArray(input.opportunities)) {
-    for (const item of input.opportunities) {
-      if (roster.has(item.id) && roster.get(item.id) !== item.state) throw new Error("Conflicting opportunity");
-      roster.set(item.id, item.state);
+  const roster = new Map<string, z.output<typeof opportunity>>();
+  const hasRoster = rawRoster !== undefined;
+  if (hasRoster) {
+    if (input.opportunities !== null) throw new Error("Conflicting opportunity sources");
+    for (const item of z.array(opportunity).parse(rawRoster)) {
+      if (item.studentId !== input.studentId || item.dimension !== input.dimension)
+        throw new Error("Mixed opportunity scope");
+      const previous = roster.get(item.id);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(item)) throw new Error("Conflicting opportunity");
+      roster.set(item.id, item);
     }
   }
-  const applicable = Array.isArray(input.opportunities)
-    ? [...roster.values()].filter((state) => state === "observed" || state === "unobserved").length
+  const applicable = hasRoster
+    ? [...roster.values()].filter(
+        (item) => item.start <= input.asOf && (item.state === "observed" || item.state === "unobserved"),
+      ).length
     : input.opportunities;
   const covered = new Set<string>();
   const sessions = new Set<string>();
@@ -93,7 +107,17 @@ export function replay(rawInput: unknown, rawRules: unknown) {
   const day = 86400000;
   for (const key of [...unique.keys()].sort()) {
     const row = unique.get(key)!;
-    if (hasRoster && (!row.opportunityId || roster.get(row.opportunityId) !== "observed")) continue;
+    // Accumulated behaviors can stand alone. A referenced opportunity must
+    // independently establish scope, session, time and observation status.
+    const linked = row.opportunityId ? roster.get(row.opportunityId) : undefined;
+    const matched =
+      !!linked &&
+      linked.state === "observed" &&
+      row.sessionId === linked.sessionId &&
+      row.time >= linked.start &&
+      row.time < linked.end;
+    if (row.opportunityId && !matched) continue;
+    if ((level || exam) && hasRoster && !matched) continue;
     let base = row.score;
     if (exam) {
       if (
@@ -125,7 +149,7 @@ export function replay(rawInput: unknown, rawRules: unknown) {
     if (contribution > 0) positive = finite(positive + contribution);
     else negative = finite(negative + contribution);
     if (row.sessionId) sessions.add(row.sessionId);
-    if (hasRoster && row.opportunityId) covered.add(row.opportunityId);
+    if (matched) covered.add(linked!.id);
     contributions.push({ key, time: row.time, base, weight: effective, contribution });
   }
   const stale = latest !== null && (input.asOf - latest) / day > p.staleDays;
@@ -155,13 +179,13 @@ export function replay(rawInput: unknown, rawRules: unknown) {
     value: null,
     raw: null,
   });
-  if (!exam && !level && !unique.size && applicable === 0) {
+  if (!exam && !level && !contributions.length && applicable === 0) {
     return { ...common, status: "inactive", value: 0, raw: null, reason: "未开始" };
   }
   if (stale && (level || exam || p.stalePolicy === "withhold")) return unavailable("stale", "证据已过期");
   if (!weight) return unavailable("unknown", "缺少可用证据");
   if (
-    applicable === 0 ||
+    ((level || exam) && applicable === 0) ||
     contributions.length < p.minEpisodes ||
     sessions.size < p.minSessions ||
     ((level || p.minCoverage > 0) && (coverage === null || coverage < p.minCoverage))

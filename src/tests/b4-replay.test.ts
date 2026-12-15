@@ -32,6 +32,10 @@ function initiative(events: ReturnType<typeof event>[], opportunities: number | 
   );
 }
 
+function opportunity(id: string, sessionId: string, state = "observed", dimension = "ability") {
+  return { id, studentId: "example-student", dimension, sessionId, start: AS_OF - DAY, end: AS_OF + DAY, state };
+}
+
 describe("experimental evaluation replay", () => {
   it("keeps the curve continuous, positive and below its ceiling", () => {
     expect(positiveScore(0, curve)).toBeCloseTo(5 / Math.E);
@@ -112,13 +116,17 @@ describe("experimental evaluation replay", () => {
           studentId: "example-student",
           dimension: "ability",
           asOf: AS_OF,
-          opportunities: Array.from({ length: opportunities }, (_, i) => ({
-            id: String(i),
-            state: i < observations.length ? "observed" : "unobserved",
-          })),
+          opportunities: null,
           events: observations.map((row, i) => ({ ...row, opportunityId: String(i) })),
         },
         experimentalRules,
+        Array.from({ length: opportunities }, (_, i) =>
+          opportunity(
+            String(i),
+            observations[i]?.sessionId ?? `example-session-${i}`,
+            i < observations.length ? "observed" : "unobserved",
+          ),
+        ),
       );
     expect(ability(events, 6).status).toBe("available");
     expect(ability(events.slice(0, 2), 4).status).not.toBe("available");
@@ -135,19 +143,22 @@ describe("experimental evaluation replay", () => {
     const events = [1, 2, 3].map((i) => ({ ...event(String(i), 3), sessionId: String(i), opportunityId: "a" }));
     const input = { studentId: "example-student", dimension: "ability", asOf: AS_OF, events };
     const opportunities = [
-      { id: "a", state: "observed" },
-      { id: "a", state: "observed" },
-      { id: "b", state: "unobserved" },
-      { id: "c", state: "unobserved" },
-      { id: "d", state: "not_assigned" },
-      { id: "e", state: "excused" },
+      opportunity("a", "1"),
+      opportunity("a", "1"),
+      opportunity("b", "2", "unobserved"),
+      opportunity("c", "3", "unobserved"),
+      opportunity("d", "4", "not_assigned"),
+      opportunity("e", "5", "excused"),
     ];
     const extra = ["b", "d", "e"].map((id) => ({ ...event(id, -5), opportunityId: id }));
-    expect(replay({ ...input, opportunities, events: [...events, ...extra] }, experimentalRules)).toMatchObject({
+    expect(
+      replay({ ...input, opportunities: null, events: [...events, ...extra] }, experimentalRules, opportunities),
+    ).toMatchObject({
       opportunities: 3,
       coveredOpportunities: 1,
       coverage: 1 / 3,
-      episodes: 3,
+      episodes: 1,
+      sessions: 1,
       negative: 0,
       value: null,
     });
@@ -158,8 +169,84 @@ describe("experimental evaluation replay", () => {
       });
     }
     expect(
-      replay({ ...input, opportunities: opportunities.slice(0, 1), asOf: AS_OF + 113 * DAY }, experimentalRules),
+      replay(
+        { ...input, opportunities: null, asOf: AS_OF + 113 * DAY },
+        experimentalRules,
+        opportunities.slice(0, 1),
+      ),
     ).toMatchObject({ status: "stale", value: null });
+  });
+
+  it("binds opportunity evidence to the trusted student, dimension, session and time window", () => {
+    const input = { studentId: "example-student", dimension: "ability", asOf: AS_OF, opportunities: null };
+    const roster = [opportunity("a", "example-session")];
+    const valid = { ...event("example-valid", 3, { sessionId: "example-session" }), opportunityId: "a" };
+    const forged = [
+      { ...valid, key: "example-other-session", sessionId: "other-session" },
+      { ...valid, key: "example-before", time: AS_OF - DAY - 1 },
+      { ...valid, key: "example-end", time: AS_OF + DAY },
+    ];
+    expect(
+      replay({ ...input, asOf: AS_OF + DAY, events: [valid, ...forged] }, experimentalRules, roster),
+    ).toMatchObject({
+      episodes: 1,
+      sessions: 1,
+      coveredOpportunities: 1,
+      status: "provisional",
+    });
+    expect(() =>
+      replay({ ...input, events: [valid] }, experimentalRules, [{ ...roster[0], studentId: "other-student" }]),
+    ).toThrow();
+    expect(() =>
+      replay({ ...input, events: [valid] }, experimentalRules, [{ ...roster[0], dimension: "relationship" }]),
+    ).toThrow();
+    expect(() =>
+      replay({ ...input, events: [valid] }, experimentalRules, [
+        ...roster,
+        { ...roster[0], sessionId: "other-session" },
+      ]),
+    ).toThrow();
+    expect(
+      replay({ ...input, events: [valid, { ...valid, key: "example-copy" }] }, experimentalRules, roster),
+    ).toMatchObject({ sessions: 1, coveredOpportunities: 1, value: null });
+  });
+
+  it("keeps independent accumulated behaviors when a roster contains inapplicable or unverified opportunities", () => {
+    const input = {
+      studentId: "example-student",
+      dimension: "initiative",
+      asOf: AS_OF,
+      opportunities: null,
+      events: [event("example-positive", 4), event("example-negative", -3)],
+    };
+    const roster = [
+      opportunity("a", "example-session", "not_assigned", "initiative"),
+      opportunity("b", "example-session", "excused", "initiative"),
+      opportunity("c", "example-session", "unobserved", "initiative"),
+    ];
+    expect(replay(input, experimentalRules, roster)).toMatchObject({
+      status: "available",
+      episodes: 2,
+      positive: 4,
+      negative: -3,
+      opportunities: 1,
+      coveredOpportunities: 0,
+    });
+    expect(replay({ ...input, events: [] }, experimentalRules, roster)).toMatchObject({
+      status: "unknown",
+      value: null,
+    });
+    expect(replay({ ...input, events: [] }, experimentalRules, roster.slice(0, 2))).toMatchObject({
+      status: "inactive",
+      value: 0,
+    });
+    expect(
+      replay(
+        { ...input, events: [{ ...input.events[0], opportunityId: "c", sessionId: "example-session" }] },
+        experimentalRules,
+        roster,
+      ),
+    ).toMatchObject({ status: "unknown", episodes: 0, value: null });
   });
 
   it("compares effective exposure only, preferring real opportunities and rejecting circular inputs", () => {
