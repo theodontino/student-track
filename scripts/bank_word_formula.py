@@ -93,6 +93,8 @@ def _render_cmd(par, s: str, i: int, size: float, bold: bool, sub: bool, sup: bo
         num, j = _read_group(s, j); den, j = _read_group(s, j)
         if re.search(r"\\(?:d|t)?frac\b", num) or re.search(r"\\(?:d|t)?frac\b", den):
             raise _FormulaError("nested frac unsupported")
+        # Linear Word runs lose the fraction bar's grouping before scripts or products.
+        _emit(par, "(", size, bold, sub, sup)
         for idx, part in enumerate((num, den)):
             if idx:
                 _emit(par, "/", size, bold, sub, sup)
@@ -102,6 +104,7 @@ def _render_cmd(par, s: str, i: int, size: float, bold: bool, sub: bool, sup: bo
             _render_math(par, part, size, bold, sub, sup)
             if wrap:
                 _emit(par, ")", size, bold, sub, sup)
+        _emit(par, ")", size, bold, sub, sup)
     elif cmd == "sqrt":
         root, j = _read_bracket(s, j); body, j = _read_group(s, j)
         if root:

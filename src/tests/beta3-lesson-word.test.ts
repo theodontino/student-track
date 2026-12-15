@@ -364,7 +364,7 @@ describe("M3 lesson Word", () => {
       data: {
         versions: { create: {
           versionNumber: 1, changeKind: "initial_capture", createdBy: "teacher",
-          stemText: "浓度计算：$\\frac{1}{2x}$ 与 $\\frac{a}{b}$",
+          stemText: "浓度计算：$\\frac{1}{2x}$ 与 $\\frac{a}{b}^{2}$、$\\frac{1}{2}x$、$\\frac{1}{2}\\frac{a}{b}$",
         } },
       },
       include: { versions: true },
@@ -377,7 +377,9 @@ describe("M3 lesson Word", () => {
     });
     const text = paragraphs(docx).join("\n");
     expect(text).toContain("1/(2x)");
-    expect(text).toContain("a/b");
+    expect(text).toContain("(a/b)2、(1/2)x、(1/2)(a/b)");
+    const { documentXml } = inspectDocx(docx);
+    expect(documentXml).toMatch(/<w:t>\)<\/w:t><\/w:r><w:r><w:rPr>[^]*?<w:vertAlign w:val="superscript"\/><\/w:rPr><w:t>2<\/w:t>/);
 
     const qNested = await prisma.question.create({
       data: {
