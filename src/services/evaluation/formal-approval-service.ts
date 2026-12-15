@@ -19,7 +19,8 @@ const freezeBatchSchema = z.strictObject({
   createdBy:id.optional(), // legacy input; never used as the authority
   items:z.array(itemSchema).min(1).max(100),
 });
-const assessmentRequest = z.strictObject({ assessmentId:id, revokePrevious:z.boolean().default(false) });
+const assessmentRequest = z.strictObject({ assessmentId:id, revokePrevious:z.boolean().default(false),
+  effectiveMultiplier:z.number().min(.5).max(1.5).optional(),effectiveReason:z.string().trim().min(1).max(1000).optional() });
 const creditRequest = z.strictObject({
   commitmentId:id, deliveredAt:z.iso.datetime({offset:true}), deliveryEvidenceRef:id,
 });
@@ -175,7 +176,7 @@ export async function executeApprovedBatch(db:PrismaClient,input:{
       } else {
         try {
           if(batch.batchType==="assessment_publish") {
-            const req=assessmentRequest.parse({assessmentId:p.assessmentId,revokePrevious:p.revokePrevious});
+            const req=assessmentRequest.parse({assessmentId:p.assessmentId,revokePrevious:p.revokePrevious,effectiveMultiplier:p.effectiveMultiplier,effectiveReason:p.effectiveReason});
             const live=await assessmentFacts(tx,req.assessmentId);
             if(!live || canonicalSha256(live)!==canonicalSha256(p.reviewedFacts))
               throw new ServiceError("评价目标或前序版本已变化",409);

@@ -83,6 +83,8 @@ model StudentLabel {
 
 // 1. 学生基础档案
 model Student {
+  evaluationEpisodeLinks EvaluationEpisodeLink[]
+  communicationAssessments CommunicationAssessment[]
   renewalRecords RenewalRecord[]
   teachingWorkRecords TeachingWorkRecord[]
   schoolIdentities StudentSchoolIdentity[]
@@ -215,6 +217,7 @@ model Event {
 
 // 4. 家校沟通记录（绑定课次）
 model Communication {
+  assessments CommunicationAssessment[]
   id        String   @id @default(cuid())
   studentId String
   sessionId String   // 关联课次（必填）
@@ -1677,6 +1680,8 @@ model ScoringRuleVersion {
   createdAt        DateTime @default(now())
   assessments      EventAssessment[]
   activations      ScoringRuleActivation[]
+  activationHistory ScoringRuleActivationHistory[]
+  communicationAssessments CommunicationAssessment[]
 }
 
 model EventAssessment {
@@ -1706,6 +1711,8 @@ model EventAssessment {
   approvalRef         String?
   closureRef          String?
   invalidated         Boolean @default(false)
+  productionJson      String?
+  effectiveReason     String?
 
   student  Student @relation(fields: [studentId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   event    Event? @relation(fields: [eventId], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -1926,6 +1933,7 @@ model EvaluationOpportunityWindow {
   confirmedBy String
   confirmedAt DateTime @default(now())
   student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  invalidation OpportunityWindowInvalidation?
   @@unique([studentId, dimension, revision])
   @@index([studentId, dimension, confirmedAt])
 }
@@ -2055,4 +2063,59 @@ model PaperSetRevision {
   @@unique([paperKey,revision])
   @@index([ownerKey,approvedAt])
   @@index([basketRevisionId])
+}
+
+model ScoringRuleActivationHistory {
+  id String @id @default(cuid())
+  scopeKey String
+  rulesId String
+  activatedBy String
+  activatedAt DateTime
+  note String?
+  rules ScoringRuleVersion @relation(fields:[rulesId],references:[id],onDelete:Restrict)
+  @@index([scopeKey,activatedAt])
+}
+// Teacher-confirmed identity of one behavior, not fuzzy text matching.
+model EvaluationEpisodeLink {
+  id String @id @default(cuid())
+  studentId String
+  groupKey String
+  revision Int
+  status String
+  canonicalKey String
+  membersJson String
+  invalidated Boolean @default(false)
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  student Student @relation(fields:[studentId],references:[id],onDelete:Cascade)
+  @@unique([studentId,groupKey,revision])
+  @@index([studentId,confirmedAt])
+}
+// Real customer communication uses its own occurredAt, not a fabricated event.
+model CommunicationAssessment {
+  id String @id @default(cuid())
+  studentId String
+  communicationId String
+  rulesId String
+  revision Int
+  status String
+  grade Int?
+  invalidated Boolean @default(false)
+  sourceHash String
+  evidenceRef String
+  confirmedBy String
+  confirmedAt DateTime @default(now())
+  communication Communication @relation(fields:[communicationId],references:[id],onDelete:Cascade)
+  student Student @relation(fields:[studentId],references:[id],onDelete:Cascade)
+  rules ScoringRuleVersion @relation(fields:[rulesId],references:[id],onDelete:Restrict)
+  @@unique([communicationId,rulesId,revision])
+  @@index([studentId,rulesId,confirmedAt])
+}
+
+model OpportunityWindowInvalidation {
+  windowId String @id
+  invalidatedAt DateTime @default(now())
+  reason String
+  window EvaluationOpportunityWindow @relation(fields:[windowId],references:[id],onDelete:Cascade)
 }

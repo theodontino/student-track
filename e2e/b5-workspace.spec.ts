@@ -156,3 +156,34 @@ test("B5 续班与独立教学真实业务入口",async({page,request})=>{
   expect(data.renewal[0].totals.eligible).toBe(data.overview.rosterCount);
   expect(data.work.current.some((r:{title:string;kind:string;status:string})=>r.title==="E2E 合成独立辅导"&&r.kind==="independent_teaching"&&r.status==="closed")).toBe(true);
 });
+
+test("RC B 教师评价配置与只读规则回测",async({page,request})=>{
+  test.setTimeout(90_000);
+  const {productionCalibrationCandidate}=await import("../src/config/evaluation");
+  const headers={"x-st-teacher-confirmation":TEST_TEACHER_CONFIRMATION};
+  const register=async(version:string)=>{
+    const res=await request.post("/api/b4/assessments",{headers,data:{action:"register_rules",rules:{...productionCalibrationCandidate,version}}});
+    expect(res.status()).toBe(201);
+    return (await res.json()).rule.id as string;
+  };
+  const baseline=await register("e2e-rc-b-baseline");
+  const experiment=await register("e2e-rc-b-experiment");
+  await page.goto(url);
+  const panel=page.getByTestId("rc-b-evaluation");
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button",{name:"读取可评价事实"}).click();
+  await expect(panel).toContainText("自动评价尚未开启");
+  const ruleSelect=page.getByLabel("已注册规则");
+  await ruleSelect.selectOption(baseline);
+  await page.getByRole("button",{name:"教师确认激活此版本"}).click();
+  await confirm(page);
+  await expect(page.getByText("当前全局规则：e2e-rc-b-baseline。",{exact:false})).toBeVisible();
+  await panel.getByRole("button",{name:"读取激活历史"}).click();
+  await expect(panel.locator("summary").filter({hasText:"e2e-rc-b-baseline"})).toBeVisible();
+  await panel.getByLabel("基线规则（取其已确认评价）").selectOption(baseline);
+  await panel.getByLabel("实验规则（同一批事实重放）").selectOption(experiment);
+  await panel.getByRole("button",{name:"冻结并运行只读对照"}).click();
+  await expect(panel).toContainText(/输入摘要 [0-9a-f]{64}/);
+  await expect(panel.getByRole("columnheader",{name:"实验覆盖/均值"})).toBeVisible();
+  await expect(panel.getByRole("button",{name:"导出本机冻结输入与对照结果（含内部学生标识）"})).toBeVisible();
+});

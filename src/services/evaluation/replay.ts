@@ -18,6 +18,7 @@ const event = z.strictObject({
   verification: id.default("verified"),
   repeatIndex: z.int().nonnegative().default(0),
   early: z.boolean().default(false),
+  override:z.number().min(0.5).max(1.5).default(1),
 });
 const request = z.strictObject({
   studentId: id,
@@ -138,7 +139,7 @@ export function replay(rawInput: unknown, rawRules: unknown, rawRoster?: unknown
         lookup(p.typeWeights, row.type) *
         lookup(p.verificationWeights, row.verification) *
         p.repeatWeights[Math.min(row.repeatIndex, p.repeatWeights.length - 1)] *
-        (row.early ? p.earlyWeight : 1),
+        (row.early ? p.earlyWeight : 1) * row.override,
     );
     if (!factor) continue;
     latest = Math.max(latest ?? row.time, row.time);

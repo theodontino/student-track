@@ -30,6 +30,7 @@ type AssessmentData = {
     id: string; dimension: string; signedGrade: number | null; revision: number;
     status: string; invalidated: boolean; episodeKey: string; rubricVersion: string;
     eventId: string | null; responseId: string | null; sourceHash: string;
+    productionJson:string|null;effectiveReason:string|null;baseWeight:number;proposedMultiplier:number|null;effectiveMultiplier:number|null;
   }>;
 };
 type Ledger = {
@@ -273,9 +274,26 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
         {assessments?.assessments.map(a => <details key={a.id} className={row}>
           <summary>{a.dimension} · {a.signedGrade ?? "未评分"} · r{a.revision} · {states[a.status] ?? a.status}{a.invalidated ? "（已失效）" : ""}</summary>
           <p className="break-all">{a.episodeKey} · {a.rubricVersion} · {a.sourceHash}</p>
-          {a.status === "pending" && !a.invalidated && <button className={button} onClick={() => stage("approvals", {
-            action:"freeze", payload:{ batchType:"assessment_publish", title:"评价审核", items:[{ itemId:a.id, summary:a.dimension, payload:{ assessmentId:a.id } }] }
-          }, "冻结评价审批")}>加入审批</button>}
+          <p>默认倍率 {a.baseWeight} · 建议 {a.proposedMultiplier??"未建议"} · 生效 {a.effectiveMultiplier??"未生效"}</p>
+          {a.effectiveReason&&<p>生效依据：{a.effectiveReason}</p>}
+          {a.productionJson&&<details><summary>评价依据、模型与规则准入</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(JSON.parse(a.productionJson),null,2)}</pre></details>}
+          {a.status==="pending"&&!a.invalidated&&<form className="space-y-2" onSubmit={e=>{
+            e.preventDefault();const f=new FormData(e.currentTarget),effectiveMultiplier=Number(f.get("multiplier")),effectiveReason=String(f.get("reason")??"").trim();
+            const payload={assessmentId:a.id,revokePrevious:f.has("replace"),effectiveMultiplier,effectiveReason};
+            stage("approvals",{action:"freeze",payload:{batchType:"assessment_publish",title:"评价审核",items:[{itemId:a.id,summary:a.dimension,payload}]}},
+              "冻结评价及本次有效倍率审批",{candidate:a,payload});
+          }}>
+            <label>确认生效倍率<input name="multiplier" className="w-full rounded border px-2 py-1" type="number" min=".5" max="1.5" step=".01" defaultValue={1} required/></label>
+            <label>本次核对理由<input name="reason" className="w-full rounded border px-2 py-1" required/></label>
+            <label><input type="checkbox" name="replace"/> 明确撤销同来源旧生效修订</label>
+            <button className={button}>加入审批</button>
+          </form>}
+          {a.status==="pending"&&<form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);stage("assessments",{action:"reject",assessmentId:a.id,closureRef:String(f.get("reason"))},"驳回评价候选");}}>
+            <label>驳回原因<input name="reason" required className="w-full rounded border px-2 py-1"/></label><button className={button}>驳回</button>
+          </form>}
+          {a.status==="effective"&&<form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);stage("assessments",{action:"revoke",assessmentId:a.id,closureRef:String(f.get("reason"))},"撤销正式评价并重算");}}>
+            <label>撤销原因<input name="reason" required className="w-full rounded border px-2 py-1"/></label><button className={button}>撤销评价</button>
+          </form>}
         </details>)}
       </section>
       {assessments && <B5ConfirmedEvidencePanel facts={assessments.evidence} rules={assessments.rules}

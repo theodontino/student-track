@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { requestJson } from "@/lib/api-client";
-import { teacherCalibrationCandidate, rulesSchema } from "@/config/evaluation";
+import { teacherCalibrationCandidate, productionCalibrationCandidate, rulesSchema } from "@/config/evaluation";
+import { RCBEvaluationPanel } from "./RCBEvaluationPanel";
 import type { PostAction } from "./B5LedgerAndApprovalPanels";
 
 type Identity={id:string;grade:string;administrativeClass:string;effectiveFrom:string;effectiveThrough:string;
@@ -12,14 +13,17 @@ type Exam={id:string;identityId:string;examKey:string;revision:number;status:str
   rawScore:number|null;rawMaxScore:number|null;assignedScore:number|null;assignedMaxScore:number|null;evidenceRef:string};
 type Window={id:string;dimension:string;revision:number;status:string;from:string;through:string;evidenceRef:string;
   manifest:Array<{sessionId:string;sessionDate:string;state:string;episodeKeys:string[]}>};
-export type ConfirmedEvidenceData={identities:Identity[];exams:Exam[];windows:Window[]};
+export type ConfirmedEvidenceData={identities:Identity[];exams:Exam[];windows:Window[];metrics?:{ability:Metrics|null;relationship:Metrics|null}};
 export type EvaluationRuleOption={id:string;version:string;contentHash:string;configJson:string};
 type Preview={
   expectedRevision:number;scopeFingerprint:string;previewFingerprint:string;
   sessions:Array<{id:string;date:string;code:string;displayLabel:string|null;sources:Array<{key:string;label:string;seal:string}>}>;
 };
 type Scope={studentId:string;classId:string;dimension:"ability"|"relationship";from:string;through:string};
-type Selection={state:"observed"|"unobserved"|"not_assigned"|"excused"|"";episodeKeys:string[]};
+type SpecialTask={taskKey:string;criteria:string;dueOn:string;state:"fulfilled"|"unfulfilled"|"unknown"|"not_applicable";episodeKeys:string[];evidenceRef:string};
+type Metric={numerator:number;denominator:number|null;known:number;value:number|null};
+type Metrics={observation:Metric;basicFulfillment:Metric;special:Metric};
+type Selection={basicFulfilled?:boolean|null;basicCriteriaRef?:string;specialReviewComplete?:boolean;specialTasks?:SpecialTask[];state:"observed"|"unobserved"|"not_assigned"|"excused"|"";episodeKeys:string[]};
 const card="min-w-0 space-y-3 rounded-lg border border-[var(--color-border)] p-4 text-xs";
 const row="space-y-2 border-t py-2 break-words";
 const field="block w-full rounded border px-2 py-1";
@@ -117,12 +121,15 @@ function OpportunityFacts({facts,studentId,semesterId,classId,stage}:{facts:Conf
   return <section className={card} data-testid="b5-opportunity-evidence">
     <h3 className="text-sm font-semibold">能力与关系 · 观察机会核对</h3>
     <p>不把出勤、刷卡或已有评价条数自动当作机会。选择已结束日期，逐项核对当前班级所有课次；确实观察到的行为需关联原始事实。</p>
+    {facts.metrics&&Object.entries(facts.metrics).map(([dimension,m])=><div className={row} key={dimension}><p>{dim(dimension)} · 独立指标（不是属性得分）</p>
+      {m?Object.entries(m).map(([k,v])=><p key={k}>{({observation:"观察覆盖",basicFulfillment:"基础落实",special:"专项落实"} as Record<string,string>)[k]}：{v.numerator}/{v.denominator??"未知"} · 已核实 {v.known} · {v.value===null?"未知/不适用":(v.value*100).toFixed(1)+"%"}</p>):<p>没有有效完整窗口。</p>}
+    </div>)}
     {facts.windows.map(w=><details className={row} key={w.id}>
       <summary>{dim(w.dimension)} · {w.from} 至 {w.through} · r{w.revision} · {w.status==="revoked"?"已撤回":"已确认"}</summary>
       <p>当前核对窗口 {w.manifest.length} 课次；依据 {w.evidenceRef}。原始事实变化时自动停止使用该窗口。</p>
       {w.manifest.map(m=><p key={m.sessionId}>{m.sessionDate} · {states[m.state as keyof typeof states]??m.state} · {m.episodeKeys.length} 项来源</p>)}
       {w.status==="confirmed"&&<form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);
-        stage("assessments",{action:"revoke_opportunities",semesterId,payload:{studentId,dimension:w.dimension,expectedRevision:w.revision,evidenceRef:read(f,"reason")}},"撤回观察机会窗口",w);}}>
+        stage("assessments",{action:"revoke_opportunities",semesterId,payload:{studentId,dimension:w.dimension,windowId:w.id,expectedRevision:w.revision,evidenceRef:read(f,"reason")}},"撤回观察机会窗口",w);}}>
         <label className="block">撤回依据<input name="reason" className={field} required/></label><button className={button}>撤回窗口</button>
       </form>}
     </details>)}
@@ -145,12 +152,18 @@ function OpportunityFacts({facts,studentId,semesterId,classId,stage}:{facts:Conf
     {error&&<p role="alert">{error}</p>}
     {draft&&<form className="space-y-2" onSubmit={e=>{
       e.preventDefault();if(!complete)return;const f=new FormData(e.currentTarget);
-      const entries=draft.preview.sessions.map(s=>({sessionId:s.id,...selections[s.id]}));
+      let entries;
+      try{entries=draft.preview.sessions.map(s=>{
+        const v=selections[s.id]!,basic=read(f,"basic:"+s.id),criteria=read(f,"criteria:"+s.id),special=read(f,"special:"+s.id);
+        return {sessionId:s.id,...v,basicFulfilled:basic==="yes"?true:basic==="no"?false:null,
+          ...(criteria?{basicCriteriaRef:criteria}:{}),specialReviewComplete:f.has("specialComplete:"+s.id),
+          specialTasks:special?JSON.parse(special):[]};
+      });}catch{setError("专项任务 JSON 无效，请核对后再确认");return;}
       stage("assessments",{action:"confirm_opportunities",semesterId,payload:{
         ...draft.scope,expectedRevision:draft.preview.expectedRevision,scopeFingerprint:draft.preview.scopeFingerprint,
         previewFingerprint:draft.preview.previewFingerprint,evidenceRef:read(f,"evidenceRef"),complete:true,entries,
       }},"确认完整独立观察机会窗口",{scope:draft.scope,entries:draft.preview.sessions.map(s=>({date:s.date,code:s.code,
-        state:selections[s.id]?.state,sources:s.sources.filter(src=>selections[s.id]?.episodeKeys.includes(src.key)).map(src=>src.label)}))});
+        state:selections[s.id]?.state,metrics:entries.find(e=>e.sessionId===s.id),sources:s.sources.filter(src=>selections[s.id]?.episodeKeys.includes(src.key)).map(src=>src.label)}))});
     }}>
       <p>{dim(draft.scope.dimension)} · 共 {draft.preview.sessions.length} 个课次。没有默认观察状态，须逐项选择。</p>
       {draft.preview.sessions.map(s=>{
@@ -166,6 +179,15 @@ function OpportunityFacts({facts,studentId,semesterId,classId,stage}:{facts:Conf
               state:"observed",episodeKeys:e.target.checked?[...current.episodeKeys,src.key]:current.episodeKeys.filter(k=>k!==src.key),
             }}))}/><span>{src.label}</span>
           </label>):<p>无已收集的原始来源，不能确认已观察。</p>)}
+          <details><summary>独立落实与专项观察（未核实保持未知）</summary>
+            <label>基础观察计划实际落实<select name={"basic:"+s.id} className={field}><option value="">未知/不适用</option>
+              {current.state==="observed"&&<option value="yes">已核实达到基础标准</option>}{["observed","unobserved"].includes(current.state)&&<option value="no">已核实未达到基础标准</option>}</select></label>
+            <label>基础标准与核对依据<input name={"criteria:"+s.id} className={field}/></label>
+            <label><input type="checkbox" name={"specialComplete:"+s.id}/> 已核对所有到期适用专项任务（无任务也需明确）</label>
+            <label>专项任务 JSON（可空；每项 taskKey, criteria, dueOn, state, episodeKeys, evidenceRef；state: fulfilled/unfulfilled/unknown/not_applicable）
+              <textarea className={field+" font-mono"} name={"special:"+s.id} rows={3} placeholder="[]"/></label>
+            <p>专项落实不得由已有事件条数推断；已落实必须引用上方选定的真实来源。</p>
+          </details>
         </fieldset>;
       })}
       <label className="block">核对依据<input name="evidenceRef" className={field} required/></label>
@@ -187,6 +209,7 @@ function RulePanel({rules,activeVersion,stage}:{rules:EvaluationRuleOption[];act
         const parsed=rulesSchema.parse(JSON.parse(draft));setError("");
         stage("assessments",{action:"register_rules",rules:parsed},"注册不可变规则版本",parsed);
       }catch(err){setError(err instanceof Error?err.message:"规则无效");}}}>
+        <button type="button" className={button} onClick={()=>setDraft(JSON.stringify(productionCalibrationCandidate,null,2))}>载入评价生产候选（默认关闭）</button>
         <textarea aria-label="候选规则 JSON" className={field+" font-mono"} rows={12} value={draft} onChange={e=>setDraft(e.target.value)}/>
         {error&&<p role="alert">{error}</p>}<button className={button}>注册候选规则</button>
       </form>
@@ -208,5 +231,6 @@ export function B5ConfirmedEvidencePanel({facts,rules,activeVersion,studentId,se
     <SchoolFacts facts={facts} studentId={studentId} semesterId={semesterId} stage={stage}/>
     <OpportunityFacts key={classId} facts={facts} studentId={studentId} semesterId={semesterId} classId={classId} stage={stage}/>
     <RulePanel rules={rules} activeVersion={activeVersion} stage={stage}/>
+    <RCBEvaluationPanel key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} rules={rules} activeVersion={activeVersion} stage={stage}/>
   </>;
 }

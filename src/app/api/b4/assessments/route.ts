@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { confirmSchoolIdentity, confirmSchoolExam, revokeSchoolExam, previewOpportunityWindow, confirmOpportunityWindow, revokeOpportunityWindow, listConfirmedEvaluationFacts } from "@/services/evaluation/confirmed-evidence";
+import { runScoringComparison } from "@/services/evaluation/scoring-comparison";
+import { previewIdentitySources,confirmEpisodeIdentity,confirmCommunicationAssessment } from "@/services/evaluation/episode-identity";
 import { requireB5Actor } from "@/lib/b5-teacher-access";
 import { prisma } from "@/lib/prisma";
 import { ServiceError } from "@/services/service-error";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
 import { resolveLocalTeacherB4Authorization } from "@/services/b4-ui/report-query-registry";
 import {
-  activateScoringRule,
+  activateScoringRule, evaluateFormalSource,listProductionSources,
   approveAssessmentCandidate,
   deleteAssessmentByTeacher,
   queryEffectiveStudentDimensions,
@@ -23,6 +25,9 @@ export const dynamic = "force-dynamic";
 
 
 const postActionSchema = z.discriminatedUnion("action", [
+  z.strictObject({action:z.literal("evaluate_source"),semesterId:z.string().min(1),payload:z.unknown()}),
+  z.strictObject({action:z.literal("confirm_episode_identity"),semesterId:z.string().min(1),payload:z.unknown()}),
+  z.strictObject({action:z.literal("confirm_communication_assessment"),semesterId:z.string().min(1),payload:z.unknown()}),
   z.object({action:z.literal("confirm_school_identity"),semesterId:z.string().min(1),payload:z.unknown()}),
   z.object({action:z.literal("confirm_school_exam"),semesterId:z.string().min(1),payload:z.unknown()}),
   z.object({action:z.literal("revoke_school_exam"),semesterId:z.string().min(1),payload:z.unknown()}),
@@ -45,6 +50,7 @@ const postActionSchema = z.discriminatedUnion("action", [
     assessmentId: z.string().min(1),
     approvalRef: z.string().min(1),
     effectiveMultiplier: z.number().finite().nonnegative().nullable().optional(),
+    effectiveReason:z.string().trim().min(1).max(1000).optional(),
     revokePrevious: z.boolean().optional(),
   }),
   z.object({
@@ -76,7 +82,27 @@ export async function GET(request: NextRequest) {
     if (!auth.studentIds.includes(studentId)) {
       throw new ServiceError("无权查询该学生评价数据", 403);
     }
-    if(request.nextUrl.searchParams.get("mode")==="opportunity_preview") {
+    const mode=request.nextUrl.searchParams.get("mode");
+    const access={...auth,semesterId};
+    if(mode==="production_sources")return NextResponse.json(await listProductionSources(prisma,studentId,access),{headers:{"Cache-Control":"no-store"}});
+    if(mode==="identity_sources"){
+      const [identity,active]=await Promise.all([previewIdentitySources(prisma,studentId,access),
+        prisma.scoringRuleActivation.findUnique({where:{scopeKey:"global"},select:{rulesId:true}})]);
+      const rows=active?await prisma.communicationAssessment.findMany({where:{studentId,rulesId:active.rulesId},orderBy:{revision:"desc"}}):[];
+      return NextResponse.json({...identity,rulesId:active?.rulesId??null,communicationAssessments:rows},{headers:{"Cache-Control":"no-store"}});
+    }
+    if(mode==="rule_comparison"){
+      const params=request.nextUrl.searchParams;
+      return NextResponse.json(await runScoringComparison(prisma,{
+        studentId,baselineRulesId:params.get("baselineRulesId"),experimentRulesId:params.get("experimentRulesId"),
+        scope:params.get("comparisonScope")??"student",classId:params.get("classId")??undefined,
+        asOfMs:Number(params.get("asOfMs")),previousAsOfMs:params.has("previousAsOfMs")?Number(params.get("previousAsOfMs")):undefined,
+      },access),{headers:{"Cache-Control":"no-store"}});
+    }
+    if(mode==="rule_history")return NextResponse.json(await prisma.scoringRuleActivationHistory.findMany({
+      where:{scopeKey:"global"},orderBy:{activatedAt:"desc"},include:{rules:{select:{id:true,version:true,contentHash:true}}}
+    }),{headers:{"Cache-Control":"no-store"}});
+    if(mode==="opportunity_preview") {
       const preview=await previewOpportunityWindow(prisma,{
         studentId,classId:request.nextUrl.searchParams.get("classId"),
         dimension:request.nextUrl.searchParams.get("dimension"),
@@ -110,9 +136,18 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
     const parsed = postActionSchema.parse(body);
-    const actor = await requireB5Actor(request.headers, parsed.action === "submit_candidate");
+    const actor = await requireB5Actor(request.headers, parsed.action === "submit_candidate"||parsed.action==="evaluate_source");
 
     switch (parsed.action) {
+      case "evaluate_source":
+      case "confirm_episode_identity":
+      case "confirm_communication_assessment": {
+        const access={...await resolveLocalTeacherB4Authorization(parsed.semesterId),semesterId:parsed.semesterId};
+        const handlers={evaluate_source:evaluateFormalSource,confirm_episode_identity:confirmEpisodeIdentity,
+          confirm_communication_assessment:confirmCommunicationAssessment};
+        const result=await handlers[parsed.action](prisma,parsed.payload,access,actor);
+        return NextResponse.json({result:serializeAssessment(result as unknown as Record<string,unknown>)},{status:201,headers:{"Cache-Control":"no-store"}});
+      }
       case "confirm_school_identity":
       case "confirm_school_exam":
       case "revoke_school_exam":
@@ -157,6 +192,7 @@ export async function POST(request: NextRequest) {
           assessmentId: parsed.assessmentId,
           approvalRef: parsed.approvalRef,
           effectiveMultiplier: parsed.effectiveMultiplier,
+        effectiveReason:parsed.effectiveReason,
           revokePrevious: parsed.revokePrevious,
           actor,
         });

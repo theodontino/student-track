@@ -122,6 +122,20 @@ erDiagram
     TEXT sourceKey UK
     DATETIME createdAt
   }
+  CommunicationAssessment {
+    TEXT id PK
+    TEXT studentId FK
+    TEXT communicationId FK
+    TEXT rulesId FK
+    INTEGER revision
+    TEXT status
+    INTEGER grade
+    BOOLEAN invalidated
+    TEXT sourceHash
+    TEXT evidenceRef
+    TEXT confirmedBy
+    DATETIME confirmedAt
+  }
   CommunicationPreference {
     TEXT id PK
     TEXT studentId UK,FK
@@ -216,6 +230,19 @@ erDiagram
     TEXT idempotencyKey UK
     DATETIME createdAt
   }
+  EvaluationEpisodeLink {
+    TEXT id PK
+    TEXT studentId FK
+    TEXT groupKey
+    INTEGER revision
+    TEXT status
+    TEXT canonicalKey
+    TEXT membersJson
+    BOOLEAN invalidated
+    TEXT evidenceRef
+    TEXT confirmedBy
+    DATETIME confirmedAt
+  }
   EvaluationOpportunityWindow {
     TEXT id PK
     TEXT studentId FK
@@ -274,6 +301,8 @@ erDiagram
     TEXT approvalRef
     TEXT closureRef
     BOOLEAN invalidated
+    TEXT productionJson
+    TEXT effectiveReason
   }
   FeedbackAttachment {
     TEXT id PK
@@ -507,6 +536,11 @@ erDiagram
     DATETIME createdAt
     DATETIME completedAt
     DATETIME updatedAt
+  }
+  OpportunityWindowInvalidation {
+    TEXT windowId PK,FK
+    DATETIME invalidatedAt
+    TEXT reason
   }
   PaperIntakeBatch {
     TEXT id PK
@@ -763,6 +797,14 @@ erDiagram
   ScoringRuleActivation {
     TEXT id PK
     TEXT scopeKey UK
+    TEXT rulesId FK
+    TEXT activatedBy
+    DATETIME activatedAt
+    TEXT note
+  }
+  ScoringRuleActivationHistory {
+    TEXT id PK
+    TEXT scopeKey
     TEXT rulesId FK
     TEXT activatedBy
     DATETIME activatedAt
@@ -1296,6 +1338,7 @@ erDiagram
   ClassSession ||--o{ StepElementEncounter : "sessionId"
   ClassSession ||--o| GroupLessonSession : "sessionId"
   Communication o|--o{ DraftRecord : "communicationId"
+  Communication ||--o{ CommunicationAssessment : "communicationId"
   Communication ||--o{ CommunicationRevision : "communicationId"
   Communication ||--o{ TeacherObservationSource : "communicationId"
   CommunicationPreferenceCandidate o|--o| CommunicationPreference : "sourceCandidateId"
@@ -1306,6 +1349,7 @@ erDiagram
   DraftRecord o|--o| StepBridgeTransfer : "draftId"
   ElementResetExecution ||--o{ ElementResetStudentEntry : "executionId"
   ElementResetStudentEntry o|--o| ElementResetStudentEntry : "reversalOfId"
+  EvaluationOpportunityWindow ||--o| OpportunityWindowInvalidation : "windowId"
   Event o|--o{ EventAssessment : "eventId"
   EventAssessment o|--o{ EventAssessment : "previousRevision"
   EventAssessment o|--o{ EventAssessment : "supersedesId"
@@ -1363,8 +1407,10 @@ erDiagram
   RewardSettlement o|--o{ RewardEntry : "settlementId"
   SavedReportView o|--o{ WorkspaceDashboardTile : "savedViewId"
   School ||--o{ StudentSchoolIdentity : "schoolId"
+  ScoringRuleVersion ||--o{ CommunicationAssessment : "rulesId"
   ScoringRuleVersion ||--o{ EventAssessment : "rulesId"
   ScoringRuleVersion ||--o{ ScoringRuleActivation : "rulesId"
+  ScoringRuleVersion ||--o{ ScoringRuleActivationHistory : "rulesId"
   Semester ||--o{ Class : "semesterId"
   Semester ||--o{ ClassGroup : "semesterId"
   Semester ||--o{ ClassSession : "semesterId"
@@ -1386,9 +1432,11 @@ erDiagram
   Student o|--o{ WeComHandoffPackage : "selectedStudentId"
   Student ||--o{ Attendance : "studentId"
   Student ||--o{ Communication : "studentId"
+  Student ||--o{ CommunicationAssessment : "studentId"
   Student ||--o{ CommunicationPreferenceCandidate : "studentId"
   Student ||--o{ CreditLedgerEntry : "studentId"
   Student ||--o{ ElementResetStudentEntry : "studentId"
+  Student ||--o{ EvaluationEpisodeLink : "studentId"
   Student ||--o{ EvaluationOpportunityWindow : "studentId"
   Student ||--o{ Event : "studentId"
   Student ||--o{ EventAssessment : "studentId"
@@ -1592,6 +1640,25 @@ erDiagram
 
 复合唯一约束：`studentId + sessionId + summary + occurredAt`。
 
+### CommunicationAssessment
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 是 | FK |
+| `communicationId` | `TEXT` | 是 | FK |
+| `rulesId` | `TEXT` | 是 | FK |
+| `revision` | `INTEGER` | 是 |  |
+| `status` | `TEXT` | 是 |  |
+| `grade` | `INTEGER` | 否 |  |
+| `invalidated` | `BOOLEAN` | 是 | default: false |
+| `sourceHash` | `TEXT` | 是 |  |
+| `evidenceRef` | `TEXT` | 是 |  |
+| `confirmedBy` | `TEXT` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`communicationId + rulesId + revision`。
+
 ### CommunicationPreference
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -1716,6 +1783,24 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 
+### EvaluationEpisodeLink
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `studentId` | `TEXT` | 是 | FK |
+| `groupKey` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `status` | `TEXT` | 是 |  |
+| `canonicalKey` | `TEXT` | 是 |  |
+| `membersJson` | `TEXT` | 是 |  |
+| `invalidated` | `BOOLEAN` | 是 | default: false |
+| `evidenceRef` | `TEXT` | 是 |  |
+| `confirmedBy` | `TEXT` | 是 |  |
+| `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`studentId + groupKey + revision`。
+
 ### EvaluationOpportunityWindow
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -1787,6 +1872,8 @@ erDiagram
 | `approvalRef` | `TEXT` | 否 |  |
 | `closureRef` | `TEXT` | 否 |  |
 | `invalidated` | `BOOLEAN` | 是 | default: false |
+| `productionJson` | `TEXT` | 否 |  |
+| `effectiveReason` | `TEXT` | 否 |  |
 
 复合唯一约束：`id + studentId + episodeKey + dimension + rulesId + revision`、`studentId + episodeKey + dimension + rulesId + revision`。
 
@@ -2095,6 +2182,15 @@ erDiagram
 | `updatedAt` | `DATETIME` | 是 |  |
 
 复合唯一约束：`classId + phase + sourceFingerprint`。
+
+### OpportunityWindowInvalidation
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `windowId` | `TEXT` | 是 | PK, FK |
+| `invalidatedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `reason` | `TEXT` | 是 |  |
+
 
 ### PaperIntakeBatch
 
@@ -2452,6 +2548,18 @@ erDiagram
 | `rulesId` | `TEXT` | 是 | FK |
 | `activatedBy` | `TEXT` | 是 |  |
 | `activatedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `note` | `TEXT` | 否 |  |
+
+
+### ScoringRuleActivationHistory
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `scopeKey` | `TEXT` | 是 |  |
+| `rulesId` | `TEXT` | 是 | FK |
+| `activatedBy` | `TEXT` | 是 |  |
+| `activatedAt` | `DATETIME` | 是 |  |
 | `note` | `TEXT` | 否 |  |
 
 

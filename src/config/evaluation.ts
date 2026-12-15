@@ -23,6 +23,28 @@ const policy = z.strictObject({
   verificationWeights: z.record(z.string(), z.number().nonnegative()),
   repeatWeights: z.array(z.number().nonnegative()).min(1),
 });
+// Optional on legacy rule snapshots: absence preserves the original content hash
+// and means that no automatic publication or override is authorized.
+export const productionRuleSchema = z.strictObject({
+  dimension:z.enum(dimensions).exclude(["external"]),
+  source:z.enum(["event","question_response"]),
+  type:z.string().trim().min(1).max(100),
+  method:z.enum(["deterministic","llm"]),
+  deterministicGrade:z.int().min(-5).max(5).optional(),
+  rubric:z.string().trim().min(1).max(2000),
+  auto:z.boolean(),
+  minConfidence:z.number().min(0.8).max(1),
+  maxAutoGrade:z.int().min(0).max(3),
+  minMultiplier:z.number().min(0.5).max(1),
+  maxMultiplier:z.number().min(1).max(1.5),
+  maxExtraWeightPerSession:z.number().min(0).max(2),
+}).refine(r=>r.method==="deterministic" ? r.source==="question_response" && r.deterministicGrade!==undefined : r.deterministicGrade===undefined,
+  "确定性评价仅允许明确作答分类和教师指定档位");
+export const productionSchema=z.strictObject({
+  enabled:z.boolean(),
+  policies:z.array(productionRuleSchema).max(100),
+}).refine(p=>new Set(p.policies.map(r=>JSON.stringify([r.dimension,r.source,r.type,r.method]))).size===p.policies.length,
+  "重复自动评价准入规则");
 export const rulesSchema = z
   .strictObject({
     version: z.string().trim().min(1),
@@ -36,6 +58,7 @@ export const rulesSchema = z
       maxFactor: z.number().min(1),
     }),
     policies: z.record(z.enum(dimensions), policy),
+    production:productionSchema.optional(),
   })
   .refine((r) => r.floor < r.curve.max);
 
@@ -87,4 +110,22 @@ export const teacherCalibrationCandidate = rulesSchema.parse({
         independent_correct: 1, independent_wrong: 1, prompted_correct: 1, prompted_wrong: 1, unknown: 1 },
     verificationWeights: { teacher_confirmed: 1 },
   } ])),
+});
+
+// Separate opt-in template; registering or viewing does not activate anything.
+export const productionCalibrationCandidate=rulesSchema.parse({
+  ...teacherCalibrationCandidate,version:"teacher-production-candidate-1",
+  policies:Object.fromEntries(dimensions.map(d=>[d,{
+    ...teacherCalibrationCandidate.policies[d],
+    verificationWeights:{...teacherCalibrationCandidate.policies[d].verificationWeights,policy_confirmed:1},
+    ...(d==="relationship"?{sourceWeights:{...teacherCalibrationCandidate.policies[d].sourceWeights,communication:1},
+      typeWeights:{...teacherCalibrationCandidate.policies[d].typeWeights,confirmed_communication:1}}:{}),
+  }])),
+  production:{enabled:false,policies:[
+    {dimension:"internal",source:"question_response",type:"independent_correct",method:"deterministic",deterministicGrade:2,
+      rubric:"真实独立正确作答；此档位为未校准候选。",auto:true,minConfidence:1,maxAutoGrade:2,minMultiplier:.5,maxMultiplier:1.5,maxExtraWeightPerSession:1},
+    {dimension:"initiative",source:"event",type:"积极回答",method:"llm",
+      rubric:"仅明确自发学习行为。没有充分事实、重要负向或描述冲突须等待教师确认；不猜学生内心。",
+      auto:true,minConfidence:.95,maxAutoGrade:2,minMultiplier:.5,maxMultiplier:1.5,maxExtraWeightPerSession:1},
+  ]},
 });

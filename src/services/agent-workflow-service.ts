@@ -1,3 +1,5 @@
+import { evaluateFormalSource,listProductionSources } from "@/services/evaluation/formal-assessment-service";
+import { resolveLocalTeacherB4Authorization } from "@/services/b4-ui/report-query-registry";
 import { readClassBusinessOverview, listTeachingWork, reviseTeachingWork } from "@/services/evaluation/business-workflows";
 import {planLesson} from "@/services/lesson-plan-service";
 import {reviewLesson} from "@/services/lesson-review-service";
@@ -200,6 +202,16 @@ async function audit(operation: string, targetType: string, targetId: string) {
 
 export async function runAgentOperation(input: AgentOperation) {
   switch (input.operation) {
+    case "b5_evaluation_sources": {
+      const access={...await resolveLocalTeacherB4Authorization(input.semesterId),semesterId:input.semesterId};
+      return response(input.operation,"completed",await listProductionSources(prisma,input.studentId,access),["b5_evaluate_source"]);
+    }
+    case "b5_evaluate_source": {
+      const access={...await resolveLocalTeacherB4Authorization(input.semesterId),semesterId:input.semesterId};
+      const result=await evaluateFormalSource(prisma,input.payload,access,{role:"agent",actorId:"local_agent"});
+      const safe=JSON.parse(JSON.stringify(result,(_,v)=>typeof v==="bigint"?Number(v):v));
+      return response(input.operation,result.status==="effective"?"completed":"needs_attention",safe,["b5_evaluation_sources"]);
+    }
     case "b5_class_overview":
       return response(input.operation,"completed",await readClassBusinessOverview(prisma,input.semesterId,input.classId),["b5_student_work"]);
     case "b5_student_work":

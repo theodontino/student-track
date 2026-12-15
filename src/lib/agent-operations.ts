@@ -36,6 +36,8 @@ const studentRosterRow = z.object({
 }).strict();
 
 export const AgentOperationSchema = z.discriminatedUnion("operation", [
+  z.strictObject({operation:z.literal("b5_evaluation_sources"),semesterId:id,studentId:id}),
+  z.strictObject({operation:z.literal("b5_evaluate_source"),semesterId:id,payload:z.unknown()}),
   z.strictObject({operation:z.literal("b5_class_overview"),semesterId:id,classId:id}),
   z.strictObject({operation:z.literal("b5_student_work"),semesterId:id,classId:id,studentId:id}),
   z.strictObject({operation:z.literal("b5_propose_intervention"),semesterId:id,classId:id,studentId:id,workKey:id,
@@ -173,6 +175,8 @@ export const agentCapabilities = {
     internal_error: "read the current resource by ID before deciding whether to retry; report diagnosticId if present",
   },
   operations: [
+    {name:"b5_evaluation_sources",input:{semesterId:"required",studentId:"required"},effect:"read current teacher-authorized evaluation facts and revision/hash",next:["b5_evaluate_source"]},
+    {name:"b5_evaluate_source",input:{semesterId:"required",payload:"source/rulesId/dimension/expectedRevision/expectedSourceHash/method; explicit teacherAcknowledgedExternalProcessing true for LLM"},effect:"evaluate real source under active teacher rule; only verified routine facts auto-post, others remain candidates",next:["b5_evaluation_sources"]},
     {name:"b5_class_overview",input:{semesterId:"required",classId:"required"},effect:"read comparable class dimension coverage, credit and actual session evidence",next:["b5_student_work"]},
     {name:"b5_student_work",input:{semesterId:"required",classId:"required",studentId:"required"},effect:"read independent teaching and intervention history",next:["b5_propose_intervention"]},
     {name:"b5_propose_intervention",input:{semesterId:"required",classId:"required",studentId:"required",workKey:"stable candidate identity",title:"required",plan:"required",dueAt:"optional ISO instant"},effect:"record an unapproved candidate only; teacher must approve and confirm execution/effect",next:["b5_student_work"]},
