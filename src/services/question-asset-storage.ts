@@ -34,10 +34,7 @@ const MIME_EXTENSIONS: Record<string, string> = {
 
 const execFileAsync = promisify(execFile);
 
-export function isBmpMimeType(mimeType: string): boolean {
-  const normalized = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
-  return normalized === "image/bmp" || normalized === "image/x-ms-bmp";
-}
+export { isBmpMimeType } from "@/lib/question-bank/image-mime";
 
 const PROBEABLE_IMAGE_MIMES = new Set([
   "image/png",

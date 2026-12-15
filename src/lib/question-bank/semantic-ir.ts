@@ -5,7 +5,7 @@ import type {
   QuestionSourceAppearanceDto,
   QuestionVersionDto,
 } from "@/lib/contracts/question-bank";
-import { isBmpMimeType } from "@/services/question-asset-storage";
+import { isBmpMimeType } from "./image-mime";
 
 export type ContentGapCode =
   | "unresolved_formula"
