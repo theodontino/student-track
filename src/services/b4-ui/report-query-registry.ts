@@ -4,6 +4,10 @@ import type { StudentPopOverviewProps } from "@/features/b4-ui/StudentPopOvervie
 import { buildPopReportDefinition, type ActionRef, type ReportDefinition } from "@/lib/b4-ui/catalog";
 import { ServiceError } from "@/services/service-error";
 import { queryEffectiveStudentDimensions } from "@/services/evaluation/formal-assessment-service";
+import {
+  queryStudentCreditSummary,
+  queryStudentElementPointsSummary,
+} from "@/services/evaluation/formal-ledger-service";
 
 type Dimension = (typeof dimensions)[number];
 import { prisma } from "@/lib/prisma";
@@ -253,7 +257,8 @@ async function runPopStudentLive(
   if (params.from > params.through) throw new ServiceError("证据时间范围无效", 400);
   if (params.asOf !== undefined) throw new ServiceError("当前 POP 只支持实时查询，历史属性及账本回放尚未接入", 409);
   const asOfMs = Date.now();
-  const [episodesResult, rewardEntries, effectiveDims] = await Promise.all([
+  const asOfDate = new Date(asOfMs);
+  const [episodesResult, elementPoints, creditSummary, effectiveDims] = await Promise.all([
     queryEvidenceEpisodes(
       {
         semesterId: params.semesterId,
@@ -261,14 +266,12 @@ async function runPopStudentLive(
         studentIds: [params.studentId],
         from: params.from,
         through: params.through,
-        asOf: new Date(asOfMs),
+        asOf: asOfDate,
       },
       authorization,
     ),
-    prisma.rewardEntry.findMany({
-      where: { studentId: params.studentId, createdAt: { lte: new Date(asOfMs) } },
-      select: { points: true },
-    }),
+    queryStudentElementPointsSummary(prisma, { studentId: params.studentId, asOf: asOfDate }),
+    queryStudentCreditSummary(prisma, { studentId: params.studentId, asOf: asOfDate }),
     queryEffectiveStudentDimensions(prisma, {
       studentId: params.studentId,
       scopeKey: "global",
@@ -276,7 +279,7 @@ async function runPopStudentLive(
     }),
   ]);
 
-  const legacyNet = rewardEntries.reduce((sum, r) => sum + r.points, 0);
+  const legacyNet = elementPoints.legacyNet;
 
   const events = episodesResult.episodes.slice(-20).reverse().map((ep) => {
     const matchedDims = effectiveDims.episodeDimensionMap[ep.canonicalKey];
@@ -307,16 +310,11 @@ async function runPopStudentLive(
       mainClassLabel: enrollment.class.name || enrollment.class.code,
     },
     dimensions: effectiveDims.dimensions,
-    elementPoints: {
-      availableBalance: null,
-      cumulativeEarned: null,
-      historicalCleared: null,
-      legacyNet,
-    },
+    elementPoints,
     credit: {
-      current: null,
-      overdueDebt: null,
-      onTimeRate: null,
+      current: creditSummary.current,
+      overdueDebt: creditSummary.overdueDebt,
+      onTimeRate: creditSummary.onTimeRate,
     },
     events,
     asOf: asOfMs,
