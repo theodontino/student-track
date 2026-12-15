@@ -163,3 +163,19 @@ describe("B4-03B Fixed 2x2 multi-tab home grid & outliner preferences", () => {
     ]);
   });
 });
+
+it("requires actual live report identity and size, and distinguishes reorder from full", () => {
+  const a = { placementId: "a", reportId: "r", mode: "live", layoutSize: "1x1", title: "A" } as const;
+  const tabs = [{ tabId: "t", title: "T", placements: [a] }];
+  const live = makeLiveReport("r", "有效报表", "1x1");
+  for (const bad of [{ ...live, mode: "snapshot" as const }, { ...live, id: "other" }, { ...live, layoutSize: "2x1" as const }]) {
+    const html = renderToStaticMarkup(<HomeFavoriteGrid tabs={tabs} reportsById={{ r: bad }} />);
+    expect(html).toContain("收藏报表不可用");
+    expect(html).not.toContain("有效报表");
+  }
+  expect(renderToStaticMarkup(<HomeFavoriteGrid tabs={tabs} reportsById={{}} />)).toContain("收藏报表不可用");
+  const b = { ...a, placementId: "b" };
+  const c = { ...a, placementId: "c", layoutSize: "1x2" as const };
+  expect(packTabPlacements([a, b, c])).toMatchObject({ fits: false, reason: "needs_reorder" });
+  expect(packTabPlacements([c, a, b]).fits).toBe(true);
+});

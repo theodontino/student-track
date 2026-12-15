@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { dimensions } from "@/config/evaluation";
 import type { ContentGapCode, SemanticBlock } from "@/lib/question-bank/semantic-ir";
 
 export const REPORT_LAYOUT_SIZES = ["1x1", "2x1", "1x2", "2x2"] as const;
@@ -78,22 +79,40 @@ const semanticBlockSchema: z.ZodType<SemanticBlock> = z.discriminatedUnion("kind
 ]);
 
 export const dimensionEntrySchema = z.strictObject({
-  key: nonEmpty,
+  key: z.enum(dimensions),
   label: nonEmpty,
   group: z.enum(["upper", "lower"]),
-  score: z.number().finite().positive().lt(100).nullable(),
+  score: z.number().finite().nonnegative().lt(100).nullable(),
   status: z.enum(["published", "unknown", "provisional", "stale", "not_started"]),
   evidenceCount: z.int().nonnegative(),
   decayRecovery: z.boolean().optional(),
   explanation: z.string().optional(),
+}).superRefine((entry, ctx) => {
+  const upper = ["initiative", "ability", "compliance"].includes(entry.key);
+  const accumulation = ["initiative", "compliance", "internal"].includes(entry.key);
+  if (entry.group !== (upper ? "upper" : "lower"))
+    ctx.addIssue({ code: "custom", message: "Dimension group does not match key" });
+  if (entry.status === "not_started") {
+    if (!accumulation || entry.score !== 0 || entry.evidenceCount !== 0)
+      ctx.addIssue({ code: "custom", message: "Only unstarted accumulation can have initial zero" });
+  } else if (entry.score === 0 || (entry.status === "published" && entry.score === null) ||
+      (entry.status === "unknown" && entry.score !== null)) {
+    ctx.addIssue({ code: "custom", message: "Dimension score does not match status" });
+  }
 });
+
+export function displayDimensionScore(entry: z.output<typeof dimensionEntrySchema>): string {
+  if (entry.status === "unknown" || entry.score === null) return "未知";
+  if (entry.score > 0 && entry.score < 0.05) return "<0.1";
+  return entry.score.toFixed(1);
+}
 
 export const catalogComponentSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     id: nonEmpty,
     kind: z.literal("metric_card"),
     label: nonEmpty,
-    value: z.union([z.string(), z.number().finite()]),
+    value: z.union([z.string(), z.number().finite(), z.null()]),
     status: z.enum(["ok", "unknown", "stale", "provisional", "not_started"]),
     unit: nonEmpty.optional(),
     hint: z.string().optional(),
@@ -106,7 +125,7 @@ export const catalogComponentSchema = z.discriminatedUnion("kind", [
     current: z.int().nonnegative(),
     total: z.int().positive().nullable(),
     stageLabel: nonEmpty.optional(),
-  }),
+  }).refine((p) => p.total === null || p.current <= p.total, "Progress exceeds total"),
   z.strictObject({
     id: nonEmpty,
     kind: z.literal("trend_sparkline"),
@@ -133,7 +152,7 @@ export const catalogComponentSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     id: nonEmpty,
     kind: z.literal("dimension_grid"),
-    dimensions: z.array(dimensionEntrySchema).min(1),
+    dimensions: z.array(dimensionEntrySchema).min(1).refine((rows) => new Set(rows.map((r) => r.key)).size === rows.length, "Duplicate dimension"),
   }),
 ]);
 

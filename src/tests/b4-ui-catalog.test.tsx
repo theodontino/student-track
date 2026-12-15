@@ -145,3 +145,16 @@ describe("B4-03A Controlled dynamic UI catalog & renderer", () => {
     expect(filterAndSortTableRows(rows, "", "score", "desc").map((r) => r.code)).toEqual(["Q2", "Q1", "Q3"]);
   });
 });
+
+it("marks unverified analysis, rejects inconsistent progress, and disables unconnected actions", () => {
+  const unverified = renderToStaticMarkup(<DynamicReportRenderer definition={sampleReport} />);
+  expect(unverified).toContain("AI 分析版本尚未核实");
+  expect(unverified).toContain("disabled");
+  const mismatch = renderToStaticMarkup(<DynamicReportRenderer definition={{
+    ...sampleReport, aiAnalysis: { ...sampleReport.aiAnalysis!, ruleVersion: "old-rule" },
+  }} />);
+  expect(mismatch).toContain("AI 分析已过期");
+  const invalid = { ...sampleReport, components: [{ id: "p", kind: "progress_bar", label: "进度", current: 3, total: 2 }] };
+  expect(parseReportDefinition(invalid).ok).toBe(false);
+  expect(renderToStaticMarkup(<DynamicReportRenderer definition={invalid} />)).toContain('role="alert"');
+});

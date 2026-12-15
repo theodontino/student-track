@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { DynamicReportRenderer } from "@/features/b4-ui/DynamicReportRenderer";
-import type { ActionRef, ReportDefinition } from "@/lib/b4-ui/catalog";
+import { parseReportDefinition, type ActionRef, type ReportDefinition } from "@/lib/b4-ui/catalog";
 import { packTabPlacements, type HomeTab } from "@/lib/b4-ui/home-grid";
 
 export type HomeFavoriteGridProps = {
@@ -67,7 +67,7 @@ export function HomeFavoriteGrid({
 
       {!packed.fits ? (
         <div role="alert" className="rounded border border-amber-400 p-3 text-sm">
-          当前页签 2×2 网格空间已满，无法容纳更多模块，请切换或新建页签。
+          {packed.reason === "needs_reorder" ? "当前排列无法放入全部模块，请调整模块顺序。" : "当前页签 2×2 网格空间已满，无法容纳更多模块，请切换或新建页签。"}
         </div>
       ) : (
         <div
@@ -76,7 +76,10 @@ export function HomeFavoriteGrid({
           style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gridTemplateRows: "repeat(2, minmax(0, 1fr))" }}
         >
           {packed.positioned.map(({ placement, col, row, colSpan, rowSpan }) => {
-            const report = reportsById[placement.reportId];
+            const parsed = parseReportDefinition(reportsById[placement.reportId]);
+            const report = parsed.ok && parsed.value.id === placement.reportId &&
+              parsed.value.mode === "live" && parsed.value.layoutSize === placement.layoutSize
+              ? parsed.value : null;
             return (
               <div
                 key={placement.placementId}
@@ -99,13 +102,13 @@ export function HomeFavoriteGrid({
                     </button>
                   </div>
                 )}
-                <DynamicReportRenderer
+                {report ? <DynamicReportRenderer
                   definition={report}
                   density="dashboard"
                   liveMeta={liveMetaByReportId?.[placement.reportId]}
                   onDrilldown={onDrilldown}
                   onAction={onAction}
-                />
+                /> : <div role="alert">收藏报表不可用：缺失、非实时报表或布局版本不一致。</div>}
               </div>
             );
           })}

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { QuestionContent } from "@/features/questions/QuestionContent";
 import {
+  displayDimensionScore,
   filterAndSortTableRows,
   isAiAnalysisStale,
   parseReportDefinition,
@@ -98,7 +99,7 @@ function ComponentView({
   onDrilldown?: (id: string) => void;
 }) {
   if (component.kind === "metric_card") {
-    const isUnknown = component.status === "unknown";
+    const isUnknown = component.status === "unknown" || component.value === null;
     return (
       <div className="rounded border border-[var(--color-border)] p-2">
         <div className="flex items-center justify-between gap-2">
@@ -182,7 +183,7 @@ function ComponentView({
             <span className="text-xs">{STATUS_LABELS[d.status]}</span>
           </div>
           <div className="mt-1 text-base font-semibold">
-            {d.status === "unknown" || d.score === null ? "未知" : d.score.toFixed(1)}
+            {displayDimensionScore(d)}
           </div>
           <div className="text-xs opacity-80">有效证据 {d.evidenceCount} 条</div>
           {d.decayRecovery && <p className="mt-1 text-xs">时间衰减自然恢复（非实际学习进步）</p>}
@@ -217,7 +218,12 @@ export function DynamicReportRenderer({
   }
 
   const report = parsed.value;
-  const aiStale = report.aiAnalysis && liveMeta ? isAiAnalysisStale(report.aiAnalysis, liveMeta) : false;
+  const aiStale = Boolean(report.aiAnalysis && (
+    report.aiAnalysis.asOf !== report.queryRef.asOf ||
+    report.aiAnalysis.ruleVersion !== report.queryRef.ruleVersion ||
+    (liveMeta && isAiAnalysisStale(report.aiAnalysis, liveMeta))
+  ));
+  const aiUnverified = Boolean(report.aiAnalysis && !liveMeta && !aiStale);
 
   return (
     <article
@@ -240,6 +246,7 @@ export function DynamicReportRenderer({
               <button
                 key={`${action.actionId}:${action.targetId}`}
                 type="button"
+                disabled={!onAction}
                 onClick={() => onAction?.(action)}
                 className="rounded border border-[var(--color-border)] px-2 py-1 text-xs"
               >
@@ -261,6 +268,7 @@ export function DynamicReportRenderer({
           <div className="flex items-center justify-between gap-2 font-medium">
             <span>AI 辅助分析</span>
             {aiStale && <span>AI 分析已过期（数据或规则已变化，需教师主动重分析）</span>}
+            {aiUnverified && <span>AI 分析版本尚未核实</span>}
           </div>
           <p className="mt-1">{report.aiAnalysis.text}</p>
         </aside>

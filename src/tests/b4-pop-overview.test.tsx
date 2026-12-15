@@ -2,11 +2,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { DynamicReportRenderer } from "@/features/b4-ui/DynamicReportRenderer";
 import { buildPopReportDefinition, StudentPopOverview } from "@/features/b4-ui/StudentPopOverview";
-import type { DimensionEntry } from "@/lib/b4-ui/catalog";
+import { dimensionEntrySchema, parseReportDefinition, type DimensionEntry } from "@/lib/b4-ui/catalog";
 
 const sampleDimensions: DimensionEntry[] = [
   { key: "initiative", label: "主动性", group: "upper", score: 42.5, status: "published", evidenceCount: 4 },
-  { key: "learning_ability", label: "学习能力", group: "upper", score: 61.2, status: "provisional", evidenceCount: 2 },
+  { key: "ability", label: "学习能力", group: "upper", score: 61.2, status: "provisional", evidenceCount: 2 },
   {
     key: "compliance",
     label: "依从性",
@@ -16,9 +16,9 @@ const sampleDimensions: DimensionEntry[] = [
     evidenceCount: 3,
     decayRecovery: true,
   },
-  { key: "external_performance", label: "外部表现", group: "lower", score: null, status: "unknown", evidenceCount: 0 },
-  { key: "internal_performance", label: "内部表现", group: "lower", score: 54.0, status: "published", evidenceCount: 5 },
-  { key: "client_relationship", label: "客户关系", group: "lower", score: null, status: "unknown", evidenceCount: 0 },
+  { key: "external", label: "外部表现", group: "lower", score: null, status: "unknown", evidenceCount: 0 },
+  { key: "internal", label: "内部表现", group: "lower", score: 54.0, status: "published", evidenceCount: 5 },
+  { key: "relationship", label: "客户关系", group: "lower", score: null, status: "unknown", evidenceCount: 0 },
 ];
 
 const popProps = {
@@ -69,4 +69,27 @@ describe("B4-03B POP six-dimension & dual-resource slice", () => {
     expect(dynamicHtml).toContain("时间衰减自然恢复（非实际学习进步）");
     expect(dynamicHtml).toContain("未知");
   });
+});
+
+it("distinguishes initial zero, unknown resources and valid zero balances on both views", () => {
+  const zero: DimensionEntry = { key: "initiative", label: "主动性", group: "upper", score: 0, status: "not_started", evidenceCount: 0 };
+  const props = {
+    ...popProps,
+    dimensions: [zero, ...sampleDimensions.slice(1)],
+    elementPoints: { availableBalance: 0, cumulativeEarned: 0, historicalCleared: 0 },
+    credit: { current: null, overdueDebt: null, onTimeRate: null },
+  };
+  expect(dimensionEntrySchema.safeParse(zero).success).toBe(true);
+  for (const bad of [{ ...zero, status: "published" }, { ...zero, key: "ability" }, { ...zero, group: "lower" }, { ...zero, key: "learning_ability" }])
+    expect(dimensionEntrySchema.safeParse(bad).success).toBe(false);
+  const def = buildPopReportDefinition(props);
+  expect(parseReportDefinition(def).ok).toBe(true);
+  expect(def.components).toContainEqual(expect.objectContaining({ label: "当前有效 Credit", value: null, status: "unknown" }));
+  expect(def.components).toContainEqual(expect.objectContaining({ label: "元素分可用余额", value: 0, status: "ok" }));
+  const dynamic = renderToStaticMarkup(<DynamicReportRenderer definition={def} />);
+  expect(dynamic).not.toContain('role="alert"');
+  expect(dynamic).toContain("未开始");
+  const direct = renderToStaticMarkup(<StudentPopOverview {...props} />);
+  expect(direct).toContain("元素分余额：0");
+  expect(direct).toContain("有效 Credit：未知");
 });

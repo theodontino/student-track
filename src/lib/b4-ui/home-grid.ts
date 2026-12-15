@@ -42,7 +42,7 @@ export type PositionedPlacement = {
   rowSpan: number;
 };
 
-export function packTabPlacements(
+function packInOrder(
   rawPlacements: readonly HomePlacement[],
 ):
   | { fits: true; positioned: PositionedPlacement[] }
@@ -84,13 +84,24 @@ export function packTabPlacements(
   return { fits: true, positioned };
 }
 
+// Preserve the teacher's selected order. Distinguish fragmentation from real capacity.
+export function packTabPlacements(rawPlacements: readonly HomePlacement[]) {
+  const result = packInOrder(rawPlacements);
+  if (result.fits) return result;
+  const area = (p: HomePlacement) => LAYOUT_SPANS[p.layoutSize].colSpan * LAYOUT_SPANS[p.layoutSize].rowSpan;
+  const largestFirst = [...rawPlacements].sort((a, b) => area(b) - area(a));
+  if (packInOrder(largestFirst).fits)
+    return { ...result, reason: "needs_reorder" as const };
+  return result;
+}
+
 export function addPlacementToTab(
   rawTabs: readonly HomeTab[],
   tabId: string,
   rawPlacement: unknown,
 ):
   | { ok: true; tabs: HomeTab[] }
-  | { ok: false; reason: "only_live_reports_allowed_on_home" | "tab_not_found" | "duplicate_placement" | "tab_full" } {
+  | { ok: false; reason: "only_live_reports_allowed_on_home" | "tab_not_found" | "duplicate_placement" | "tab_full" | "needs_reorder" } {
   const input = placementInputSchema.parse(rawPlacement);
   if (input.mode !== "live") return { ok: false, reason: "only_live_reports_allowed_on_home" };
   const tabs = z.array(homeTabSchema).parse(rawTabs);
@@ -102,7 +113,8 @@ export function addPlacementToTab(
     return { ok: false, reason: "duplicate_placement" };
   }
   const nextPlacements = [...target.placements, { ...input, mode: "live" as const }];
-  if (!packTabPlacements(nextPlacements).fits) return { ok: false, reason: "tab_full" };
+  const packed = packTabPlacements(nextPlacements);
+  if (!packed.fits) return { ok: false, reason: packed.reason };
 
   const nextTabs = [...tabs];
   nextTabs[idx] = { ...target, placements: nextPlacements };
@@ -138,7 +150,7 @@ export function reorderPlacementsInTab(
   tabs: readonly HomeTab[],
   tabId: string,
   orderedPlacementIds: readonly string[],
-): { ok: true; tabs: HomeTab[] } | { ok: false; reason: "tab_not_found" | "invalid_order" | "tab_full" } {
+): { ok: true; tabs: HomeTab[] } | { ok: false; reason: "tab_not_found" | "invalid_order" | "tab_full" | "needs_reorder" } {
   const idx = tabs.findIndex((t) => t.tabId === tabId);
   if (idx === -1) return { ok: false, reason: "tab_not_found" };
   const target = tabs[idx]!;
@@ -155,7 +167,8 @@ export function reorderPlacementsInTab(
     if (!found) return { ok: false, reason: "invalid_order" };
     reordered.push(found);
   }
-  if (!packTabPlacements(reordered).fits) return { ok: false, reason: "tab_full" };
+  const packed = packTabPlacements(reordered);
+  if (!packed.fits) return { ok: false, reason: packed.reason };
   const next = [...tabs];
   next[idx] = { ...target, placements: reordered };
   return { ok: true, tabs: next };

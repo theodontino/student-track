@@ -1,6 +1,6 @@
 "use client";
 
-import type { DimensionEntry, ReportDefinition } from "@/lib/b4-ui/catalog";
+import { displayDimensionScore, type DimensionEntry, type ReportDefinition } from "@/lib/b4-ui/catalog";
 
 const STATUS_LABELS: Record<DimensionEntry["status"], string> = {
   published: "有效",
@@ -27,13 +27,13 @@ export type StudentPopOverviewProps = {
   };
   dimensions: readonly DimensionEntry[];
   elementPoints: {
-    availableBalance: number;
-    cumulativeEarned: number;
-    historicalCleared: number;
+    availableBalance: number | null;
+    cumulativeEarned: number | null;
+    historicalCleared: number | null;
   };
   credit: {
-    current: number;
-    overdueDebt: number;
+    current: number | null;
+    overdueDebt: number | null;
     onTimeRate: number | null;
   };
   events: readonly PopEventItem[];
@@ -49,12 +49,13 @@ export function buildPopReportDefinition({
   dimensions,
   elementPoints,
   credit,
-  asOf = 0,
-  ruleVersion = "pop-v1",
+  asOf,
+  ruleVersion,
 }: Pick<
   StudentPopOverviewProps,
   "student" | "dimensions" | "elementPoints" | "credit" | "asOf" | "ruleVersion"
 >): ReportDefinition {
+  if (asOf === undefined || !ruleVersion) throw new Error("POP report requires explicit asOf and ruleVersion");
   return {
     id: `pop-${student.id}`,
     schemaVersion: "1.0",
@@ -83,16 +84,16 @@ export function buildPopReportDefinition({
         kind: "metric_card",
         label: "元素分可用余额",
         value: elementPoints.availableBalance,
-        status: "ok",
-        hint: `累计 ${elementPoints.cumulativeEarned} · 已清算 ${elementPoints.historicalCleared}`,
+        status: elementPoints.availableBalance === null ? "unknown" : "ok",
+        hint: `累计 ${elementPoints.cumulativeEarned ?? "未知"} · 已清算 ${elementPoints.historicalCleared ?? "未知"}`,
       },
       {
         id: `pop-cr-${student.id}`,
         kind: "metric_card",
         label: "当前有效 Credit",
-        value: Number(credit.current.toFixed(1)),
-        status: "ok",
-        hint: `逾期债务 ${credit.overdueDebt}`,
+        value: credit.current === null ? null : Number(credit.current.toFixed(1)),
+        status: credit.current === null ? "unknown" : "ok",
+        hint: `逾期债务 ${credit.overdueDebt ?? "未知"}`,
       },
       {
         id: `pop-dims-${student.id}`,
@@ -121,6 +122,7 @@ function DimensionSection({
             key={dim.key}
             type="button"
             data-dimension-key={dim.key}
+            disabled={!onSelectDimension}
             onClick={() => onSelectDimension?.(dim.key)}
             className="rounded border border-[var(--color-border)] p-3 text-left"
           >
@@ -129,7 +131,7 @@ function DimensionSection({
               <span className="rounded border px-1.5 py-0.5 text-xs">{STATUS_LABELS[dim.status]}</span>
             </div>
             <div className="mt-1 text-lg font-semibold">
-              {dim.status === "unknown" || dim.score === null ? "未知" : dim.score.toFixed(1)}
+              {displayDimensionScore(dim)}
             </div>
             <div className="text-xs opacity-80">证据 {dim.evidenceCount} 条</div>
             {dim.decayRecovery && (
@@ -170,23 +172,25 @@ export function StudentPopOverview({
           <button
             type="button"
             data-resource-kind="element_points"
+            disabled={!onOpenElementLedger}
             onClick={() => onOpenElementLedger?.()}
             className="rounded border border-[var(--color-border)] px-3 py-1.5 text-left text-xs"
           >
-            <div className="font-medium">元素分余额：{elementPoints.availableBalance}</div>
+            <div className="font-medium">元素分余额：{elementPoints.availableBalance ?? "未知"}</div>
             <div className="opacity-75">
-              累计 {elementPoints.cumulativeEarned} · 已清算 {elementPoints.historicalCleared}
+              累计 {elementPoints.cumulativeEarned ?? "未知"} · 已清算 {elementPoints.historicalCleared ?? "未知"}
             </div>
           </button>
           <button
             type="button"
             data-resource-kind="credit"
+            disabled={!onOpenCreditLedger}
             onClick={() => onOpenCreditLedger?.()}
             className="rounded border border-[var(--color-border)] px-3 py-1.5 text-left text-xs"
           >
-            <div className="font-medium">有效 Credit：{credit.current.toFixed(1)}</div>
+            <div className="font-medium">有效 Credit：{credit.current === null ? "未知" : credit.current.toFixed(1)}</div>
             <div className="opacity-75">
-              逾期债务 {credit.overdueDebt} · 按期率{" "}
+              逾期债务 {credit.overdueDebt ?? "未知"} · 按期率{" "}
               {credit.onTimeRate === null ? "未知" : `${Math.round(credit.onTimeRate * 100)}%`}
             </div>
           </button>
