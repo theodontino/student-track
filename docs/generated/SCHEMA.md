@@ -535,6 +535,21 @@ erDiagram
     TEXT previewHash UK
     DATETIME confirmedAt
   }
+  SavedReportView {
+    TEXT id PK
+    TEXT name
+    TEXT reportKind
+    TEXT viewMode
+    TEXT filtersJson
+    TEXT denominatorMode
+    TEXT selectionSnapshotId FK
+    TEXT frozenSnapshotJson
+    TEXT dataFingerprint
+    DATETIME snapshotTakenAt
+    TEXT createdBy
+    DATETIME createdAt
+    DATETIME updatedAt
+  }
   Semester {
     TEXT id PK
     TEXT name
@@ -1030,6 +1045,7 @@ erDiagram
   QuestionVersion o|--o{ QuestionAnnotation : "questionVersionId"
   QuestionVersion o|--o{ QuestionUsageRecord : "questionVersionId"
   QuestionVersion ||--o{ StudentQuestionResponse : "questionVersionId"
+  ReportSelectionSnapshot o|--o{ SavedReportView : "selectionSnapshotId"
   RewardSettlement o|--o{ RewardEntry : "settlementId"
   Semester ||--o{ Class : "semesterId"
   Semester ||--o{ ClassGroup : "semesterId"
@@ -1802,6 +1818,25 @@ erDiagram
 | `confirmedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 复合唯一约束：`classId + period`。
+
+### SavedReportView
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `name` | `TEXT` | 是 |  |
+| `reportKind` | `TEXT` | 是 |  |
+| `viewMode` | `TEXT` | 是 |  |
+| `filtersJson` | `TEXT` | 是 |  |
+| `denominatorMode` | `TEXT` | 是 | default: 'submitted' |
+| `selectionSnapshotId` | `TEXT` | 否 | FK |
+| `frozenSnapshotJson` | `TEXT` | 否 |  |
+| `dataFingerprint` | `TEXT` | 否 |  |
+| `snapshotTakenAt` | `DATETIME` | 否 |  |
+| `createdBy` | `TEXT` | 是 | default: 'teacher' |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+
 
 ### Semester
 

@@ -1455,8 +1455,31 @@ model ReportSelectionSnapshot {
   snapshotSummaryJson String
   createdAt           DateTime @default(now())
 
+  savedViews SavedReportView[]
+
   @@index([reportKind, createdAt])
   @@index([dataFingerprint])
+}
+
+model SavedReportView {
+  id                  String   @id @default(cuid())
+  name                String
+  reportKind          String   // "question_matrix" | "student_longitudinal" | "class_capability_comparison" | "observation_coverage" | "question_usage_history"
+  viewMode            String   // "live" | "snapshot"
+  filtersJson         String
+  denominatorMode     String   @default("submitted")
+  selectionSnapshotId String?
+  frozenSnapshotJson  String?
+  dataFingerprint     String?
+  snapshotTakenAt     DateTime?
+  createdBy           String   @default("teacher")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  selectionSnapshot ReportSelectionSnapshot? @relation(fields: [selectionSnapshotId], references: [id], onDelete: SetNull)
+
+  @@index([reportKind, viewMode, createdAt])
+  @@index([selectionSnapshotId])
 }
 
 model RecordingTranscript {
