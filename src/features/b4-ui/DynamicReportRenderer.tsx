@@ -1,5 +1,6 @@
 "use client";
 
+import { requestJson } from "@/lib/api-client";
 import { useState } from "react";
 import { QuestionContent } from "@/features/questions/QuestionContent";
 import {
@@ -208,6 +209,10 @@ export function DynamicReportRenderer({
   onDrilldown,
   onAction,
 }: DynamicReportRendererProps) {
+  const [selected,setSelected]=useState<string[]>([]);
+  const [message,setMessage]=useState("");
+  const [analysis,setAnalysis]=useState<{text:string;model:string;usage:number|null;dataFingerprint:string;ruleVersion:string;asOf:number}|null>(null);
+  const [task,setTask]=useState("");
   const parsed = parseReportDefinition(definition);
   if (!parsed.ok) {
     return (
@@ -257,10 +262,46 @@ export function DynamicReportRenderer({
         )}
       </header>
 
-      <div className="space-y-2">
-        {report.components.map((component) => (
-          <ComponentView key={component.id} component={component} onDrilldown={onDrilldown} />
-        ))}
+      {report.queryRef.queryId==="b4.metrics.overview"&&liveMeta&&<div className="flex flex-wrap gap-2 text-xs">
+        <button disabled={!selected.length} className="rounded border px-2 py-1 disabled:opacity-50" onClick={async()=>{
+          try{
+            const r=await requestJson<{selectionId:string}>("/api/b4/reports/query",{method:"POST",headers:{"Content-Type":"application/json"},
+              body:JSON.stringify({action:"save_metric_selection",payload:{params:report.queryRef.params,selected,fingerprint:liveMeta.dataFingerprint}})});
+            setTask(JSON.stringify({operation:"rc_metric_selection",selectionId:r.selectionId}));
+            setMessage("已保存选区。复制任务后交给 Agent，未发送。");
+          }catch(e){setMessage(e instanceof Error?e.message:"保存失败");}
+        }}>保存指标选区 · {selected.length}</button>
+        {task&&<button className="underline" onClick={()=>navigator.clipboard.writeText(task).then(()=>setMessage("已复制选区任务"),()=>setMessage(task))}>复制选区任务</button>}
+        <span role="status">{message}</span>
+        {task&&<details className="w-full"><summary>教师主动分析选区</summary>
+          <form onSubmit={async e=>{
+            e.preventDefault();
+            const input=e.currentTarget.elements.namedItem("credential") as HTMLInputElement;
+            const secret=input.value;input.value="";
+            setMessage("正在分析汇总指标…");
+            try{
+              const result=await requestJson<NonNullable<typeof analysis>>("/api/b4/reports/query",{method:"POST",
+                headers:{"Content-Type":"application/json","X-ST-Teacher-Confirmation":secret},
+                body:JSON.stringify({action:"analyze_selection",selectionId:JSON.parse(task).selectionId,confirmAggregateProcessing:true})});
+              setAnalysis(result);setMessage("");
+            }catch(e){setMessage(e instanceof Error?e.message:"分析失败");}
+          }}>
+            <p>选中指标的当前汇总数值、分母及缺失口径可能发送到已配置的外部模型。不会发送姓名或原文。</p>
+            <input type="password" name="credential" autoComplete="off" placeholder="本次教师凭据" minLength={12} required/>
+            <button className="rounded border px-2 py-1">确认并{analysis?"重新":""}分析</button>
+          </form>
+          {analysis&&<aside className="whitespace-pre-wrap"><b>{analysis.dataFingerprint!==liveMeta.dataFingerprint||analysis.ruleVersion!==liveMeta.ruleVersion?"分析已过期 · ":""}{analysis.model} · {new Date(analysis.asOf).toLocaleString()} · Token {analysis.usage??"未知"}</b><p>{analysis.text}</p></aside>}
+        </details>}
+      </div>}
+      <div className={report.generationPreference==="rich"?"grid gap-2 md:grid-cols-2":"space-y-2"}>
+        {report.components.map((component) => {
+          const body=<ComponentView component={component} onDrilldown={onDrilldown}/>;
+          const id=component.id.slice(3);
+          return <div key={component.id} className="min-w-0">
+            {component.kind==="metric_card"&&liveMeta&&report.queryRef.queryId==="b4.metrics.overview"&&<label className="text-xs"><input type="checkbox" checked={selected.includes(id)} onChange={e=>{setTask("");setAnalysis(null);setMessage("");setSelected(e.target.checked?[...selected,id]:selected.filter(k=>k!==id));}}/> 圈选{component.label}</label>}
+            {component.kind==="data_table"&&report.generationPreference==="minimal"?<details><summary>{component.title}</summary>{body}</details>:body}
+          </div>;
+        })}
       </div>
 
       {report.aiAnalysis && (

@@ -1,3 +1,4 @@
+import { traceOperation } from "@/services/b4-ui/operation-trace";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { confirmSchoolIdentity, confirmSchoolExam, revokeSchoolExam, previewOpportunityWindow, confirmOpportunityWindow, revokeOpportunityWindow, listConfirmedEvaluationFacts } from "@/services/evaluation/confirmed-evidence";
@@ -136,6 +137,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
     const parsed = postActionSchema.parse(body);
+    return await traceOperation("assessments."+parsed.action,parsed,async()=>{
     const actor = await requireB5Actor(request.headers, parsed.action === "submit_candidate"||parsed.action==="evaluate_source");
 
     switch (parsed.action) {
@@ -221,6 +223,7 @@ export async function POST(request: NextRequest) {
         });
       }
     }
+    });
   } catch (error) {
     return questionBankRouteError(error, "处理正式评价操作失败");
   }

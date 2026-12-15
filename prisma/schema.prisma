@@ -2119,3 +2119,17 @@ model OpportunityWindowInvalidation {
   reason String
   window EvaluationOpportunityWindow @relation(fields:[windowId],references:[id],onDelete:Cascade)
 }
+
+model TeachingDecision {
+  id String @id @default(cuid())
+  kind String
+  scopeKey String
+  revision Int
+  factsJson String
+  batchId String
+  approvedBy String
+  approvedAt DateTime
+  recordedAt DateTime @default(now())
+  @@unique([kind,scopeKey,revision])
+  @@index([batchId])
+}

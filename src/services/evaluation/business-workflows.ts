@@ -1,3 +1,4 @@
+import { inTransaction } from "./transaction";
 import { z } from "zod";
 import type { DimensionEntry } from "@/lib/b4-ui/catalog";
 import type { PrismaClient, Prisma, RenewalRecord, TeachingWorkRecord } from "@/generated/prisma/client";
@@ -173,7 +174,7 @@ const workSchema=z.strictObject({workKey:id,expectedRevision:revision,semesterId
 const transition:Record<string,string[]>={candidate:["planned","cancelled"],planned:["planned","in_progress","cancelled"],
   in_progress:["in_progress","awaiting_review","cancelled"],awaiting_review:["awaiting_review","closed","cancelled"],
   closed:["closed","cancelled"],cancelled:[]};
-export async function reviseTeachingWork(db:PrismaClient,raw:unknown,actor:WorkActor) {
+export async function reviseTeachingWork(db:DB,raw:unknown,actor:WorkActor) {
   const p=workSchema.parse(raw);
   if(!actor.actorId.trim())throw new ServiceError("缺少操作主体",403);
   if(actor.role==="agent"&&(p.kind!=="intervention"||p.status!=="candidate"||p.expectedRevision!==0))
@@ -193,7 +194,7 @@ export async function reviseTeachingWork(db:PrismaClient,raw:unknown,actor:WorkA
   if(p.status==="awaiting_review"&&(p.reviewRef||p.outcome))throw new ServiceError("待评估阶段不得伪造已评估结果",400);
   if(p.status==="closed"&&p.kind==="intervention"&&(!p.reviewRef||!p.outcome))
     throw new ServiceError("干预结案须单独确认效果评估依据和结论",400);
-  return db.$transaction(async tx=>{
+  return inTransaction(db,async tx=>{
     await studentScope(tx,p.semesterId,p.studentId);
     const prior=await tx.teachingWorkRecord.findFirst({where:{workKey:p.workKey},orderBy:{revision:"desc"}});
     if(prior&&(prior.semesterId!==p.semesterId||prior.studentId!==p.studentId||prior.kind!==p.kind))

@@ -2,6 +2,7 @@
 import { useEffect,useState } from "react";
 import Link from "next/link";
 import { requestJson } from "@/lib/api-client";
+import { TeachingDesk,type Desk } from "./TeachingDesk";
 import { displayDimensionScore,type DimensionEntry } from "@/lib/b4-ui/catalog";
 import type { PostAction } from "./B5LedgerAndApprovalPanels";
 
@@ -19,7 +20,7 @@ type Overview={klass:{name:string|null;code:string};asOf:number;ruleVersion:stri
   students:Array<{studentId:string;name:string;dimensions:DimensionEntry[];credit:number|null;overdueDebt:number|null}>;
   dimensions:Array<{key:string;eligible:number;covered:number;mean:number|null;median:number|null;q1:number|null;q3:number|null;distribution:Array<{lo:number;count:number}>}>;
   sessions:Array<{id:string;code:string;date:string;type:string;displayLabel:string|null;_count:{events:number;questionResponses:number;recordings:number}}>};
-type Data={overview:Overview;renewal:Cycle[];work:{current:Work[];history:Work[];
+type Data={desk:Desk;overview:Overview;renewal:Cycle[];work:{current:Work[];history:Work[];
   communications:Array<{id:string;target:string;summary:string;occurredAt:string;session:{id:string;date:string;code:string}}> }|null};
 const panel="min-w-0 space-y-3 rounded-lg border border-[var(--color-border)] p-4 text-xs";
 const field="block w-full rounded border px-2 py-1";
@@ -58,7 +59,7 @@ function ClassPanel({data,scope}:{data:Overview;scope:Scope}){
   </section>;
 }
 
-function RenewalPanel({scope,cycles,students,stage}:{scope:Scope;cycles:Cycle[];students:Overview["students"];stage:PostAction}){
+function RenewalPanel({scope,cycles,students,stage,desk}:{desk:Desk;scope:Scope;cycles:Cycle[];students:Overview["students"];stage:PostAction}){
   const [preview,setPreview]=useState<Preview|null>(null);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
@@ -106,7 +107,9 @@ function RenewalPanel({scope,cycles,students,stage}:{scope:Scope;cycles:Cycle[];
         </details>
         <p>本班冻结范围：{c.classTotals.paid}/{c.classTotals.eligible} · 续班率 {c.classTotals.rate===null?"未知":(c.classTotals.rate*100).toFixed(1)+"%"} · 付款未知 {c.classTotals.unknownPayment} · 意愿未知 {c.classTotals.unknownIntent}</p>
         {rows.map(r=>{const student=students.find(s=>s.studentId===r.studentId);const relation=student?.dimensions.find(d=>d.key==="relationship");
-          return <details key={r.id} className={row}><summary>{r.student.name} · {r.included?"纳入":"排除"} · {labels[r.intent]} · {labels[r.paymentStatus]} · Credit {num(student?.credit??null)} · 关系 {relation?displayDimensionScore(relation):"未知"} · 欠账 {num(student?.overdueDebt??null)}</summary>
+          return <details key={r.id} className={row}><summary>{r.student.name} · {r.included?"纳入":"排除"} · {labels[r.intent]} · {labels[r.paymentStatus]} · Credit {num(student?.credit??null)} · 关系 {relation?displayDimensionScore(relation):"未知"} · 欠账 {num(student?.overdueDebt??null)} · 未完成承诺 {student?desk.commitments.filter(c=>c.studentId===r.studentId).length:"未知"}</summary>
+            <p>可比校内化学排名 · {desk.changes.find(c=>c.studentId===r.studentId)?.pair.map(e=>e.examDate+" "+e.examType+" "+e.rank+"/"+e.participants+" ("+e.ref+")").join(" → ")??"缺少两次同口径排名"}</p>
+            {student&&<a className="underline" href={"/b4-workspace?"+new URLSearchParams({...scope,studentId:r.studentId})+"#rc-profile"}>查看学生、校内证据与承诺</a>}
             <form className="space-y-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);
               post("revise_renewal",{cycleId:c.id,studentId:r.studentId,expectedRevision:r.revision,included:f.has("included"),
                 intent:read(f,"intent"),paymentStatus:read(f,"payment"),intentRef:optional(f,"intentRef"),paymentRef:optional(f,"paymentRef"),
@@ -155,13 +158,14 @@ function WorkPanel({scope,work,stage}:{scope:Scope;work:Data["work"];stage:PostA
         <button className={button}>确认登记</button>
       </form>
     </details>
-    <details><summary>真实家校沟通记录 · 最近 {work?.communications.length??0} 条</summary>
+    <details id="rc-relationship"><summary>真实家校沟通记录 · 最近 {work?.communications.length??0} 条</summary>
       <p>使用既有沟通事实，不把转述、未知时间或 Credit 直接换算成关系属性。</p>
       {work?.communications.map(c=><div className={row} key={c.id}><p>{c.occurredAt||"发生时间未知"} · {c.target} · 来源课次 {c.session.code}</p><p>{c.summary}</p></div>)}
     </details>
     <p>待落实 {current.filter(w=>["planned","in_progress"].includes(w.status)).length} · 待评估 {current.filter(w=>w.status==="awaiting_review").length} · 未批准候选 {current.filter(w=>w.status==="candidate").length}</p>
     {current.map(w=><details key={w.id} className={row}><summary>{labels[w.kind]} · {w.title} · {labels[w.status]} · r{w.revision}</summary>
-      <p>{w.plan}</p><p>到期 {fmt(w.dueAt)} · 实际 {fmt(w.actualStart)}—{fmt(w.actualEnd)}</p>
+      <p>{w.plan}</p>
+      {w.status==="candidate"&&<button className={button} onClick={()=>stage("approvals",{action:"freeze",payload:{batchType:"intervention",title:w.title,items:[{itemId:w.id,summary:w.title,payload:{workKey:w.workKey,revision:w.revision}}]}},"冻结干预候选",w)}>冻结为干预审批</button>}<p>到期 {fmt(w.dueAt)} · 实际 {fmt(w.actualStart)}—{fmt(w.actualEnd)}</p>
       {w.executionRef&&<p>落实依据 {w.executionRef}</p>}{w.reviewRef&&<p>评估依据 {w.reviewRef}：{w.outcome}</p>}
       {w.status!=="cancelled"&&<form className="space-y-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);const status=read(f,"status");
         post({workKey:w.workKey,expectedRevision:w.revision,kind:w.kind,status,title:read(f,"title"),plan:read(f,"plan"),
@@ -192,8 +196,9 @@ export function B5BusinessPanels({scope,stage,refresh}:{scope:Scope;stage:PostAc
     return ()=>controller.abort();
   },[scope.semesterId,scope.classId,scope.studentId,refresh]);
   return <>{error&&<p role="alert" className={panel}>{error}</p>}{data&&<>
+    <TeachingDesk key={data.desk.asOf} desk={data.desk} scope={scope} stage={stage}/>
     <ClassPanel data={data.overview} scope={scope}/>
     <WorkPanel scope={scope} work={data.work} stage={stage}/>
-    <RenewalPanel scope={scope} cycles={data.renewal} students={data.overview.students} stage={stage}/>
+    <RenewalPanel desk={data.desk} scope={scope} cycles={data.renewal} students={data.overview.students} stage={stage}/>
   </>}</>;
 }

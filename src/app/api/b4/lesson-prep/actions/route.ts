@@ -1,3 +1,4 @@
+import { traceOperation } from "@/services/b4-ui/operation-trace";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireB5Actor } from "@/lib/b5-teacher-access";
@@ -57,6 +58,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
     const parsed = actionSchema.parse(body);
+    return await traceOperation("lesson-prep/actions."+parsed.action,parsed,async()=>{
     const actor = parsed.action === "verify" ? { role: "teacher" as const, actorId: "readonly" } : await requireB5Actor(request.headers);
     const auth = await resolveLocalTeacherB4Authorization(parsed.semesterId);
 
@@ -92,6 +94,7 @@ export async function POST(request: NextRequest) {
         });
       }
     }
+      });
   } catch (error) {
     return questionBankRouteError(error, "执行备课闭环操作失败");
   }

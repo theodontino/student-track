@@ -1140,6 +1140,17 @@ erDiagram
     TEXT cancelReason
     DATETIME createdAt
   }
+  TeachingDecision {
+    TEXT id PK
+    TEXT kind
+    TEXT scopeKey
+    INTEGER revision
+    TEXT factsJson
+    TEXT batchId
+    TEXT approvedBy
+    DATETIME approvedAt
+    DATETIME recordedAt
+  }
   TeachingMemory {
     TEXT id PK
     TEXT scopeType
@@ -2991,6 +3002,22 @@ erDiagram
 | `cancelReason` | `TEXT` | 否 |  |
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
+
+### TeachingDecision
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `kind` | `TEXT` | 是 |  |
+| `scopeKey` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `factsJson` | `TEXT` | 是 |  |
+| `batchId` | `TEXT` | 是 |  |
+| `approvedBy` | `TEXT` | 是 |  |
+| `approvedAt` | `DATETIME` | 是 |  |
+| `recordedAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`kind + scopeKey + revision`。
 
 ### TeachingMemory
 

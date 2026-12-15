@@ -17,7 +17,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
     `/b4-workspace?semesterId=${TEST_FIXTURE.semester.id}&classId=${TEST_FIXTURE.class.id}&studentId=${TEST_FIXTURE.students[0].id}`,
   );
 
-  await expect(page.getByRole("heading", { name: "Beta 4 只读数据工作台" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "教学工作台" })).toBeVisible();
   await expect(page.locator('[data-region="top-resource-alert-bar"]')).toBeVisible();
   await expect(page.locator('[data-region="outliner"]')).toBeVisible();
   await expect(page.locator('[data-region="bottom-quick-bar"]')).toBeVisible();

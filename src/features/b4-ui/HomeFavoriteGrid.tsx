@@ -6,6 +6,7 @@ import { parseReportDefinition, type ActionRef, type ReportDefinition } from "@/
 import { packTabPlacements, type HomeTab } from "@/lib/b4-ui/home-grid";
 
 export type HomeFavoriteGridProps = {
+  presentation?:{density:"chat"|"dashboard"|"outliner";preference:"minimal"|"auto"|"rich"};
   tabs: readonly HomeTab[];
   reportsById: Readonly<Record<string, ReportDefinition>>;
   activeTabId?: string;
@@ -17,6 +18,7 @@ export type HomeFavoriteGridProps = {
 };
 
 export function HomeFavoriteGrid({
+  presentation,
   tabs,
   reportsById,
   activeTabId,
@@ -112,9 +114,9 @@ export function HomeFavoriteGrid({
                     </button>
                   </div>
                 )}
-                {report ? <DynamicReportRenderer
-                  definition={report}
-                  density="dashboard"
+                {report ? <DynamicReportRenderer key={JSON.stringify(report.queryRef)}
+                  definition={presentation?{...report,generationPreference:presentation.preference}:report}
+                  density={presentation?.density??"dashboard"}
                   liveMeta={liveMetaByReportId?.[placement.reportId]}
                   onDrilldown={onDrilldown}
                   onAction={onAction}

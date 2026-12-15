@@ -70,6 +70,7 @@ export async function listB4LessonPrepSources(
       },
     }),
     prisma.reportSelectionSnapshot.findMany({
+      where:{reportKind:"question_response_matrix"},
       orderBy: { createdAt: "desc" },
       take: 30,
       select: {

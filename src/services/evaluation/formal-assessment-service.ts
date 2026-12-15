@@ -312,6 +312,8 @@ export async function evaluateFormalSource(db:PrismaClient,raw:unknown,access:Fo
     if(!basis.resolved.fact.structured)throw new ServiceError("缺少真实已评分作答事实",409);
     result={grade:basis.policy.deterministicGrade!,multiplier:1,confidence:1,reason:"教师规则指定的作答分类档位",quote:basis.resolved.fact.text,conflict:false};
   }else{
+    if(actor.role==="agent" && evaluate===configuredEvaluator && process.env.STUDENT_TRACK_AGENT_EVALUATION_RULE_ID!==input.rulesId)
+      throw new ServiceError("教师尚未在本机授权此规则调用模型",403);
     if(!input.teacherAcknowledgedExternalProcessing)throw new ServiceError("模型评价可能外发来源内容，须明确确认",403);
     const output=await evaluate({rubric:basis.policy.rubric,dimension:input.dimension,source:basis.resolved.fact.source,type:basis.resolved.fact.type,
       text:basis.resolved.fact.text.slice(0,4000),range:[basis.policy.minMultiplier,basis.policy.maxMultiplier]});

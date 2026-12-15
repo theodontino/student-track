@@ -281,3 +281,27 @@ describe("B5-02 formal commitment, Credit ledger, and Element Reset ledger", () 
   });
 
 });
+
+it("recomputes authorized balances on restart and carries late income to the next scheduled cutoff",async()=>{
+  const {runDueResets}=await import("@/services/evaluation/reset-scheduler");
+  const {cls,s1}=await seedStudents("scheduler");
+  const start=Date.parse("2031-01-01T00:00:00Z");
+  const schedule={scheduleId:P+"scheduled",ruleVersion:"example-v1",timezone:"Asia/Shanghai",
+    scope:{kind:"class_ids",classIds:[cls.id]},quarterKey:"2031-Q1",mode:"preauthorized_auto",lateEntryPolicy:"next_period_carry",
+    nodes:[{nodeId:"first",cutoffAt:start+10000},{nodeId:"second",cutoffAt:start+20000}]};
+  vi.setSystemTime(start);
+  try{
+    const {payload}=await prisma.$transaction(tx=>prepareReset(tx,{schedule,nodeId:"first",balancePolicy:"reviewed_legacy_net",
+      authorizationWindow:{validFrom:start,validUntil:start+40000}}));
+    const batch=await freezePersistedApprovalBatch(prisma,{batchType:"scheduled_reset",title:"合成周期",
+      items:[{itemId:"first",summary:"两个节点",payload}]},TEACHER);
+    await decideApprovalBatch(prisma,{batchId:batch.id,expectedBatchHash:batch.batchHash,decision:"approve",actor:TEACHER});
+    expect((await runDueResets(prisma)).executed).toBe(0);
+    for(const [offset,points] of [[5000,12],[15000,3],[25000,7]] as const)
+      await prisma.rewardEntry.create({data:{studentId:s1.id,points,period:"2031-Q1",ruleSnapshot:"{}",sourceKey:P+offset,createdAt:new Date(start+offset)}});
+    vi.setSystemTime(start+30000);
+    expect(await runDueResets(prisma)).toEqual({executed:2,blocked:0});
+    expect((await runDueResets(prisma)).executed).toBe(0);
+    expect(await queryStudentElementPointsSummary(prisma,{studentId:s1.id})).toMatchObject({availableBalance:7,historicalCleared:15});
+  }finally{vi.useRealTimers();}
+});

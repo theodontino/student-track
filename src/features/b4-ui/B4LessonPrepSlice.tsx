@@ -41,6 +41,7 @@ type PreviewResponse = {
     totalMinutes: number;
     shortfall: number;
     lesson: {
+      teachingPolicy?:{goal:string;method:string;constraint:string;revision:number}|null;
       title: string;
       walkMinutes: number;
       activities: Array<{
@@ -76,13 +77,13 @@ export function B4LessonPrepSlice({
   const [error, setError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
   const [savedRevision, setSavedRevision] = useState<number>(0);
-  const [lockDraft, setLockDraft] = useState<{scope:string; edits:Record<number,"none"|"module">}>({scope:"",edits:{}});
+  const [lockDraft, setLockDraft] = useState<{scope:string; edits:Record<number,{lock?:"none"|"module"|"question";replacement?:{questionId:string;versionId:string};minutes?:number}>}>({scope:"",edits:{}});
   const [result, setResult] = useState<PreviewResponse | null>(null);
 
   const selectedSessionId = sessions.some((s) => s.id === sessionId) ? sessionId : (sessions[0]?.id ?? "");
   const selectedSnapshotId = selectionSnapshots.some((s) => s.id === snapshotId) ? snapshotId : "";
   const scopeKey = JSON.stringify([selectedSessionId, selectedSnapshotId, minutes, walkMinutes, lessonMode]);
-  const edits = lockDraft.scope === scopeKey ? Object.entries(lockDraft.edits).map(([n,lock]) => ({number:Number(n),lock})) : [];
+  const edits = lockDraft.scope === scopeKey ? Object.entries(lockDraft.edits).map(([n,change]) => ({number:Number(n),...change})) : [];
   const inputKey = JSON.stringify([scopeKey, edits]);
   const [resultKey, setResultKey] = useState("");
 
@@ -228,12 +229,17 @@ export function B4LessonPrepSlice({
 
           {result.selectionSummary && <p>选区来源：{result.selectionSummary.selectedQuestionCount} 题 / {result.selectionSummary.selectedStudentCount} 生{result.selectionSummary.restrictedByAuthorization ? " · 授权范围已缩窄" : ""}{result.selectionSummary.dataChangedSinceSnapshot ? " · 数据已变化，请核对" : ""}</p>}
 
+          <div aria-label="教学时间预算" className="flex h-6 overflow-hidden rounded bg-gray-100 text-white">
+            <span className="bg-teal-700 text-center" style={{width:100*result.preview.exerciseMinutes/Math.max(minutes,1)+"%"}}>讲练 {result.preview.exerciseMinutes}</span>
+            <span className="bg-indigo-700 text-center" style={{width:100*result.preview.lesson.walkMinutes/Math.max(minutes,1)+"%"}}>巡堂 {result.preview.lesson.walkMinutes}</span>
+          </div>
           {result.preview.unconfirmedPrerequisites.length > 0 && (
             <p className="rounded border border-amber-300 p-2">
               未确认先备知识：{result.preview.unconfirmedPrerequisites.join("、")}
             </p>
           )}
 
+          {result.preview.lesson.teachingPolicy&&<p>教学政策 r{result.preview.lesson.teachingPolicy.revision} · {result.preview.lesson.teachingPolicy.goal} · {result.preview.lesson.teachingPolicy.method} · {result.preview.lesson.teachingPolicy.constraint}</p>}
           {result.preview.lesson.activities.length === 0 ? (
             <p className="opacity-75">当前条件未命中符合核验与排除约束的可用题目（缺口 {result.preview.shortfall} 题）。</p>
           ) : (
@@ -246,11 +252,18 @@ export function B4LessonPrepSlice({
                       #{a.number} [{a.role}] 题 {a.questionId} · 版本 {a.versionId}
                     </span>
                     <span className="flex items-center gap-2">
-                      <span>{a.minutes} 分钟 · 锁定={isLocked ? "module" : a.lock}</span>
+                      {!isLocked&&<>
+                        <button type="button" onClick={()=>setLockDraft({scope:scopeKey,edits:{...(lockDraft.scope===scopeKey?lockDraft.edits:{}),[a.number]:{lock:"question"}}})}>锁定题目</button>
+                        <select aria-label={"替换第"+a.number+"题"} className="max-w-36" defaultValue="" onChange={e=>{
+                          const c=result.preview.lesson.backupCandidates[Number(e.target.value)];
+                          if(c&&e.target.value)setLockDraft({scope:scopeKey,edits:{...(lockDraft.scope===scopeKey?lockDraft.edits:{}),[a.number]:{replacement:{questionId:c.questionId,versionId:c.versionId}}}});
+                        }}><option value="">备选替换</option>{result.preview.lesson.backupCandidates.map((c,i)=><option key={c.versionId} value={i}>{c.questionId} · {c.triggerCondition}</option>)}</select>
+                      </>}
+                      <span>{a.minutes} 分钟 · 锁定={a.lock}</span>
                       <button
                         type="button"
                         onClick={() =>
-                          setLockDraft({scope:scopeKey,edits:{...(lockDraft.scope===scopeKey?lockDraft.edits:{}),[a.number]:isLocked?"none":"module"}})
+                          setLockDraft({scope:scopeKey,edits:{...(lockDraft.scope===scopeKey?lockDraft.edits:{}),[a.number]:{lock:isLocked?"none":"module"}}})
                         }
                         className="rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[11px]"
                       >
