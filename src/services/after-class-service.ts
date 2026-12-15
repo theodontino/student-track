@@ -155,6 +155,7 @@ async function collection(sessionIds: string[]) {
 
 async function checkpoint(input: Extract<AfterClassOp, { operation: "save_checkpoint" }>) {
   const { jobId, expectedRevision, requestKey } = input;
+  if (/^lesson(-review)?:/i.test(jobId)) conflict();
   const snapshot = JSON.stringify(input.snapshot);
   return prisma.$transaction(async tx => {
     const prior = await tx.agentCheckpoint.findUnique({ where: { jobId_requestKey: { jobId, requestKey } } });
@@ -171,6 +172,7 @@ async function checkpoint(input: Extract<AfterClassOp, { operation: "save_checkp
 }
 
 async function resume(jobId: string, revision?: number) {
+  if (/^lesson(-review)?:/i.test(jobId)) missing();
   const row = await prisma.agentCheckpoint.findFirst({ where: { jobId, revision }, orderBy: { revision: "desc" } });
   if (!row) missing();
   const snapshot: Extract<AfterClassOp, { operation: "save_checkpoint" }>["snapshot"] = JSON.parse(row.snapshot);
@@ -305,6 +307,7 @@ async function execute(input: AfterClassOp) {
     case "save_checkpoint": return checkpoint(input);
     case "list_checkpoints": {
       const groups = await prisma.agentCheckpoint.groupBy({
+        where:{NOT:[{jobId:{startsWith:"lesson:"}},{jobId:{startsWith:"lesson-review:"}}]},
         by: ["jobId"], _max: { revision: true, createdAt: true },
         orderBy: [{ _max: { createdAt: "desc" } }, { jobId: "asc" }],
         take: input.limit ?? 20, skip: input.offset ?? 0,

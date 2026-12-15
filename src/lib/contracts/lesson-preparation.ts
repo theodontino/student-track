@@ -10,6 +10,13 @@ export const PrepareLessonSchema = z
     schoolProgress: z.string().trim().min(1).max(500).optional(),
     semesterKey: id.default("current"),
     coveredPrerequisites: tags.optional(),
+    lessonMode: z.enum(["sync", "preview"]).default("sync"),
+    avoidMasteredTypes: z.boolean().default(false),
+    progressByStudent: z
+      .array(z.object({ studentId: id, coveredPrerequisites: tags }).strict())
+      .min(1)
+      .max(200)
+      .optional(),
     focusTags: tags.min(1),
     excludedKnowledgeTags: tags.default([]),
     materialIds: z.array(id).min(1).max(50).optional(),

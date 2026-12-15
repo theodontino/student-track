@@ -5,7 +5,7 @@ import { queryQuestions } from "@/services/question-response-service";
 import { getStudentProfileMemory } from "@/services/student-profile-analytics-service";
 
 // A proposal never mutates the roster, gradebook, teaching memory or shortlist.
-export async function prepareLesson(input: LessonInput) {
+export async function prepareLesson(input: LessonInput, planning = false) {
   const { targetSessionId, focusTags, targetCount, minutes } = input;
   const session = await prisma.classSession.findFirst({
     where: {
@@ -39,6 +39,37 @@ export async function prepareLesson(input: LessonInput) {
       "invalid_request",
       false,
     );
+  const personal = new Map(
+    input.progressByStudent?.map((p) => [
+      p.studentId,
+      new Set(p.coveredPrerequisites),
+    ]),
+  );
+  if (
+    input.progressByStudent &&
+    (personal.size !== input.progressByStudent.length ||
+      personal.size !== studentIds.length ||
+      studentIds.some((id) => !personal.has(id)))
+  )
+    throw new ApiError("分层进度必须逐一覆盖所选学生", 400, "invalid_request");
+  const historicalScope = {
+    occurredAt: { lt: session.date },
+    AND: [
+      { OR: [{ classId: null }, { classId: session.classId }] },
+      {
+        OR: [
+          { sessionId: null },
+          {
+            session: {
+              classId: session.classId,
+              semesterId: session.semesterId,
+              date: { lt: session.date },
+            },
+          },
+        ],
+      },
+    ],
+  };
   const [existing, memories, history] = await Promise.all([
     prisma.lessonQuestionShortlistItem.findMany({
       where: { targetSessionId, status: "shortlisted" },
@@ -71,13 +102,7 @@ export async function prepareLesson(input: LessonInput) {
       where: {
         studentId: { in: studentIds },
         submissionStatus: "submitted",
-        occurredAt: { lt: session.date },
-        session: {
-          semesterId: session.semesterId,
-          classId: session.classId,
-          date: { lt: session.date },
-        },
-        OR: [{ classId: null }, { classId: session.classId }],
+        ...historicalScope,
         question: {
           subject: input.subject,
           annotations: { some: { isActive: true, tag: { in: focusTags } } },
@@ -121,11 +146,12 @@ export async function prepareLesson(input: LessonInput) {
     (id) =>
       !input.schoolProgress &&
       !input.coveredPrerequisites &&
+      !personal.has(id) &&
       !confirmed.some((m) => m.studentId === id && m.schoolProgress?.trim()),
   );
   const omitted = new Set([
     ...input.omitQuestionIds,
-    ...existing.map((i) => i.questionId),
+    ...(planning ? [] : existing.map((i) => i.questionId)),
   ]);
   const pool = await queryQuestions({
     subject: input.subject,
@@ -143,6 +169,59 @@ export async function prepareLesson(input: LessonInput) {
   const allowed =
     input.coveredPrerequisites && new Set(input.coveredPrerequisites);
   const beyondProgress: string[] = [];
+  const typeDimensions = ["question_type", "problem_type", "题型"];
+  const mastered = input.avoidMasteredTypes
+    ? await prisma.studentQuestionResponse.findMany({
+        where: {
+          studentId: { in: studentIds },
+          classification: "independent_correct",
+          submissionStatus: "submitted",
+          ...historicalScope,
+          question: { subject: input.subject },
+        },
+        select: {
+          questionVersionId: true,
+          question: {
+            select: {
+              annotations: {
+                where: {
+                  isActive: true,
+                  source: "teacher",
+                  dimension: { in: typeDimensions },
+                },
+                select: { questionVersionId: true, tag: true },
+              },
+            },
+          },
+        },
+      })
+    : [];
+  const doneTypes = new Set(
+    mastered.flatMap((r) =>
+      r.question.annotations
+        .filter(
+          (a) =>
+            !a.questionVersionId || a.questionVersionId === r.questionVersionId,
+        )
+        .map((a) => a.tag),
+    ),
+  );
+  const annotations = await prisma.questionAnnotation.findMany({
+    where: {
+      questionId: { in: pool.items.map((q) => String(q.questionId)) },
+      isActive: true,
+    },
+    select: {
+      questionId: true,
+      questionVersionId: true,
+      id: true,
+      tag: true,
+      dimension: true,
+      source: true,
+    },
+  });
+  const duplicateTypes: string[] = [];
+  const typeUnknown: string[] = [];
   const candidates = pool.items.flatMap((q) => {
     if (
       typeof q.questionId !== "string" ||
@@ -150,11 +229,54 @@ export async function prepareLesson(input: LessonInput) {
       omitted.has(q.questionId)
     )
       return [];
+    const active = annotations.filter(
+      (a) =>
+        a.questionId === q.questionId &&
+        (!a.questionVersionId || a.questionVersionId === q.currentVersionId),
+    );
+    const matches = active.filter((a) =>
+      focusTags.some((t) =>
+        a.tag
+          .normalize("NFKC")
+          .toLowerCase()
+          .includes(t.normalize("NFKC").toLowerCase()),
+      ),
+    );
+    if (
+      !focusTags.every((t) =>
+        matches.some((a) =>
+          a.tag
+            .normalize("NFKC")
+            .toLowerCase()
+            .includes(t.normalize("NFKC").toLowerCase()),
+        ),
+      )
+    )
+      return [];
+    if (input.avoidMasteredTypes) {
+      const types = active.filter(
+        (a) => typeDimensions.includes(a.dimension) && a.source === "teacher",
+      );
+      if (!types.length) {
+        typeUnknown.push(q.questionId);
+        return [];
+      }
+      if (types.some((a) => doneTypes.has(a.tag))) {
+        duplicateTypes.push(q.questionId);
+        return [];
+      }
+    }
     const selection = q.selectionEvidence as {
       verifiedPrerequisites: { tag: string }[];
     };
     const prerequisites = selection.verifiedPrerequisites.map((a) => a.tag);
-    if (allowed && prerequisites.some((tag) => !allowed.has(tag))) {
+    if (
+      prerequisites.some(
+        (tag) =>
+          (allowed && !allowed.has(tag)) ||
+          Array.from(personal.values()).some((covered) => !covered.has(tag)),
+      )
+    ) {
       beyondProgress.push(q.questionId);
       return [];
     }
@@ -164,6 +286,7 @@ export async function prepareLesson(input: LessonInput) {
         questionId: q.questionId,
         currentVersionId: q.currentVersionId,
         prerequisites,
+        matchEvidence: matches,
       },
     ];
   });
@@ -186,6 +309,16 @@ export async function prepareLesson(input: LessonInput) {
   const shortfall = targetCount - selected.length;
   const timeConflict = selected.length > minutes;
   const issues = [
+    ...(input.avoidMasteredTypes &&
+    mastered.some(
+      (r) =>
+        !r.question.annotations.some(
+          (a) =>
+            !a.questionVersionId || a.questionVersionId === r.questionVersionId,
+        ),
+    )
+      ? ["historical_type_unknown"]
+      : []),
     ...(progressMissing.length ? ["school_progress_missing"] : []),
     ...(!evidence.length ? ["no_matching_response_evidence"] : []),
     ...(pool.total > pool.items.length && shortfall
@@ -194,26 +327,40 @@ export async function prepareLesson(input: LessonInput) {
     ...(shortfall ? ["question_shortfall"] : []),
     ...(timeConflict ? ["insufficient_minutes"] : []),
   ];
+  const preview = input.lessonMode === "preview";
+  const transfer = support.some((r) => r.classification === "prompted_correct");
   const activities = selected.map((q, i) => {
     const role =
       selected.length === 1
-        ? "独立诊断"
+        ? transfer
+          ? "独立迁移检验"
+          : "独立诊断"
         : i === 0
-          ? support.length
-            ? "示范与提示"
-            : "独立诊断"
+          ? "进门测"
           : i === selected.length - 1
-            ? "独立复测"
-            : "迁移练习";
+            ? transfer
+              ? "出门测·独立迁移检验"
+              : "出门测"
+            : i === 1
+              ? preview
+                ? "先备搭桥"
+                : support.length
+                  ? "示范与提示"
+                  : "同步巩固"
+              : "迁移练习";
     return {
       role,
       objective: input.semesterGoal,
       instruction:
-        role === "示范与提示"
-          ? "先让学生指出已知条件，再逐步给提示，记录在哪一步需要帮助。"
-          : role === "迁移练习"
-            ? "请学生说明与上一题的共同条件及变化，再独立完成。"
-            : "不给提示，要求学生写出依据，分别记录独立和提示后表现。",
+        role === "先备搭桥"
+          ? "从已学条件出发示范第一步，再让学生补完新概念。"
+          : role === "同步巩固"
+            ? "对照校内方法，说明每一步所用条件。"
+            : role === "示范与提示"
+              ? "先让学生指出已知条件，再逐步给提示，记录在哪一步需要帮助。"
+              : role === "迁移练习"
+                ? "请学生说明与上一题的共同条件及变化，再独立完成。"
+                : "不给提示，要求学生写出依据，分别记录独立和提示后表现。",
       minutes: timeConflict
         ? null
         : Math.floor(minutes / selected.length) +
@@ -244,8 +391,46 @@ export async function prepareLesson(input: LessonInput) {
       issues,
       shortfall,
       beyondProgress,
+      duplicateTypes,
+      typeUnknown,
+      knownDifficulties: confirmed.flatMap((m) =>
+        m.currentDifficulties.map((text) => ({ text, memoryId: m.memoryId })),
+      ),
+      hypotheses: support.map((r) => ({
+        responseId: r.id,
+        studentId: r.studentId,
+        hypothesis:
+          r.classification === "prompted_correct"
+            ? "撤去提示后能否独立迁移？"
+            : "新情境中是否仍有相同困难？",
+      })),
+      tradeoff: preview
+        ? "先确认先备知识再引入新概念，减少独立练习量。"
+        : "优先复测校内已学内容，保留独立迁移时间。",
+      entryOptions:
+        selected.length > 2
+          ? [
+              {
+                when: "needs_support",
+                number: 2,
+                role: preview ? "先备搭桥" : "示范与提示",
+                instruction: "保留原题，分步追问前置条件，最后撤去提示。",
+              },
+              {
+                when: "independent",
+                number: 2,
+                role: "独立迁移",
+                instruction: "更换情境，不给提示，要求说明迁移依据。",
+                alternativeQuestionId:
+                  candidates[targetCount]?.questionId ?? null,
+              },
+            ]
+          : [],
       supportEvidenceIds: support.map((r) => r.id),
-      alternatives: candidates.slice(targetCount, targetCount + 5),
+      alternatives: candidates.slice(
+        targetCount,
+        planning ? undefined : targetCount + 5,
+      ),
       candidateWindowTruncated: pool.total > pool.items.length,
       excluded: pool.excludedSummary,
       unverified: pool.unverifiedQuestions.slice(0, 10),
