@@ -40,6 +40,24 @@ import {
   getPaperIntakeLedger,
   splitPaperIntakeBatch,
 } from "@/services/paper-batch-intake-service";
+import {
+  compareMonthlyExamAcrossClasses,
+  evaluatePaperComparability,
+  getStudentLongitudinalProfile,
+  getStudentProfileMemory,
+  upsertStudentProfileMemory,
+} from "@/services/student-profile-analytics-service";
+import {
+  buildClassCapabilityComparisonReport,
+  buildObservationCoverageReport,
+  buildQuestionUsageHistoryReport,
+  buildStudentLongitudinalReport,
+  createSavedReportView,
+  exportStampedReport,
+  listSavedReportViews,
+  resolveSavedReportView,
+} from "@/services/fixed-reports-service";
+import type { FixedReportFilters } from "@/lib/contracts/fixed-reports";
 import { ServiceError } from "@/services/service-error";
 
 export type QuestionBankAgentOperation = Extract<
@@ -72,7 +90,11 @@ export type QuestionBankAgentOperation = Extract<
       | "create_paper_intake_batch"
       | "get_paper_intake_ledger"
       | "split_paper_intake_batch"
-      | "archive_batch_responses";
+      | "archive_batch_responses"
+      | "get_student_profile_analytics"
+      | "upsert_student_profile_memory"
+      | "get_fixed_report"
+      | "manage_saved_report_view";
   }
 >;
 
@@ -546,6 +568,149 @@ export async function runAgentQuestionBankOperation(input: QuestionBankAgentOper
           "query_questions",
           "get_question_matrix",
         ]);
+      }
+
+      case "get_student_profile_analytics": {
+        const mode = input.mode ?? (
+          input.materialAId || input.sessionAId || input.questionIdsA?.length
+            ? "comparability"
+            : input.studentId
+              ? "profile"
+              : "class_comparison"
+        );
+        if (mode === "profile") {
+          if (!input.studentId) {
+            throw new ApiError("mode='profile' 时必须提供 studentId", 400, "invalid_request", false);
+          }
+          const [profile, memory] = await Promise.all([
+            getStudentLongitudinalProfile(input.studentId, {
+              semesterId: input.semesterId,
+              sessionIds: input.sessionIds,
+              materialIds: input.materialIds,
+              dateFrom: input.dateFrom,
+              dateTo: input.dateTo,
+              includeComparability: input.includeComparability,
+            }),
+            getStudentProfileMemory(
+              input.studentId,
+              input.semesterKey ?? "current",
+              input.memoryTier ?? "semester",
+            ),
+          ]);
+          return completed(input.operation, { mode, profile, memory }, [
+            "upsert_student_profile_memory",
+            "get_fixed_report",
+          ]);
+        }
+        if (mode === "class_comparison") {
+          const comparison = await compareMonthlyExamAcrossClasses({
+            semesterId: input.semesterId,
+            classIds: input.classIds,
+            sessionIds: input.sessionIds,
+            questionIds: input.questionIds,
+            materialId: input.materialId,
+          });
+          return completed(input.operation, { mode, comparison }, [
+            "get_fixed_report",
+            "get_student_profile_analytics",
+          ]);
+        }
+        const comparability = await evaluatePaperComparability({
+          materialAId: input.materialAId,
+          materialBId: input.materialBId,
+          sessionAId: input.sessionAId,
+          sessionBId: input.sessionBId,
+          questionIdsA: input.questionIdsA,
+          questionIdsB: input.questionIdsB,
+        });
+        return completed(input.operation, { mode, comparability }, [
+          "get_student_profile_analytics",
+          "get_fixed_report",
+        ]);
+      }
+
+      case "upsert_student_profile_memory": {
+        const result = await upsertStudentProfileMemory(
+          {
+            action: "upsert_memory",
+            studentId: input.studentId,
+            semesterKey: input.semesterKey,
+            semesterId: input.semesterId,
+            memoryTier: input.memoryTier,
+            schoolProgress: input.schoolProgress,
+            currentDifficulties: input.currentDifficulties,
+            counterExamples: input.counterExamples,
+            unverifiedJudgments: input.unverifiedJudgments,
+            updatedNote: input.updatedNote,
+          },
+          "agent",
+        );
+        await audit(input.operation, "TeachingMemory", result.memory.id);
+        return completed(input.operation, result, ["get_student_profile_analytics"]);
+      }
+
+      case "get_fixed_report": {
+        const mergedFilters: FixedReportFilters = {
+          ...(input.filters ?? {}),
+          ...(input.semesterId !== undefined ? { semesterId: input.semesterId } : {}),
+          ...(input.classIds !== undefined ? { classIds: input.classIds } : {}),
+          ...(input.studentIds !== undefined ? { studentIds: input.studentIds } : {}),
+          ...(input.questionIds !== undefined ? { questionIds: input.questionIds } : {}),
+          ...(input.sessionIds !== undefined ? { sessionIds: input.sessionIds } : {}),
+          ...(input.dateFrom !== undefined ? { dateFrom: input.dateFrom } : {}),
+          ...(input.dateTo !== undefined ? { dateTo: input.dateTo } : {}),
+          ...(input.denominatorMode !== undefined ? { denominatorMode: input.denominatorMode } : {}),
+        };
+        if (input.format) {
+          const exported = await exportStampedReport({
+            reportKind: input.reportKind,
+            format: input.format,
+            ...(input.viewId ? { viewId: input.viewId } : { filters: mergedFilters }),
+          });
+          return completed(input.operation, exported, ["manage_saved_report_view", "get_fixed_report"]);
+        }
+        const report = input.reportKind === "student_longitudinal"
+          ? await buildStudentLongitudinalReport(mergedFilters)
+          : input.reportKind === "class_capability_comparison"
+            ? await buildClassCapabilityComparisonReport(mergedFilters)
+            : input.reportKind === "observation_coverage"
+              ? await buildObservationCoverageReport(mergedFilters)
+              : await buildQuestionUsageHistoryReport(mergedFilters);
+        return completed(input.operation, report, ["manage_saved_report_view", "get_fixed_report"]);
+      }
+
+      case "manage_saved_report_view": {
+        if (input.action === "list") {
+          const items = await listSavedReportViews(input.reportKind);
+          return completed(input.operation, { items }, ["manage_saved_report_view", "get_fixed_report"]);
+        }
+        if (input.action === "create") {
+          if (!input.name) {
+            throw new ApiError("创建收藏视图必须提供 name", 400, "invalid_request", false);
+          }
+          if (!input.reportKind) {
+            throw new ApiError("创建收藏视图必须提供 reportKind", 400, "invalid_request", false);
+          }
+          if (!input.viewMode) {
+            throw new ApiError("创建收藏视图必须提供 viewMode", 400, "invalid_request", false);
+          }
+          const created = await createSavedReportView({
+            name: input.name,
+            reportKind: input.reportKind,
+            viewMode: input.viewMode,
+            filters: input.filters,
+            denominatorMode: input.denominatorMode,
+            selectionSnapshotId: input.selectionSnapshotId,
+            createdBy: "agent",
+          });
+          await audit(input.operation, "SavedReportView", created.id);
+          return completed(input.operation, created, ["manage_saved_report_view", "get_fixed_report"]);
+        }
+        if (!input.viewId) {
+          throw new ApiError("解析收藏视图必须提供 viewId", 400, "invalid_request", false);
+        }
+        const resolved = await resolveSavedReportView(input.viewId);
+        return completed(input.operation, resolved, ["get_fixed_report", "manage_saved_report_view"]);
       }
     }
   } catch (error) {

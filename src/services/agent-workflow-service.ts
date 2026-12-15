@@ -227,7 +227,9 @@ export async function runAgentOperation(input: AgentOperation) {
     || input.operation === "resolve_duplicate_question" || input.operation === "create_adapted_question"
     || input.operation === "get_question_lineage" || input.operation === "batch_edit_annotations"
     || input.operation === "create_paper_intake_batch" || input.operation === "get_paper_intake_ledger"
-    || input.operation === "split_paper_intake_batch" || input.operation === "archive_batch_responses") {
+    || input.operation === "split_paper_intake_batch" || input.operation === "archive_batch_responses"
+    || input.operation === "get_student_profile_analytics" || input.operation === "upsert_student_profile_memory"
+    || input.operation === "get_fixed_report" || input.operation === "manage_saved_report_view") {
     return runAgentQuestionBankOperation(input);
   }
   if (input.operation === "step_usb_status" || input.operation === "step_usb_pull_and_ingest"

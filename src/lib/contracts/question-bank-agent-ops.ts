@@ -15,6 +15,19 @@ import {
   SourceKindSchema,
   SubmissionStatusSchema,
 } from "@/lib/contracts/question-bank";
+import {
+  ProfileCounterExampleSchema,
+  ProfileMemoryTierSchema,
+  ProfileUnverifiedJudgmentSchema,
+} from "@/lib/contracts/student-profile-analytics";
+import {
+  FixedReportFiltersSchema,
+  FixedReportKindSchema,
+  ReportDenominatorModeSchema,
+  ReportExportFormatSchema,
+  SavedReportKindSchema,
+  SavedViewModeSchema,
+} from "@/lib/contracts/fixed-reports";
 
 const id = z.string().trim().min(1).max(200);
 const base64Text = z.string().trim().min(1).max(40_000_000);
@@ -396,6 +409,72 @@ export const ArchiveBatchResponsesOpSchema = z.object({
   }).strict()).min(1).max(200),
 });
 
+export const GetStudentProfileAnalyticsOpSchema = z.object({
+  operation: z.literal("get_student_profile_analytics"),
+  mode: z.enum(["profile", "class_comparison", "comparability"]).optional(),
+  studentId: id.optional(),
+  semesterId: id.optional(),
+  sessionIds: z.array(id).max(200).optional(),
+  materialIds: z.array(id).max(100).optional(),
+  dateFrom: z.string().trim().min(1).max(64).optional(),
+  dateTo: z.string().trim().min(1).max(64).optional(),
+  includeComparability: z.boolean().optional(),
+  semesterKey: z.string().trim().min(1).max(120).optional(),
+  memoryTier: ProfileMemoryTierSchema.optional(),
+  classIds: z.array(id).max(200).optional(),
+  questionIds: z.array(id).max(500).optional(),
+  materialId: id.optional(),
+  materialAId: id.optional(),
+  materialBId: id.optional(),
+  sessionAId: id.optional(),
+  sessionBId: id.optional(),
+  questionIdsA: z.array(id).max(500).optional(),
+  questionIdsB: z.array(id).max(500).optional(),
+}).strict();
+
+export const UpsertStudentProfileMemoryOpSchema = z.object({
+  operation: z.literal("upsert_student_profile_memory"),
+  action: z.literal("upsert_memory").optional(),
+  studentId: id,
+  semesterKey: z.string().trim().min(1).max(120).optional(),
+  semesterId: id.nullable().optional(),
+  memoryTier: ProfileMemoryTierSchema.optional(),
+  schoolProgress: z.string().trim().max(2000).nullable().optional(),
+  currentDifficulties: z.array(z.string().trim().min(1).max(1000)).max(50).optional(),
+  counterExamples: z.array(ProfileCounterExampleSchema).max(50).optional(),
+  unverifiedJudgments: z.array(ProfileUnverifiedJudgmentSchema).max(50).optional(),
+  updatedNote: z.string().trim().max(4000).nullable().optional(),
+}).strict();
+
+export const GetFixedReportOpSchema = z.object({
+  operation: z.literal("get_fixed_report"),
+  reportKind: FixedReportKindSchema,
+  format: ReportExportFormatSchema.optional(),
+  viewId: id.optional(),
+  filters: FixedReportFiltersSchema.optional(),
+  semesterId: id.optional(),
+  classIds: z.array(id).max(200).optional(),
+  studentIds: z.array(id).max(500).optional(),
+  questionIds: z.array(id).max(500).optional(),
+  sessionIds: z.array(id).max(200).optional(),
+  dateFrom: z.string().trim().min(4).max(32).optional(),
+  dateTo: z.string().trim().min(4).max(32).optional(),
+  denominatorMode: ReportDenominatorModeSchema.optional(),
+}).strict();
+
+export const ManageSavedReportViewOpSchema = z.object({
+  operation: z.literal("manage_saved_report_view"),
+  action: z.enum(["list", "create", "resolve"]),
+  reportKind: SavedReportKindSchema.optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+  viewMode: SavedViewModeSchema.optional(),
+  filters: FixedReportFiltersSchema.optional(),
+  denominatorMode: ReportDenominatorModeSchema.optional(),
+  selectionSnapshotId: id.nullable().optional(),
+  viewId: id.optional(),
+  createdBy: z.literal("agent").optional(),
+}).strict();
+
 export const questionBankAgentOpSchemas = [
   IngestSourceMaterialOpSchema,
   CaptureQuestionOpSchema,
@@ -424,4 +503,8 @@ export const questionBankAgentOpSchemas = [
   GetPaperIntakeLedgerOpSchema,
   SplitPaperIntakeBatchOpSchema,
   ArchiveBatchResponsesOpSchema,
+  GetStudentProfileAnalyticsOpSchema,
+  UpsertStudentProfileMemoryOpSchema,
+  GetFixedReportOpSchema,
+  ManageSavedReportViewOpSchema,
 ] as const;

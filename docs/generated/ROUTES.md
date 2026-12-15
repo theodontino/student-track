@@ -63,6 +63,9 @@
 | `/api/report/feedback-plans` | `GET`, `POST` |
 | `/api/report/feedback-plans/task/[id]` | `PATCH` |
 | `/api/report/teaching-summary` | `GET`, `POST` |
+| `/api/reports/fixed` | `GET`, `POST` |
+| `/api/reports/views/[id]` | `DELETE`, `GET` |
+| `/api/reports/views` | `GET`, `POST` |
 | `/api/review` | `GET`, `POST` |
 | `/api/semesters/[id]/class-groups` | `GET`, `POST` |
 | `/api/semesters/[id]/classes` | `GET`, `POST` |
@@ -100,6 +103,7 @@
 | `/api/students/[id]/history` | `GET` |
 | `/api/students/[id]/photos/[photoId]/review` | `POST` |
 | `/api/students/[id]/photos` | `GET` |
+| `/api/students/[id]/profile-analytics` | `GET`, `POST` |
 | `/api/students/[id]` | `DELETE`, `GET`, `PUT` |
 | `/api/students/[id]/status` | `PATCH` |
 | `/api/students/import` | `POST` |

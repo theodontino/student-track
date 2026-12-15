@@ -11,10 +11,13 @@ import {
   PageHeader,
   Select,
   StatusBanner,
+  Tabs,
 } from "@/components/ui";
 import { requestJson } from "@/lib/api-client";
+import type { FixedReportKind } from "@/lib/contracts/fixed-reports";
 import type { SessionSummary, StudentSummary } from "@/features/teaching-context/types";
 import { useClasses, useSemesters } from "@/features/teaching-context/use-options";
+import { Beta2FixedReportsPanel } from "./Beta2FixedReportsPanel";
 import { QuestionEvidenceDrawer } from "./QuestionEvidenceDrawer";
 import { QuestionMatrixTable } from "./QuestionMatrixTable";
 import {
@@ -71,6 +74,8 @@ export default function QuestionsWorkspace() {
   const [selectionResult, setSelectionResult] = useState<SelectionCreatedResponse | null>(null);
   const [selectionError, setSelectionError] = useState("");
   const [copied, setCopied] = useState(false);
+  type WorkspaceTab = "question_matrix" | FixedReportKind | "saved_views";
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("question_matrix");
 
   useEffect(() => {
     if (!semesterId && semesters.length > 0) {
@@ -216,6 +221,20 @@ export default function QuestionsWorkspace() {
         )}
       />
 
+      <Tabs
+        label="固定报表视图"
+        value={activeTab}
+        onChange={(value) => setActiveTab(value as WorkspaceTab)}
+        items={[
+          { value: "question_matrix", label: "逐题作答矩阵" },
+          { value: "student_longitudinal", label: "学生历次表现" },
+          { value: "class_capability_comparison", label: "班级与能力对比" },
+          { value: "observation_coverage", label: "课堂观察覆盖" },
+          { value: "question_usage_history", label: "题目使用史" },
+          { value: "saved_views", label: "收藏视图" },
+        ]}
+      />
+
       {selectionResult && (
         <StatusBanner tone="info">
           <div className="flex flex-wrap items-center justify-between gap-2 w-full">
@@ -316,30 +335,43 @@ export default function QuestionsWorkspace() {
         </FilterBar>
       </Card>
 
-      {loading && <LoadingState label="正在加载逐题作答矩阵…" />}
-      {!loading && error && <ErrorState message={error} action={<Button onClick={() => void loadMatrix()}>重试</Button>} />}
-      {!loading && !error && matrix && (
-        <QuestionMatrixTable
-          matrix={matrix}
-          onSelectCell={(qId, sId, responseId) => {
-            setDrawerResponseId(responseId ?? null);
-            setDrawerQuestionId(qId);
-            setDrawerStudentId(sId);
-          }}
+      {activeTab === "question_matrix" ? (
+        <>
+          {loading && <LoadingState label="正在加载逐题作答矩阵…" />}
+          {!loading && error && <ErrorState message={error} action={<Button onClick={() => void loadMatrix()}>重试</Button>} />}
+          {!loading && !error && matrix && (
+            <QuestionMatrixTable
+              matrix={matrix}
+              onSelectCell={(qId, sId, responseId) => {
+                setDrawerResponseId(responseId ?? null);
+                setDrawerQuestionId(qId);
+                setDrawerStudentId(sId);
+              }}
+            />
+          )}
+
+          <QuestionEvidenceDrawer
+            questionId={drawerQuestionId}
+            focusedResponseId={drawerResponseId}
+            focusedStudentId={drawerStudentId}
+            sessions={sessions}
+            activeSelectionRef={selectionResult?.selectionId ?? null}
+            onClose={() => {
+              setDrawerQuestionId(null);
+              setDrawerStudentId(null);
+            }}
+          />
+        </>
+      ) : (
+        <Beta2FixedReportsPanel
+          mode={activeTab}
+          semesterId={semesterId}
+          classId={classId}
+          studentId={studentId}
+          questionId={questionId}
+          denominatorMode={denominatorMode}
         />
       )}
-
-      <QuestionEvidenceDrawer
-        questionId={drawerQuestionId}
-        focusedResponseId={drawerResponseId}
-        focusedStudentId={drawerStudentId}
-        sessions={sessions}
-        activeSelectionRef={selectionResult?.selectionId ?? null}
-        onClose={() => {
-          setDrawerQuestionId(null);
-          setDrawerStudentId(null);
-        }}
-      />
     </div>
   );
 }
