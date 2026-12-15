@@ -9,6 +9,7 @@ import {
   type SelectionSnapshotOption,
 } from "@/features/b4-ui/B4LessonPrepSlice";
 import { B4OutlinerPanel, type B4OutlinerEntry } from "@/features/b4-ui/B4OutlinerPanel";
+import { B5LedgerAndApprovalPanels } from "@/features/b4-ui/B5LedgerAndApprovalPanels";
 import { HomeFavoriteGrid } from "@/features/b4-ui/HomeFavoriteGrid";
 import { StudentPopOverview, type StudentPopOverviewProps } from "@/features/b4-ui/StudentPopOverview";
 import type { DashboardData } from "@/features/dashboard/types";
@@ -33,6 +34,16 @@ type PrepSourcesResponse = {
   sessions: LessonPrepSessionOption[];
   selectionSnapshots: SelectionSnapshotOption[];
 };
+type WorkspaceStateResponse = {
+  tiles: Array<{ id: string; title: string; queryId: string; tabIndex: number; slotIndex: number }>;
+  outlinerFeed: {
+    approvals: Array<{ id: string; title: string; meta: string }>;
+    commitments: Array<{ id: string; title: string; meta: string }>;
+    alerts: Array<{ id: string; title: string; meta: string }>;
+    saved_views: Array<{ id: string; title: string; meta: string }>;
+    agent_tasks: Array<{ id: string; title: string; meta: string }>;
+  };
+};
 
 export function B4ReadOnlyWorkspace() {
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
@@ -44,6 +55,20 @@ export function B4ReadOnlyWorkspace() {
   const [studentId, setStudentId] = useState("");
   const [showOutliner, setShowOutliner] = useState(true);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [workspaceState, setWorkspaceState] = useState<WorkspaceStateResponse | null>(null);
+  const [pinStatus, setPinStatus] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    requestJson<WorkspaceStateResponse>("/api/b4/workspace/state")
+      .then((res) => {
+        if (active) setWorkspaceState(res);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [semesterId, classId]);
 
   const [metricsResult, setMetricsResult] = useState<MetricsQueryResponse | null>(null);
   const [popResult, setPopResult] = useState<PopQueryResponse | null>(null);
@@ -250,14 +275,41 @@ export function B4ReadOnlyWorkspace() {
       dueAt: null,
     }));
 
+    const approvalEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.approvals ?? []).map((a) => ({
+      id: `apv-${a.id}`,
+      title: a.title,
+      meta: a.meta,
+      manualBlocked: true,
+      overdue: false,
+      dueAt: null,
+    }));
+
+    const commitmentEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.commitments ?? []).map((c) => ({
+      id: `cmt-${c.id}`,
+      title: c.title,
+      meta: c.meta,
+      manualBlocked: false,
+      overdue: false,
+      dueAt: null,
+    }));
+
+    const agentTaskEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.agent_tasks ?? []).map((t) => ({
+      id: `agt-${t.id}`,
+      title: t.title,
+      meta: t.meta,
+      manualBlocked: false,
+      overdue: false,
+      dueAt: null,
+    }));
+
     return {
-      agent_tasks: [],
-      teacher_interventions: interventionEntries,
-      service_commitments: [],
+      agent_tasks: agentTaskEntries,
+      teacher_interventions: [...approvalEntries, ...interventionEntries],
+      service_commitments: commitmentEntries,
       upcoming_lessons: lessonEntries,
       fixed_live_reports: reportEntries,
     };
-  }, [alerts, prepSources.sessions, savedLiveViews]);
+  }, [alerts, prepSources.sessions, savedLiveViews, workspaceState]);
 
   const filteredStudents = useMemo(
     () => (classId ? students.filter((s) => s.classId === classId) : students),
@@ -356,8 +408,50 @@ export function B4ReadOnlyWorkspace() {
       ) : (
         <div className={`grid grid-cols-1 gap-4 ${showOutliner ? "lg:grid-cols-4" : ""}`}>
           <div className={`space-y-6 ${showOutliner ? "lg:col-span-3" : ""}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="opacity-75">
+                已持久化实时收藏卡片：{workspaceState?.tiles.length ?? 0} 张（实时刷新，不固化班级学生名单）
+              </span>
+              <div className="flex items-center gap-2">
+                {pinStatus && <span className="text-emerald-700">{pinStatus}</span>}
+                <button
+                  type="button"
+                  disabled={!semesterId || !classId}
+                  onClick={async () => {
+                    try {
+                      await requestJson("/api/b4/workspace/state", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "pin_tile",
+                          tile: {
+                            title: `${classes.find((c) => c.id === classId)?.name || "班级"} 实时指标`,
+                            queryId: "b4.metrics.overview",
+                            scopeParams: { semesterId, classIds: [classId] },
+                            width: 1,
+                            height: 1,
+                          },
+                        }),
+                      });
+                      const refreshed = await requestJson<WorkspaceStateResponse>("/api/b4/workspace/state");
+                      setWorkspaceState(refreshed);
+                      setPinStatus("已收藏到服务端实时网格");
+                    } catch (err) {
+                      setPinStatus(err instanceof Error ? err.message : "收藏失败");
+                    }
+                  }}
+                  className="rounded border border-[var(--color-border)] px-2 py-1 disabled:opacity-50"
+                >
+                  收藏当前实时指标
+                </button>
+              </div>
+            </div>
             <HomeFavoriteGrid tabs={tabs} reportsById={reportsById} liveMetaByReportId={liveMetaByReportId} />
-            <B4LessonPrepSlice sessions={prepSources.sessions} selectionSnapshots={prepSources.selectionSnapshots} />
+            <B4LessonPrepSlice
+              semesterId={semesterId}
+              sessions={prepSources.sessions}
+              selectionSnapshots={prepSources.selectionSnapshots}
+            />
             {popResult?.popProps ? (
               <StudentPopOverview {...popResult.popProps} />
             ) : (
@@ -365,6 +459,7 @@ export function B4ReadOnlyWorkspace() {
                 当前班级暂无可选学生。
               </p>
             )}
+            <B5LedgerAndApprovalPanels semesterId={semesterId} studentId={studentId} />
           </div>
           {showOutliner && (
             <div className="lg:col-span-1">
