@@ -442,7 +442,7 @@ export function B4ReadOnlyWorkspace() {
                   }}
                   className="rounded border border-[var(--color-border)] px-2 py-1 disabled:opacity-50"
                 >
-                  收藏当前实时指标
+                  收藏实时看板
                 </button>
               </div>
             </div>
