@@ -85,7 +85,9 @@ model StudentLabel {
 model Student {
   assessments EventAssessment[]
   commitments TeachingCommitment[]
+  creditEntries CreditLedgerEntry[]
   rewards RewardEntry[]
+  elementResetEntries ElementResetStudentEntry[]
   id        String   @id @default(cuid())
   name      String
   studentId String   @unique
@@ -1480,6 +1482,7 @@ model SavedReportView {
   updatedAt           DateTime @updatedAt
 
   selectionSnapshot ReportSelectionSnapshot? @relation(fields: [selectionSnapshotId], references: [id], onDelete: SetNull)
+  dashboardTiles    WorkspaceDashboardTile[]
 
   @@index([reportKind, viewMode, createdAt])
   @@index([selectionSnapshotId])
@@ -1499,9 +1502,21 @@ model TeachingCommitment {
   student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
   action String
   dueDate String
+  status String @default("active") // "active" | "fulfilled" | "overdue" | "cancelled"
+  faceValue Int?
+  ruleVersion String?
+  effectiveDueAt DateTime?
+  renegotiationHistoryJson String @default("[]")
+  deliveredAt DateTime?
+  confirmedAt DateTime?
+  confirmedBy String?
+  cancelledAt DateTime?
+  cancelReason String?
   createdAt DateTime @default(now())
   milestones CommitmentMilestone[]
+  creditEntries CreditLedgerEntry[]
   @@index([studentId, dueDate])
+  @@index([studentId, status])
 }
 
 model CommitmentMilestone {
@@ -1645,6 +1660,7 @@ model ScoringRuleVersion {
   contentHash      String
   createdAt        DateTime @default(now())
   assessments      EventAssessment[]
+  activations      ScoringRuleActivation[]
 }
 
 model EventAssessment {
@@ -1687,4 +1703,137 @@ model EventAssessment {
   @@index([studentId, dimension, rulesId, effectiveAt], map: "assessment_projection")
   @@index([eventId])
   @@index([responseId])
+}
+
+model ScoringRuleActivation {
+  id          String   @id @default(cuid())
+  scopeKey    String   @unique
+  rulesId     String
+  activatedBy String
+  activatedAt DateTime @default(now())
+  note        String?
+
+  rules ScoringRuleVersion @relation(fields: [rulesId], references: [id], onDelete: Restrict)
+}
+
+model ApprovalBatch {
+  id                  String    @id @default(cuid())
+  batchType           String    // "assessment_publish" | "credit_settlement" | "element_reset" | "wcg_prefill" | "external_send"
+  title               String
+  batchHash           String
+  frozenItemsJson     String
+  itemCount           Int
+  status              String    @default("frozen") // "frozen" | "approved" | "rejected" | "executed" | "partially_invalidated"
+  requiresHumanSend   Boolean   @default(false)
+  noSendOnly          Boolean   @default(false)
+  createdBy           String
+  frozenBy            String
+  frozenAt            DateTime  @default(now())
+  approvedBy          String?
+  approvedAt          DateTime?
+  rejectedBy          String?
+  rejectedAt          DateTime?
+  rejectionReason     String?
+  executionKey        String?   @unique
+  executedBy          String?
+  executedAt          DateTime?
+  executionResultJson String?
+
+  creditEntries CreditLedgerEntry[]
+  elementResets ElementResetExecution[]
+
+  @@index([batchType, status, frozenAt])
+}
+
+model CreditLedgerEntry {
+  id              String   @id @default(cuid())
+  studentId       String
+  commitmentId    String?
+  entryKind       String   // "delivery_settlement" | "manual_adjustment" | "reversal"
+  delta           Int
+  faceValue       Int?
+  ruleVersion     String
+  idempotencyKey  String   @unique
+  reversalOfId    String?  @unique
+  occurredAt      DateTime
+  confirmedBy     String
+  confirmedAt     DateTime @default(now())
+  note            String?
+  approvalBatchId String?
+
+  student       Student             @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  commitment    TeachingCommitment? @relation(fields: [commitmentId], references: [id], onDelete: Restrict)
+  approvalBatch ApprovalBatch?      @relation(fields: [approvalBatchId], references: [id], onDelete: Restrict)
+  reversalOf    CreditLedgerEntry?  @relation("CreditLedgerReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy    CreditLedgerEntry?  @relation("CreditLedgerReversal")
+
+  @@index([studentId, occurredAt])
+  @@index([commitmentId])
+}
+
+model ElementResetExecution {
+  id              String   @id @default(cuid())
+  quarterKey      String
+  nodeId          String
+  scopeKey        String
+  mode            String   // "manual_confirm" | "preauthorized_auto"
+  cutoffAt        DateTime
+  completedAt     DateTime
+  configHash      String
+  previewHash     String
+  idempotencyKey  String   @unique
+  authorizedBy    String
+  authorizedAt    DateTime
+  approvalBatchId String?
+
+  approvalBatch ApprovalBatch?            @relation(fields: [approvalBatchId], references: [id], onDelete: Restrict)
+  entries       ElementResetStudentEntry[]
+
+  @@unique([quarterKey, nodeId, scopeKey])
+}
+
+model ElementResetStudentEntry {
+  id             String   @id @default(cuid())
+  executionId    String
+  studentId      String
+  entryKind      String   // "reset_clear" | "zero_balance_complete" | "late_entry_reversal"
+  balanceBefore  Int
+  clearedAmount  Int
+  balanceAfter   Int
+  reversalOfId   String?  @unique
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+
+  execution  ElementResetExecution     @relation(fields: [executionId], references: [id], onDelete: Restrict)
+  student    Student                   @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  reversalOf ElementResetStudentEntry? @relation("ElementResetReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy ElementResetStudentEntry? @relation("ElementResetReversal")
+
+  @@index([studentId, createdAt])
+  @@index([executionId, studentId])
+}
+
+model WorkspaceDashboardTile {
+  id              String   @id @default(cuid())
+  ownerKey        String   @default("local_teacher")
+  tabIndex        Int      @default(0)
+  slotIndex       Int
+  width           Int      @default(1)
+  height          Int      @default(1)
+  title           String
+  queryId         String
+  scopeParamsJson String
+  savedViewId     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  savedView SavedReportView? @relation(fields: [savedViewId], references: [id], onDelete: SetNull)
+
+  @@index([ownerKey, tabIndex, slotIndex])
+}
+
+model WorkspaceOutlinerPreference {
+  ownerKey  String   @id @default("local_teacher")
+  prefsJson String
+  updatedAt DateTime @updatedAt
 }

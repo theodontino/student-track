@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { dimensions } from "@/config/evaluation";
 import type { StudentPopOverviewProps } from "@/features/b4-ui/StudentPopOverview";
-import { buildPopReportDefinition, type ActionRef, type DimensionEntry, type ReportDefinition } from "@/lib/b4-ui/catalog";
+import { buildPopReportDefinition, type ActionRef, type ReportDefinition } from "@/lib/b4-ui/catalog";
 import { ServiceError } from "@/services/service-error";
+import { queryEffectiveStudentDimensions } from "@/services/evaluation/formal-assessment-service";
 
 type Dimension = (typeof dimensions)[number];
 import { prisma } from "@/lib/prisma";
@@ -252,7 +253,7 @@ async function runPopStudentLive(
   if (params.from > params.through) throw new ServiceError("证据时间范围无效", 400);
   if (params.asOf !== undefined) throw new ServiceError("当前 POP 只支持实时查询，历史属性及账本回放尚未接入", 409);
   const asOfMs = Date.now();
-  const [episodesResult, rewardEntries] = await Promise.all([
+  const [episodesResult, rewardEntries, effectiveDims] = await Promise.all([
     queryEvidenceEpisodes(
       {
         semesterId: params.semesterId,
@@ -268,38 +269,44 @@ async function runPopStudentLive(
       where: { studentId: params.studentId, createdAt: { lte: new Date(asOfMs) } },
       select: { points: true },
     }),
+    queryEffectiveStudentDimensions(prisma, {
+      studentId: params.studentId,
+      scopeKey: "global",
+      asOfMs,
+    }),
   ]);
 
   const legacyNet = rewardEntries.reduce((sum, r) => sum + r.points, 0);
 
-  // Formal persisted EventAssessment / CreditLedgerEntry are not wired yet: keep unknown, never fabricate scores.
-  const unknownDimensions: DimensionEntry[] = dimensions.map((key) => ({
-    key,
-    label: DIMENSION_META[key].label,
-    group: DIMENSION_META[key].group,
-    score: null,
-    status: "unknown",
-    evidenceCount: 0,
-  }));
+  const events = episodesResult.episodes.slice(-20).reverse().map((ep) => {
+    const matchedDims = effectiveDims.episodeDimensionMap[ep.canonicalKey];
+    const dimensionLabel =
+      matchedDims && matchedDims.length > 0
+        ? matchedDims.map((d) => DIMENSION_META[d].label).join(" / ")
+        : effectiveDims.ruleVersion
+          ? "未评定"
+          : "待正式评价接入";
+    return {
+      id: ep.canonicalKey,
+      title:
+        ep.description ??
+        (ep.result ? `作答 (${ep.result.submissionStatus} / ${ep.result.outcome})` : "课堂学习事件"),
+      occurredLabel: ep.occurredAt ?? "时间未知",
+      dimensionLabel,
+      sourceType: ep.kind,
+    };
+  });
 
-  const events = episodesResult.episodes.slice(-20).reverse().map((ep) => ({
-    id: ep.canonicalKey,
-    title:
-      ep.description ??
-      (ep.result ? `作答 (${ep.result.submissionStatus} / ${ep.result.outcome})` : "课堂学习事件"),
-    occurredLabel: ep.occurredAt ?? "时间未知",
-    dimensionLabel: "待正式评价接入",
-    sourceType: ep.kind,
-  }));
-
-  const ruleVersion = "b4-pop-live-unknown-v1";
+  const ruleVersion = effectiveDims.ruleVersion
+    ? `b4-pop-live-${effectiveDims.ruleVersion}`
+    : "b4-pop-live-unknown-v1";
   const popProps: StudentPopOverviewProps = {
     student: {
       id: enrollment.student.id,
       name: enrollment.student.name,
       mainClassLabel: enrollment.class.name || enrollment.class.code,
     },
-    dimensions: unknownDimensions,
+    dimensions: effectiveDims.dimensions,
     elementPoints: {
       availableBalance: null,
       cumulativeEarned: null,
@@ -327,7 +334,7 @@ async function runPopStudentLive(
     studentId: enrollment.student.id,
     legacyNet,
     events,
-    dimensions: unknownDimensions,
+    dimensions: effectiveDims.dimensions,
   });
 
   return {
