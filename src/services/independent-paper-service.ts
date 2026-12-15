@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PaperSelectionSchema as selectionSchema } from "@/lib/contracts/paper-catalog";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { canonicalSha256 } from "@/services/evaluation/canonical-hash";
@@ -8,13 +9,6 @@ import { ServiceError } from "./service-error";
 
 const id=z.string().trim().min(1).max(200);
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
-const tags=z.array(z.string().trim().min(1).max(120)).max(50);
-const selectionSchema=z.strictObject({
-  searchText:z.string().trim().max(200).default(""),
-  subject:id.default("chemistry"), focusTags:tags.default([]), capabilityTags:tags.default([]),
-  excludedKnowledgeTags:tags.default([]), coveredPrerequisites:tags.optional(),
-  materialIds:z.array(id).min(1).max(50).optional(), lessonMode:z.enum(["sync","preview"]).default("sync"),
-});
 const saveSchema=z.strictObject({
   basketKey:id,expectedRevision:z.int().nonnegative(),requestKey:id,title:id,
   selection:selectionSchema,items:z.array(z.strictObject({questionId:id,versionId:id,expectedVersionHash:hash.optional()})).max(100),
@@ -28,7 +22,7 @@ const OWNER="local_teacher";
 function assertTeacher(actor:Actor){if(actor.role!=="teacher"||actor.actorId!==OWNER)throw new ServiceError("仅可信教师可保存正式组卷资产",403);}
 const serialize=(v:unknown)=>JSON.parse(JSON.stringify(v));
 const versionHash=(v:unknown)=>canonicalSha256(serialize(v));
-const includeBasket={items:{orderBy:{position:"asc" as const},include:{version:true,question:{select:{currentVersionId:true,subject:true}}}}} satisfies Prisma.QuestionBasketRevisionInclude;
+const includeBasket={items:{orderBy:{position:"asc" as const},include:{version:true,question:{select:{currentVersionId:true,subject:true,level:true}}}}} satisfies Prisma.QuestionBasketRevisionInclude;
 type LoadedBasket=Prisma.QuestionBasketRevisionGetPayload<{include:typeof includeBasket}>;
 function basketDigest(basket:Pick<LoadedBasket,"title"|"selectionJson"|"ownerKey">&{items:Array<Pick<LoadedBasket["items"][number],"position"|"questionId"|"versionId"|"versionHash"|"sourceRefsJson">>}){
   return canonicalSha256({title:basket.title,selection:JSON.parse(basket.selectionJson),ownerKey:basket.ownerKey,
@@ -53,7 +47,8 @@ function viewBasket(basket:LoadedBasket){
 async function verifyBasket(db:DB,basket:LoadedBasket) {
   if(!basket.items.length)throw new ServiceError("空题篮不能成为正式试卷",400);
   const selection=selectionSchema.parse(JSON.parse(basket.selectionJson));
-  if(basket.items.some(i=>i.question.subject!==selection.subject))throw new ServiceError("题目超出选定学科",409);
+  if(basket.items.some(i=>i.question.subject!==selection.subject||selection.level&&i.question.level!==selection.level))throw new ServiceError("题目超出选定学科或资产等级",409);
+  if(basket.items.some(i=>!i.version.answerText?.trim()))throw new ServiceError("正式试卷含未补齐答案的题目",409);
   const check=await verifyPinnedLessonActivities(basket.items.map(i=>({questionId:i.questionId,versionId:i.versionId,number:i.position})),
     {...selection,verificationMode:"teacher_only"},db);
   if(check.slotConflicts.length)throw new ServiceError("正式组卷门禁未通过："+check.slotConflicts.map(c=>c.number+"题 "+c.reason).join("；"),409);

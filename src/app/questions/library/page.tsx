@@ -3,6 +3,9 @@ import { useEffect, useState } from "react";
 import { requestJson } from "@/lib/api-client";
 import { Button } from "@/components/ui";
 import IndependentPaperPanel, { type PickedPaperQuestion } from "@/features/questions/IndependentPaperPanel";
+import PaperCatalogControls,{catalogReasons} from "@/features/questions/PaperCatalogControls";
+import { QuestionEvidenceDrawer } from "@/features/questions/QuestionEvidenceDrawer";
+import { initialPaperCatalogFilter,type PaperCatalogFilter,type PaperCatalogSummary,type CatalogItemStatus } from "@/lib/contracts/paper-catalog";
 
 const tabs = ["正式题库", "待修复", "来源材料"];
 const reasons: Record<string, string> = {
@@ -40,8 +43,9 @@ type Item = {
   images?: { id: string }[];
   issues?: string[];
   annotations?: AnnotationItem[];
+  catalog?: CatalogItemStatus;
 };
-type Result = { counts: number[]; total: number; items: Item[] };
+type Result = { counts: number[]; total: number; items: Item[];summary?:PaperCatalogSummary };
 const asset = (id: string) =>
   "/api/question-assets/" + encodeURIComponent(id) + "/content";
 const api = "/api/questions/library";
@@ -57,6 +61,8 @@ export default function Library() {
     [msg, M] = useState(""),
     [busy, B] = useState(false);
   const [basket, S] = useState<PickedPaperQuestion[]>([]);
+  const [scope,setScope]=useState<PaperCatalogFilter>(initialPaperCatalogFilter);
+  const [evidenceId,setEvidenceId]=useState<string|null>(null);
   useEffect(() => {
     let live = true;
     const timer = setTimeout(() => {
@@ -65,6 +71,7 @@ export default function Library() {
         q,
         offset: String(offset),
       });
+      if(tab===0){p.set("catalog","1");p.set("scope",JSON.stringify({...scope,searchText:q}));}
       requestJson<Result>(api + "?" + p)
         .then((r) => {
           if (live) D(r);
@@ -77,7 +84,7 @@ export default function Library() {
       live = false;
       clearTimeout(timer);
     };
-  }, [tab, q, offset, tick]);
+  }, [tab, q, offset, tick,scope]);
   function refresh() {
     D(undefined);
     O(0);
@@ -218,6 +225,7 @@ export default function Library() {
           </div>
         )}
       </header>
+      {evidenceId&&<QuestionEvidenceDrawer questionId={evidenceId} focusedResponseId={null} focusedStudentId={null} sessions={[]} activeSelectionRef={null} onClose={()=>setEvidenceId(null)}/>}
       {msg && (
         <div
           role="status"
@@ -314,6 +322,7 @@ export default function Library() {
           </nav>
           <input
             type="search"
+            maxLength={200}
             className={box}
             value={q}
             placeholder={
@@ -334,7 +343,10 @@ export default function Library() {
               这里的题目不会出现在课堂选题中。对照原件补齐内容后再转入正式题库。
             </p>
           )}
-          {tab === 0 && <IndependentPaperPanel items={basket} setItems={S} searchText={q}/>}
+          {tab===0&&<>
+            <PaperCatalogControls summary={data?.summary} scope={{...scope,searchText:q}} onChange={next=>{setScope(next);O(0);D(undefined);}}/>
+            <IndependentPaperPanel items={basket} setItems={S} searchText={q} catalogScope={{...scope,searchText:q}}/>
+          </>}
           {!data ? (
             "加载中…"
           ) : (
@@ -411,6 +423,13 @@ export default function Library() {
                       )}
                     </div>
                   </div>
+                  {r.catalog&&<div className="space-y-1 text-xs text-slate-700">
+                    <p>{r.catalog.usable?"当前范围可用":"尚不可正式交付"} · {r.catalog.verified?"先备/图意核实通过":"先备/图意待核实"} · {r.catalog.level}</p>
+                    {r.catalog.reasons.length>0&&<p className="text-amber-800">{r.catalog.reasons.map(x=>catalogReasons[x]??x).join(" · ")}</p>}
+                    <p>先备 {r.catalog.prerequisites.join("、")||"无已核实标签"} · 来源许可 {r.catalog.sourceScopes.join("、")||"未登记"}</p>
+                    <p>实际使用 {r.catalog.actualUsage} 次 · 提交 {r.catalog.submitted} · 已评分 {r.catalog.graded} · 独立正确 {r.catalog.independentCorrect}/{r.catalog.graded} · 提示后正确 {r.catalog.promptedCorrect}/{r.catalog.graded}</p>
+                    <button className="underline" onClick={()=>setEvidenceId(r.id)}>语义预览、版本与作答证据</button>
+                  </div>}
                   {r.issues?.length ? (
                     <p className="text-sm text-amber-800">
                       {r.issues.map((i) => reasons[i] || i).join(" · ")}

@@ -1,0 +1,63 @@
+import { afterEach,describe,expect,it } from "vitest";
+import { prisma } from "@/lib/prisma";
+import { readPaperCatalog } from "@/services/paper-catalog-service";
+import { saveIndependentBasket,publishIndependentPaper } from "@/services/independent-paper-service";
+const P="test-rc-catalog-";
+const teacher={role:"teacher" as const,actorId:"local_teacher"};
+const tag="合成知识 > 电离平衡";
+const capability="合成能力推导";
+async function seed(n:number,checked:boolean,prereq?:string){
+  const id=P+"q"+n,versionId=P+"v"+n;
+  await prisma.question.create({data:{id,currentVersionId:versionId,subject:"chemistry",level:n===3?"L1":"L2"}});
+  await prisma.questionVersion.create({data:{id:versionId,questionId:id,versionNumber:1,changeKind:"initial_capture",
+    stemText:"合成目录检索题"+n,answerText:"合成答案",analysisText:"合成解析",createdBy:"teacher"}});
+  await prisma.questionAnnotation.createMany({data:[
+    {questionId:id,questionVersionId:versionId,dimension:"knowledge_point",tag,source:"teacher"},
+    {questionId:id,questionVersionId:versionId,dimension:"capability",tag:capability,source:checked?"teacher":"ai"},
+    ...(checked?[{questionId:id,questionVersionId:versionId,dimension:"prerequisite_check",tag:prereq?"checked_with_prerequisites":"checked_none",source:"teacher"}]:[]),
+    ...(prereq?[{questionId:id,questionVersionId:versionId,dimension:"prerequisite_knowledge",tag:prereq,source:"teacher"}]:[]),
+  ]});
+  return {questionId:id,versionId};
+}
+afterEach(async()=>{
+  await prisma.paperSetRevision.deleteMany({where:{paperKey:{startsWith:P}}});
+  await prisma.questionBasketRevision.deleteMany({where:{basketKey:{startsWith:P}}});
+  await prisma.questionAnnotation.deleteMany({where:{questionId:{startsWith:P}}});
+  await prisma.questionVersion.deleteMany({where:{questionId:{startsWith:P}}});
+  await prisma.question.deleteMany({where:{id:{startsWith:P}}});
+});
+describe("RC A4 real catalog",()=>{
+  it("distinguishes nominal, verified and scoped usable assets; only counts actual current tag pairs",async()=>{
+    const before=(await readPaperCatalog({},0)).summary;
+    const [a,b,c]=await Promise.all([seed(1,true),seed(2,true,"合成先备"),seed(3,false)]);
+    // Stale teacher labels must not silently count for the current version.
+    const old=P+"v3-old";
+    await prisma.questionVersion.create({data:{id:old,questionId:c.questionId,versionNumber:2,changeKind:"content_revision",stemText:"旧合成",createdBy:"teacher"}});
+    await prisma.questionAnnotation.create({data:{questionId:c.questionId,questionVersionId:old,dimension:"capability",tag:"过期能力",source:"teacher"}});
+    const filter={searchText:"合成目录检索题",focusTags:[tag],capabilityTags:[capability]};
+    const full=await readPaperCatalog(filter,0);
+    expect(full.summary.nominal-before.nominal).toBe(3);
+    expect(full.summary.verified-before.verified).toBe(2);
+    expect(full.summary.annotated-before.annotated).toBe(3);
+    expect(full.summary.scopeMatched).toBe(3);
+    expect(full.summary.usable).toBe(1);
+    expect(full.summary.coverage.find(x=>x.knowledge===tag&&x.capability===capability)).toMatchObject({count:3,teacherCount:2});
+    expect(full.summary.capability.some(x=>x.tag==="过期能力")).toBe(false);
+    expect(full.summary.submittedResponses).toBe(before.submittedResponses);
+    expect(full.summary.actualUsage).toBe(before.actualUsage);
+    expect(full.items.find(i=>i.id===b.questionId)?.catalog?.reasons).toContain("prerequisite_scope_unconfirmed");
+    expect(full.items.find(i=>i.id===c.questionId)?.catalog?.verified).toBe(false);
+    const usable=await readPaperCatalog({...filter,coveredPrerequisites:["合成先备"],usableOnly:true},0);
+    expect(usable.total).toBe(2);
+    expect(new Set(usable.items.map(i=>i.id))).toEqual(new Set([a.questionId,b.questionId]));
+    expect((await readPaperCatalog({...filter,excludedKnowledgeTags:["合成先备"],usableOnly:true,coveredPrerequisites:["合成先备"]},0)).total).toBe(1);
+    expect((await readPaperCatalog({...filter,level:"L1",usableOnly:true},0)).total).toBe(0);
+    // The same scope survives a real basket revision, and formal publication
+    // uses the same negative/teacher verification gates, not UI badges.
+    const selection={...filter,coveredPrerequisites:["合成先备"],level:"L2"};
+    const basket=await saveIndependentBasket(prisma,{basketKey:P+"basket",expectedRevision:0,requestKey:P+"save",title:"合成目录组卷",selection,items:[a,b]},teacher);
+    expect(basket.selection).toMatchObject(selection);
+    await publishIndependentPaper(prisma,{paperKey:P+"paper",expectedRevision:0,requestKey:P+"publish",title:"合成目录试卷",basketRevisionId:basket.id,expectedContentHash:basket.contentHash},teacher);
+    expect((await readPaperCatalog(filter,0)).summary.papers-before.papers).toBe(1);
+  });
+});

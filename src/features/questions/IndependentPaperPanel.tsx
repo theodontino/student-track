@@ -2,9 +2,9 @@
 
 import { useEffect,useRef,useState } from "react";
 import { requestJson } from "@/lib/api-client";
+import type { PaperCatalogFilter,PaperSelection } from "@/lib/contracts/paper-catalog";
 export type PickedPaperQuestion={questionId:string;versionId:string;stem:string;versionHash?:string;stale?:boolean};
-type Selection={searchText:string;subject:string;focusTags:string[];capabilityTags:string[];excludedKnowledgeTags:string[];
-  coveredPrerequisites?:string[];materialIds?:string[];lessonMode:"sync"|"preview"};
+type Selection=PaperSelection;
 type Basket={id:string;basketKey:string;revision:number;title:string;selection:Selection;contentHash:string;
   items:Array<PickedPaperQuestion&{versionHash:string;position:number;versionNumber:number;
     sourceRefs:Array<{materialId:string;questionNo:string;material:{title:string;usageScope:string}}>} >};
@@ -21,9 +21,9 @@ const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 function currentSelection(s:Selection):Selection {
   return {searchText:s.searchText,subject:s.subject,focusTags:s.focusTags,capabilityTags:s.capabilityTags,
     excludedKnowledgeTags:s.excludedKnowledgeTags,...(s.coveredPrerequisites!==undefined?{coveredPrerequisites:s.coveredPrerequisites}:{}),
-    ...(s.materialIds!==undefined?{materialIds:s.materialIds}:{}),lessonMode:s.lessonMode};
+    ...(s.materialIds!==undefined?{materialIds:s.materialIds}:{}),...(s.level!==undefined?{level:s.level}:{}),lessonMode:s.lessonMode};
 }
-export default function IndependentPaperPanel({items,setItems,searchText}:{items:PickedPaperQuestion[];setItems:(items:PickedPaperQuestion[])=>void;searchText:string}){
+export default function IndependentPaperPanel({items,setItems,searchText,catalogScope}:{items:PickedPaperQuestion[];setItems:(items:PickedPaperQuestion[])=>void;searchText:string;catalogScope?:PaperCatalogFilter}){
   const [list,setList]=useState<List>({baskets:[],papers:[]});
   const [saved,setSaved]=useState<Basket|null>(null);
   const [draftEpoch,setDraftEpoch]=useState(0);
@@ -101,6 +101,7 @@ export default function IndependentPaperPanel({items,setItems,searchText}:{items
   }
   return <section className="space-y-3 rounded-lg border border-slate-300 p-4 text-sm" id="independent-paper-basket">
     <h2 className="text-base font-semibold">独立试题篮与试卷库</h2>
+    <p className="text-xs text-slate-600">出版能力：固定版本 Word（学生/教师版）；当前未提供独立 PDF 或 Typst 出版入口。Word 可由教师在本机确认排版后另存 PDF，真实打印仍须验收。</p>
     <p>不关联课次。题篮可修改和保存修订，正式试卷引用已核对的固定题目版本。旧版本仍可重开；导出不记为实际教学使用。</p>
     <div className="flex flex-wrap gap-2">
       <select aria-label="已保存题篮" className="min-w-0 flex-1 rounded border px-2" value={selectedBasket} onChange={e=>setSelectedBasket(e.target.value)}>
@@ -112,11 +113,15 @@ export default function IndependentPaperPanel({items,setItems,searchText}:{items
     <label>题篮名称<input className={field} value={title} maxLength={200} onChange={e=>{setTitle(e.target.value);setReviewed(false);}}/></label>
     <details><summary>保存选题条件与先备范围</summary>
       <div className="space-y-2 mt-2">
+        {catalogScope&&<><button className={button} onClick={()=>{setSelection(currentSelection(catalogScope));setDraftEpoch(n=>n+1);setReviewed(false);}}>采用当前检索与教学条件</button>
+          <p className="text-xs">此操作复制当前知识、能力、来源、禁选与先备范围，不会自动移除已选题；正式冻结时重新核验。</p></>}
         <label>选题检索说明<input className={field} value={selection.searchText} onChange={e=>updateSelection({searchText:e.target.value})}/></label>
         <button className={button} onClick={()=>updateSelection({searchText})}>记录当前检索词</button>
         <label>知识点覆盖（逗号分隔）<input className={field} defaultValue={selection.focusTags.join("，")} key={draftEpoch+"focus"} onBlur={e=>updateSelection({focusTags:split(e.target.value)})}/></label>
         <label>能力标签覆盖（逗号分隔）<input className={field} defaultValue={selection.capabilityTags.join("，")} key={draftEpoch+"capability"} onBlur={e=>updateSelection({capabilityTags:split(e.target.value)})}/></label>
         <label>排除知识标签<input className={field} defaultValue={selection.excludedKnowledgeTags.join("，")} key={draftEpoch+"excluded"} onBlur={e=>updateSelection({excludedKnowledgeTags:split(e.target.value)})}/></label>
+        {selection.level&&<p>固定资产等级：{selection.level} <button className="underline" onClick={()=>updateSelection({level:undefined})}>取消等级限制</button></p>}
+        {selection.materialIds?.length&&<p>固定来源范围：{selection.materialIds.length} 份材料 <button className="underline" onClick={()=>updateSelection({materialIds:undefined})}>取消来源限制</button></p>}
         <label>教学用途<select className={field} value={selection.lessonMode} onChange={e=>updateSelection({lessonMode:e.target.value==="preview"?"preview":"sync"})}><option value="sync">同步巩固</option><option value="preview">预习探索</option></select></label>
         <label><input type="checkbox" checked={selection.coveredPrerequisites!==undefined} onChange={e=>updateSelection({coveredPrerequisites:e.target.checked?[]:undefined})}/> 已明确核对适用的先备知识范围</label>
         {selection.coveredPrerequisites!==undefined&&<label>已学先备标签<input className={field} defaultValue={selection.coveredPrerequisites.join("，")} key={draftEpoch+"prereq"} onBlur={e=>updateSelection({coveredPrerequisites:split(e.target.value)})}/></label>}

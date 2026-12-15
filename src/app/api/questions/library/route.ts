@@ -1,9 +1,12 @@
+import { readPaperCatalog } from "@/services/paper-catalog-service";
 import { libraryList, libraryWrite } from "@/services/bank-library";
 import { questionBankRouteError } from "@/lib/question-bank/route-helpers";
 
 export async function GET(req: Request) {
   try {
     const p = new URL(req.url).searchParams;
+    if(p.get("catalog")==="1"&&(p.get("view")??"ready")==="ready")
+      return Response.json(await readPaperCatalog(JSON.parse(p.get("scope")??"{}"),Number(p.get("offset"))),{headers:{"Cache-Control":"no-store"}});
     return Response.json(
       await libraryList(
         p.get("view") || "ready",

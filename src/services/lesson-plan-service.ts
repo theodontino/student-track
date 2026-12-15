@@ -408,7 +408,7 @@ function tagMatches(candidate: string, target: string) {
   const nt = normalizeTag(target);
   return Boolean(nt) && (nc === nt || nc.includes(nt));
 }
-function hasExcludedTag(
+export function hasExcludedTag(
   annotations: Array<{ tag: string; questionVersionId: string | null }>,
   versionId: string,
   excludedTags: string[],

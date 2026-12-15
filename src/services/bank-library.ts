@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   assertCleanQuestionContent,
@@ -6,7 +7,7 @@ import {
 } from "./question-capture-service";
 import { ServiceError } from "./service-error";
 
-export async function libraryList(view: string, text: string, offset: number) {
+export async function libraryList(view: string, text: string, offset: number, pageIds?: string[]) {
   const q = text.trim();
   const take = 30;
   const skip = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
@@ -78,7 +79,7 @@ export async function libraryList(view: string, text: string, offset: number) {
     };
   }
   const variants = Array.from(new Set([q,q.normalize("NFKC"),q.replace(/[0-9]/g,d=>"₀₁₂₃₄₅₆₇₈₉"[Number(d)])]));
-  const where = q
+  const where:Prisma.QuestionWhereInput = pageIds!==undefined ? {id:{in:pageIds}} : q
     ? {
         OR: [
           {
@@ -111,7 +112,7 @@ export async function libraryList(view: string, text: string, offset: number) {
   const rows = await prisma.question.findMany({
     where,
     take,
-    skip,
+    skip:pageIds===undefined?skip:0,
     orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
     include: {
       versions: true,
@@ -124,6 +125,7 @@ export async function libraryList(view: string, text: string, offset: number) {
         orderBy: { createdAt: "asc" },
         select: {
           id: true,
+          questionVersionId:true,
           dimension: true,
           tag: true,
           description: true,
@@ -157,7 +159,7 @@ export async function libraryList(view: string, text: string, offset: number) {
         ]
           .filter(Boolean)
           .map((id) => ({ id })),
-        annotations: r.annotations.map((ann) => ({
+        annotations: r.annotations.filter(ann=>!ann.questionVersionId||ann.questionVersionId===v?.id).map((ann) => ({
           id: ann.id,
           dimension: ann.dimension,
           tag: ann.tag,

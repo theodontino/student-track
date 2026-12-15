@@ -77,11 +77,24 @@ test("RC 独立题篮与固定试卷跨刷新并导出",async({page,request})=>{
   const {id}=await create.json();
   const annotation=await request.post("/api/questions/"+id+"/annotations",{data:{action:"add",dimension:"prerequisite_check",tag:"checked_none",source:"teacher"}});
   expect(annotation.ok()).toBe(true);
+  for(const [dimension,tag] of [["knowledge_point","合成知识 > 离子反应"],["capability","合成能力推导"]]){
+    const response=await request.post("/api/questions/"+id+"/annotations",{data:{action:"add",dimension,tag,source:"teacher"}});
+    expect(response.ok()).toBe(true);
+  }
   await page.goto("/questions/library");
   await page.getByRole("searchbox").fill(stem);
+  const catalog=page.locator("#paper-catalog");
+  await expect(catalog.getByText("当前范围可用",{exact:true})).toBeVisible();
+  await catalog.getByRole("checkbox",{name:/合成知识 > 离子反应/}).check();
+  await catalog.getByRole("checkbox",{name:/合成能力推导/}).check();
+  await catalog.getByRole("checkbox",{name:"仅显示当前范围可用题"}).check();
   const article=page.locator("article").filter({hasText:stem});
   await article.getByRole("checkbox",{name:"选题"}).check();
   const panel=page.locator("#independent-paper-basket");
+  await panel.getByText("保存选题条件与先备范围",{exact:true}).click();
+  await panel.getByRole("button",{name:"采用当前检索与教学条件"}).click();
+  await expect(panel.getByLabel("知识点覆盖（逗号分隔）")).toHaveValue("合成知识 > 离子反应");
+  await expect(panel.getByLabel("能力标签覆盖（逗号分隔）")).toHaveValue("合成能力推导");
   await panel.getByLabel("题篮名称").fill("E2E 合成独立篮");
   await panel.getByLabel("教师确认凭据（仅本次操作）").fill(TEST_TEACHER_CONFIRMATION);
   await panel.getByRole("button",{name:"保存题篮修订"}).click();
