@@ -302,3 +302,20 @@ export function buildPopReportDefinition({
     ],
   };
 }
+
+export const FORMAL_DIMENSION_META: Record<DimensionEntry["key"], { label: string; group: "upper" | "lower" }> = {
+  initiative: { label: "主动性", group: "upper" },
+  ability: { label: "学习能力", group: "upper" },
+  compliance: { label: "依从性", group: "upper" },
+  external: { label: "外部表现", group: "lower" },
+  internal: { label: "内部表现", group: "lower" },
+  relationship: { label: "客户关系", group: "lower" },
+};
+
+export const DIMENSION_STATUS_LABELS: Record<DimensionEntry["status"], string> = {
+  published: "有效",
+  unknown: "未知",
+  provisional: "暂定",
+  stale: "过期",
+  not_started: "未开始",
+};

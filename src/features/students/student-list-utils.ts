@@ -1,7 +1,8 @@
 import type { StudentSemesterSummary } from "@/services/student-semester-summary-service";
+import type { DimensionEntry } from "@/lib/b4-ui/catalog";
 import type { StudentListItem } from "./types";
 
-export type StudentSort = "score-desc" | "score-asc" | "name";
+export type StudentSort = `${DimensionEntry["key"]}-${"asc" | "desc"}` | "name";
 
 export function filterStudents(students: StudentListItem[], search: string) {
   const query = search.trim().toLowerCase();
@@ -30,12 +31,15 @@ export function sortStudents(students: StudentListItem[], sort: StudentSort) {
     if (sort === "name") {
       return collator.compare(left.name, right.name) || left.id.localeCompare(right.id);
     }
-    const leftScore = left.semesterSummary?.score100 ?? null;
-    const rightScore = right.semesterSummary?.score100 ?? null;
+    const [key, direction] = sort.split("-");
+    const score = (student: StudentListItem) => student.profile?.dimensions
+      .find(d => d.key === key && d.status === "published")?.score ?? null;
+    const leftScore = score(left);
+    const rightScore = score(right);
     if (leftScore === null && rightScore !== null) return 1;
     if (leftScore !== null && rightScore === null) return -1;
     if (leftScore !== null && rightScore !== null && leftScore !== rightScore) {
-      return sort === "score-desc" ? rightScore - leftScore : leftScore - rightScore;
+      return direction === "desc" ? rightScore - leftScore : leftScore - rightScore;
     }
     return collator.compare(left.name, right.name) || left.id.localeCompare(right.id);
   });

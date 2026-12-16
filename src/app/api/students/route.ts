@@ -1,3 +1,4 @@
+import { readProfiles, type ProfileSummary } from "@/services/evaluation/profile-summary";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { ServiceError } from "@/services/service-error";
@@ -107,8 +108,12 @@ export async function GET(request: NextRequest) {
       scores = latestByStudent;
     }
 
+    const profiles = url.searchParams.get("dimensions") === "true"
+      ? await readProfiles(prisma, students.map(s => s.id)).catch(() => new Map<string, ProfileSummary>())
+      : null;
     return NextResponse.json(students.map((student) => ({
       ...serializeStudent(student),
+      ...(profiles && { profile: profiles.get(student.id) ?? null }),
       ...(scores && { scores: scores.get(student.id) ?? null }),
       ...(semesterSummary && { semesterSummary: semesterResult?.summaries.get(student.id) ?? null }),
     })));

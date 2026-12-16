@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTeachingContext } from "@/features/teaching-context/use-teaching-context";
 import { requestJson } from "@/lib/api-client";
 import type { StudentDetail, StudentDetailPanel } from "./types";
@@ -27,16 +27,20 @@ export function useStudentDetailWorkspace(id: string) {
     return query.toString();
   }, [selectedSemesterId]);
 
+  const detailRequest = useRef(0);
   const fetchStudent = useCallback(async () => {
+    const sequence = ++detailRequest.current;
     setLoading(true);
     setLoadError("");
     try {
       const data = await requestJson<StudentDetail>(`/api/students/${id}?${detailQuery({
+        dimensions: "true",
         eventLimit: String(PAGE_SIZE),
         eventOffset: "0",
         commLimit: String(PAGE_SIZE),
         commOffset: "0",
       })}`);
+      if (sequence !== detailRequest.current) return;
       setStudent(data);
       setEventHasMore(data._pagination?.eventHasMore ?? false);
       setCommHasMore(data._pagination?.commHasMore ?? false);
@@ -47,9 +51,10 @@ export function useStudentDetailWorkspace(id: string) {
         setSemesterId(data.semesterSummary.semester.id);
       }
     } catch (reason) {
+      if (sequence !== detailRequest.current) return;
       setLoadError(reason instanceof Error ? reason.message : "获取学生详情失败");
     } finally {
-      setLoading(false);
+      if (sequence === detailRequest.current) setLoading(false);
     }
   }, [detailQuery, id, selectedSemesterId, setSemesterId]);
 

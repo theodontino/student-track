@@ -1,5 +1,6 @@
 "use client";
 
+import { DIMENSION_STATUS_LABELS, displayDimensionScore } from "@/lib/b4-ui/catalog";
 import { Badge, Button, EmptyState } from "@/components/ui";
 import { studentSummaryHint } from "./student-list-utils";
 import type { useStudentsWorkspace } from "./useStudentsWorkspace";
@@ -38,12 +39,11 @@ export function StudentClassGroups({ workspace }: { workspace: Workspace }) {
               <span><strong>{student.name}</strong><small>{student.studentId}</small></span>
               <span>{student.rosterStatus === "INACTIVE" && <Badge tone="warning">非活跃</Badge>}{student.labels.map((label) => <Badge key={label.id}>{label.name}</Badge>)}</span>
             </span>
-            <span data-testid={`student-semester-score-${student.id}`} className="student-list-row__score">
-              <span>本学期综合分</span>
-              <strong>
-                <span className="student-list-row__score-current">{student.semesterSummary?.score100 ?? "—"}</span>
-                {student.semesterSummary?.score100 !== null && student.semesterSummary?.score100 !== undefined && <small className="student-list-row__score-maximum">/100</small>}
-              </strong>
+            <span data-testid={`student-profile-${student.id}`} className="student-list-row__score">
+              <span>六维评价</span>
+              <strong>{!student.profile ? "读取失败" : !student.profile.ruleVersion ? "规则未启用" :
+                (workspace.sort === "name" ? student.profile.dimensions.filter(d => d.status === "published").length + " / 6 有效" :
+                <SelectedDimension student={student} sort={workspace.sort} />)}</strong>
               <span>{studentSummaryHint(student.semesterSummary)}</span>
             </span>
           </button>
@@ -69,4 +69,10 @@ export function StudentClassGroups({ workspace }: { workspace: Workspace }) {
       ))}</div>}
     </section>;
   })}</div>;
+}
+
+function SelectedDimension({student, sort}: {student: NonNullable<Workspace["selectedStudent"]>; sort: Workspace["sort"]}) {
+  const entry = student.profile?.dimensions.find(d => d.key === sort.split("-")[0]);
+  if (!entry) return null;
+  return <>{entry.label} · {entry.status === "published" ? displayDimensionScore(entry) : DIMENSION_STATUS_LABELS[entry.status]}</>;
 }

@@ -5,16 +5,7 @@ import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { dimensions, rulesSchema, productionRuleSchema } from "@/config/evaluation";
 type Dimension = (typeof dimensions)[number];
 type EvaluationRules = z.output<typeof rulesSchema>;
-import { type DimensionEntry } from "@/lib/b4-ui/catalog";
-
-const FORMAL_DIMENSION_META: Record<Dimension, { label: string; group: "upper" | "lower" }> = {
-  initiative: { label: "主动性", group: "upper" },
-  ability: { label: "学习能力", group: "upper" },
-  compliance: { label: "依从性", group: "upper" },
-  external: { label: "外部表现", group: "lower" },
-  internal: { label: "内部表现", group: "lower" },
-  relationship: { label: "客户关系", group: "lower" },
-};
+import { FORMAL_DIMENSION_META, type DimensionEntry } from "@/lib/b4-ui/catalog";
 import { replay } from "@/services/evaluation/replay";
 import { filterEpisodeCandidates, resolveEpisodeIdentity, readCommunicationAssessments } from "./episode-identity";
 import { loadOpportunityRoster, projectExternalEvidence } from "@/services/evaluation/confirmed-evidence";

@@ -1,16 +1,8 @@
 "use client";
 
-import { buildPopReportDefinition, displayDimensionScore, type DimensionEntry } from "@/lib/b4-ui/catalog";
+import { DIMENSION_STATUS_LABELS, buildPopReportDefinition, displayDimensionScore, type DimensionEntry } from "@/lib/b4-ui/catalog";
 
 export { buildPopReportDefinition };
-
-const STATUS_LABELS: Record<DimensionEntry["status"], string> = {
-  published: "有效",
-  unknown: "未知",
-  provisional: "暂定",
-  stale: "过期",
-  not_started: "未开始",
-};
 
 export type PopEventItem = {
   id: string;
@@ -71,7 +63,7 @@ function DimensionSection({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium">{dim.label}</span>
-              <span className="rounded border px-1.5 py-0.5 text-xs">{STATUS_LABELS[dim.status]}</span>
+              <span className="rounded border px-1.5 py-0.5 text-xs">{DIMENSION_STATUS_LABELS[dim.status]}</span>
             </div>
             <div className="mt-1 text-lg font-semibold">
               {displayDimensionScore(dim)}

@@ -1,3 +1,4 @@
+import { summarizeDimensions } from "./profile-summary";
 import { inTransaction } from "./transaction";
 import { z } from "zod";
 import type { DimensionEntry } from "@/lib/b4-ui/catalog";
@@ -242,12 +243,7 @@ export async function readClassBusinessOverview(db:PrismaClient,semesterId:strin
     }));
     students.push(...rows);
   }
-  const dimensions=(["initiative","ability","compliance","external","internal","relationship"] as const).map(key=>{
-    const values=students.flatMap(s=>s.dimensions.filter(d=>d.key===key&&d.status==="published"&&d.score!==null).map(d=>d.score!)).sort((a,b)=>a-b);
-    const quantile=(p:number)=>{if(!values.length)return null;const pos=(values.length-1)*p,lo=Math.floor(pos),hi=Math.ceil(pos);return values[lo]!+(values[hi]!-values[lo]!)*(pos-lo);};
-    return {key,eligible:roster.length,covered:values.length,mean:values.length?values.reduce((a,b)=>a+b,0)/values.length:null,
-      median:quantile(.5),q1:quantile(.25),q3:quantile(.75),distribution:[0,20,40,60,80].map(lo=>({lo,count:values.filter(v=>v>=lo&&v<lo+20).length}))};
-  });
+  const dimensions = summarizeDimensions(students);
   const sessions=await db.classSession.findMany({where:{semesterId,classId},select:{id:true,code:true,date:true,type:true,displayLabel:true,
     _count:{select:{events:true,questionResponses:true,recordings:true}}},orderBy:[{date:"desc"},{id:"desc"}],take:30});
   return {klass,asOf,ruleVersion:activeRule?.rules.version??null,rosterCount:roster.length,students,dimensions,sessions};

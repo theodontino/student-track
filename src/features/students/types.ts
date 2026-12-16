@@ -1,3 +1,4 @@
+import type { ProfileSummary } from "@/services/evaluation/profile-summary";
 import type { StudentSemesterSummary } from "@/services/student-semester-summary-service";
 import type { MetricDimension, SessionType } from "@/lib/session-semantics";
 
@@ -14,6 +15,7 @@ export interface StudentSessionInfo {
 }
 
 export interface StudentListItem {
+  profile?: ProfileSummary | null;
   id: string;
   name: string;
   class: string;
@@ -111,6 +113,8 @@ export interface StudentSessionMetric {
 }
 
 export interface StudentDetail {
+  profile?: ProfileSummary | null;
+  classId?: string | null;
   id: string;
   name: string;
   class: string;

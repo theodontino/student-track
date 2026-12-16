@@ -1,0 +1,40 @@
+.profile {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border-radius: 10px;
+  padding: 16px 20px;
+  font-variant-numeric: tabular-nums;
+}
+.profile header, .facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.profile header { justify-content: space-between; }
+.profile h2 { color: var(--color-ink); font-size: 16px; font-weight: 650; }
+.groups { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px 30px; margin: 12px 0; }
+.group { --accent: var(--color-brand-500); }
+.group[data-group="lower"] { --accent: #20a990; }
+.group h3 { font-size: 12px; font-weight: 600; border-left: 3px solid var(--accent); padding-left: 8px; }
+.entry { padding: 9px 0; border-bottom: 1px solid var(--color-border); }
+.metric { display: grid; grid-template-columns: 4.5em minmax(24px,1fr) 4em 5em; align-items: center; gap: 10px; font-size: 13px; }
+.track { height: 6px; border-radius: 4px; overflow: hidden; background: var(--color-border); }
+.track[data-valid="false"] { background:repeating-linear-gradient(115deg,var(--color-border) 0 3px,transparent 3px 6px); }
+.track span { display: block; height: 100%; background: var(--accent); }
+.metric strong,.metric small { text-align: right; color: var(--color-muted); font-weight: 400; }
+.metric strong[data-valid="true"] { color: var(--color-ink); font-size: 16px; font-weight: 650; }
+.profile p { font-size: 12px; color: var(--color-muted); margin-top: 6px; }
+.facts { padding: 10px 2px 0; }
+.facts a { margin-left: auto; color: var(--color-brand-500); text-decoration: underline; text-underline-offset: 3px; }
+.profile[data-compact="true"] { padding: 10px; }
+.profile[data-compact="true"] .groups { grid-template-columns: 1fr; }
+.profile[data-compact="true"] .metric { grid-template-columns: 4.5em 1fr 4em; }
+.profile[data-compact="true"] .entry { padding: 5px 0; }
+@media (max-width: 950px) {
+  .groups { grid-template-columns: 1fr; }
+  .profile { padding: 12px; }
+  .metric { font-size: 12px; gap: 6px; }
+}

@@ -14,6 +14,6 @@ export function ClassDashboardMetrics({ data }: { data: DashboardData }) {
   return <div className="dashboard-metrics">
     <MetricCard label="本学期班级" value={data.classOverview.length} detail="按最近参与课次归属" tone="brand" />
     <MetricCard label="预警班级" value={alertClassCount} detail={alertClassCount > 0 ? "至少一个维度低于班级阈值" : "当前没有预警班级"} tone={alertClassCount > 0 ? "danger" : "neutral"} />
-    <MetricCard label="预警维度" value={data.classAlerts.length} detail={data.classAlerts.length > 0 ? "需要教师查看班级四维概况" : "当前没有预警维度"} tone={data.classAlerts.length > 0 ? "warning" : "neutral"} />
+    <MetricCard label="预警维度" value={data.classAlerts.length} detail={data.classAlerts.length > 0 ? "请查看对应班级的课次预警" : "当前没有预警维度"} tone={data.classAlerts.length > 0 ? "warning" : "neutral"} />
   </div>;
 }

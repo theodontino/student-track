@@ -1,5 +1,6 @@
 "use client";
 
+import { FORMAL_DIMENSION_META } from "@/lib/b4-ui/catalog";
 import { Button, Input, PageHeader, Select } from "@/components/ui";
 import { SemesterContextSelector } from "@/features/teaching-context/SemesterContextSelector";
 import type { useStudentsWorkspace } from "./useStudentsWorkspace";
@@ -11,7 +12,7 @@ export function StudentListToolbar({ workspace }: { workspace: Workspace }) {
     <>
       <PageHeader
         title="学生档案"
-        description="按学期查看学生四维平均表现和综合分；基础档案与标签保持全局。"
+        description="按学期查看名册，按当前六维评价排序。仅有效分数参与排序。"
         context={<SemesterContextSelector value={workspace.selectedSemesterId} onChange={workspace.setSemesterId} compact />}
         actions={<div className="student-list-actions"><Button variant="secondary" onClick={workspace.openImport} disabled={!workspace.selectedSemesterId}>导入花名册</Button><Button onClick={workspace.openCreate} disabled={!workspace.selectedSemesterId}>添加学生</Button></div>}
       />
@@ -34,9 +35,13 @@ export function StudentListToolbar({ workspace }: { workspace: Workspace }) {
         <label className="student-list-sort">
           <span>班级内排序</span>
           <Select value={workspace.sort} onChange={(event) => workspace.setSort(event.target.value as typeof workspace.sort)} aria-label="学生排序方式">
-            <option value="score-desc">综合分：高到低</option>
-            <option value="score-asc">综合分：低到高</option>
             <option value="name">姓名顺序</option>
+            {Object.entries(FORMAL_DIMENSION_META).map(([key, {label}]) => (
+              <optgroup key={key} label={label}>
+                <option value={key+"-desc"}>{label} · 高到低</option>
+                <option value={key+"-asc"}>{label} · 低到高</option>
+              </optgroup>
+            ))}
           </Select>
         </label>
         {workspace.search && <p>{workspace.filteredStudents.length} / {workspace.students.length} 名学生匹配</p>}

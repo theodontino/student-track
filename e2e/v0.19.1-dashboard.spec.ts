@@ -9,6 +9,11 @@ test.describe("v0.19.1 dashboard risk separation", () => {
     const later = new Date(today);
     later.setDate(later.getDate() + 3);
     await page.setViewportSize({ width: 720, height: 1000 });
+    const profile = {
+      ruleVersion: "test-v1",
+      dimensions: ["initiative", "ability", "compliance", "external", "internal", "relationship"].map((key, i) =>
+        ({ key, eligible: 2, covered: i === 0 ? 1 : 0, mean: i === 0 ? 76.5 : null })),
+    };
     await page.route("**/api/alerts**", (route) => route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -16,7 +21,7 @@ test.describe("v0.19.1 dashboard risk separation", () => {
         semester: { id: "semester-test", name: "测试学期", startDate: "2026-01-01", endDate: "2026-12-31" },
         classOverview: [
           { classId: "class-one", name: "测试一班", avgA: 3.2, avgB: 3.4, avgC: 3.1, avgD: 4.8, studentCount: 3, lastActivityAt: "2026-07-15T00:00:00.000Z" },
-          { classId: "class-two", name: "测试二班", avgA: 2.1, avgB: 3.4, avgC: 3.1, avgD: 4.8, studentCount: 2, lastActivityAt: "2026-07-14T00:00:00.000Z" },
+          { profile, classId: "class-two", name: "测试二班", avgA: 2.1, avgB: 3.4, avgC: 3.1, avgD: 4.8, studentCount: 2, lastActivityAt: "2026-07-14T00:00:00.000Z" },
           { classId: "class-three", name: "测试一班", avgA: 3.6, avgB: 3.4, avgC: 3.1, avgD: 4.8, studentCount: 1, lastActivityAt: "2026-07-13T00:00:00.000Z" },
         ],
         classAlerts: [
@@ -110,6 +115,11 @@ test.describe("v0.19.1 dashboard risk separation", () => {
     await expect(page.getByRole("heading", { name: "家校沟通观察" })).toHaveCount(0);
     await expect(page.locator(".dashboard-class-card").first()).toContainText("测试二班");
     await expect(page.locator(".dashboard-class-card")).toHaveCount(3);
+    const metrics = page.locator(".dashboard-class-card").first().locator(".dashboard-dimension");
+    await expect(metrics).toHaveCount(6);
+    await expect(metrics.first()).toContainText("主动性 1/2");
+    await expect(metrics.first()).toContainText("76.5");
+    await expect(metrics.last()).toContainText("未知");
     await expect(page.getByRole("heading", { name: "测试一班" })).toHaveCount(2);
     await expect(page.locator(".dashboard-class-card").nth(1)).toContainText("1 项预警");
     await expect(page.locator(".dashboard-class-card").nth(2)).not.toContainText("项预警");

@@ -80,7 +80,7 @@ export function StudentTrendChart({
   return (
     <section className={`student-chart-card${compact ? " is-compact" : ""}`}>
       <header>
-        <div><h2>{title}</h2><p>{compact ? "与学生明细使用同一评价趋势窗格。" : "时间范围以本学期最新一条评价为终点。"}</p></div>
+        <div><h2>{title}</h2><p>{compact ? "与学生明细使用同一评价趋势窗格。" : "课次原始记录，独立于当前六维评价。"}</p></div>
         {!compact && <Select aria-label="趋势时间范围" value={trendDays} onChange={(event) => setTrendDays(Number(event.target.value))} className="student-trend-range">
           <option value={7}>近 7 天</option>
           <option value={30}>近 30 天</option>

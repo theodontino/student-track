@@ -52,7 +52,7 @@ export function useStudentsWorkspace() {
   const [deleteError, setDeleteError] = useState("");
   const [selectedStudentId, setSelectedStudentId] = useState("");
   const [previewPhase, setPreviewPhase] = useState<"idle" | "entering" | "visible" | "exiting">("idle");
-  const [sort, setSort] = useState<StudentSort>("score-desc");
+  const [sort, setSort] = useState<StudentSort>("name");
   const [rosterFilter, setRosterFilter] = useState<"all" | "active" | "inactive">("all");
   const [statusUpdatingId, setStatusUpdatingId] = useState("");
   const [transferTarget, setTransferTarget] = useState<StudentListItem | null>(null);
@@ -63,28 +63,32 @@ export function useStudentsWorkspace() {
   const closeGraceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const animationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const rosterRequest = useRef(0);
   const fetchStudents = useCallback(async () => {
+    const sequence = ++rosterRequest.current;
     setLoading(true);
     setLoadError("");
     try {
-      const query = new URLSearchParams({ semesterSummary: "true" });
+      const query = new URLSearchParams({ semesterSummary: "true", dimensions: "true" });
       if (selectedSemesterId) query.set("semesterId", selectedSemesterId);
       const data = await requestJson<StudentListItem[]>(`/api/students?${query}`);
+      if (sequence !== rosterRequest.current) return null;
       setStudents(data);
       const resolvedSemesterId = data.find((student) => student.semesterSummary)?.semesterSummary?.semester.id;
       if (!selectedSemesterId) {
         if (resolvedSemesterId) setSemesterId(resolvedSemesterId);
         else {
           const semesters = await requestJson<Array<{ id: string }>>("/api/semesters");
-          if (semesters[0]?.id) setSemesterId(semesters[0].id);
+          if (sequence === rosterRequest.current && semesters[0]?.id) setSemesterId(semesters[0].id);
         }
       }
       return data;
     } catch (reason) {
+      if (sequence !== rosterRequest.current) return null;
       setLoadError(reason instanceof Error ? reason.message : "获取学生列表失败");
       return null;
     } finally {
-      setLoading(false);
+      if (sequence === rosterRequest.current) setLoading(false);
     }
   }, [selectedSemesterId, setSemesterId]);
 

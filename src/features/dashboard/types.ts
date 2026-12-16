@@ -1,4 +1,7 @@
+import type { summarizeDimensions } from "@/services/evaluation/profile-summary";
+
 export interface ClassOverview {
+  profile?: { ruleVersion: string | null; dimensions: ReturnType<typeof summarizeDimensions> } | null;
   classId: string;
   name: string;
   avgA: number;

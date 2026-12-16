@@ -26,7 +26,7 @@ export function StudentDashboardOverview({ data, semesterId }: DashboardViewProp
 
 export function ClassDashboardOverview({ data }: DashboardViewProps) {
   return <div className="dashboard-overview">
-    <ClassOverviewGrid classes={data.classOverview} alerts={data.classAlerts} />
+    <ClassOverviewGrid semesterId={data.semester?.id} classes={data.classOverview} alerts={data.classAlerts} />
     <ClassDashboardMetrics data={data} />
   </div>;
 }

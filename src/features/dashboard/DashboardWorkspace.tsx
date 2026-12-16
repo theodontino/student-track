@@ -29,8 +29,10 @@ export default function DashboardWorkspace({ view = "student" }: { view?: Dashbo
     const requestId = ++requestSequence.current;
     setLoading(true); setError("");
     try {
-      const query = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : "";
-      const dashboard = await requestJson<DashboardData>(`/api/alerts${query}`);
+      const query = new URLSearchParams();
+      if (semesterId) query.set("semesterId", semesterId);
+      if (view === "class") query.set("dimensions", "true");
+      const dashboard = await requestJson<DashboardData>(query.size ? `/api/alerts?${query}` : "/api/alerts");
       if (requestId !== requestSequence.current) return;
       setData(dashboard);
       if (!semesterId && dashboard.semester) {
@@ -44,7 +46,7 @@ export default function DashboardWorkspace({ view = "student" }: { view?: Dashbo
     } finally {
       if (requestId === requestSequence.current) setLoading(false);
     }
-  }, [setContext]);
+  }, [setContext, view]);
 
   useEffect(() => {
     requestJson<SemesterSummary[]>("/api/semesters").then(setSemesters).catch(() => setSemesters([]));
@@ -57,7 +59,7 @@ export default function DashboardWorkspace({ view = "student" }: { view?: Dashbo
   }
 
   const title = view === "student" ? "学生仪表" : "班级仪表";
-  const description = view === "student" ? "学生警告、教师待办与学习状态" : "班级预警与四维教学概况";
+  const description = view === "student" ? "学生警告、教师待办与学习状态" : "六维评价与课次预警";
   return <div className="mx-auto max-w-6xl">
     <PageHeader title={title} description={headerSemesterName ? `${headerSemesterName} · ${description}` : description} context={<label className="block min-w-48 text-xs font-semibold text-gray-500">查看学期<Select className="mt-1" value={selectedSemesterId} onChange={(event) => selectSemester(event.target.value)}><option value="">当前学期</option>{semesters.map((semester) => <option key={semester.id} value={semester.id}>{semester.name}</option>)}</Select></label>} />
     {loading ? <LoadingState label={`正在加载${title}…`} /> : error ? <ErrorState message={error} /> : data ? view === "student" ? <StudentDashboardOverview data={data} semesterId={selectedSemesterId || data.semester?.id} /> : <ClassDashboardOverview data={data} semesterId={selectedSemesterId || data.semester?.id} /> : null}

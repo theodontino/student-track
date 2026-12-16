@@ -1,6 +1,7 @@
 "use client";
 
 import { Badge, Button, EmptyState } from "@/components/ui";
+import { ProfileDimensions } from "./StudentPerformanceOverview";
 import { studentSummaryHint } from "./student-list-utils";
 import type { useStudentsWorkspace } from "./useStudentsWorkspace";
 
@@ -23,15 +24,8 @@ export function StudentInspector({ workspace }: { workspace: Workspace }) {
       <div><small>{student.class}</small><h2>{student.name}</h2><p>{student.studentId || "未填写学号"}</p></div>
     </header>
     <div className="student-inspector__labels">{student.labels.length > 0 ? student.labels.map((label) => <Badge key={label.id}>{label.name}</Badge>) : <span>暂无标签</span>}</div>
-    <section className="student-inspector__score">
-      <span>本学期综合分</span>
-      <strong>
-        <span className="student-inspector__score-current">{summary?.score100 ?? "—"}</span>
-        {summary?.score100 != null && <small className="student-inspector__score-maximum">/100</small>}
-      </strong>
-      <p>{studentSummaryHint(summary)}</p>
-      {summary && <dl><div><dt>20 分制</dt><dd>{summary.total20 ?? "—"}</dd></div><div><dt>评价课次</dt><dd>{summary.ratedSessionCount}</dd></div><div><dt>考勤记录</dt><dd>{summary.attendanceRecordedCount}</dd></div></dl>}
-    </section>
+    <ProfileDimensions profile={student.profile} compact />
+    <p className="text-xs">{studentSummaryHint(summary)}</p>
     <div className="student-inspector__actions"><Button onClick={() => workspace.openStudent(student.id)}>打开完整档案</Button><Button variant="secondary" onClick={() => workspace.openEdit(student)}>编辑</Button><Button variant="ghost" className="student-inspector__delete" onClick={() => { workspace.setDeleteError(""); workspace.setDeleteTarget(student); }}>删除</Button></div>
   </aside>;
 }

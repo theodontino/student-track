@@ -59,11 +59,11 @@ export default function StudentDetailWorkspace() {
         <div className="student-profile-header__meta">
           <div>{!student.rosterStatus && <Badge>未加入本学期名单</Badge>}{student.rosterStatus === "INACTIVE" && <Badge tone="warning">非活跃</Badge>}{student.labels.length ? student.labels.map((label) => <Badge key={label.id}>{label.name}</Badge>) : <span>暂无标签</span>}</div>
           <p>{student.statusEffectiveAt ? `花名册状态生效：${new Date(student.statusEffectiveAt).toLocaleString("zh-CN")}` : "本学期暂无花名册归属"}</p>
-          <p>{summary?.semester.name ?? "暂无学期"} · 出勤 {presentCount}/{totalSessions} · D={summary?.attendanceScore ?? "—"}</p>
+          <p>{summary?.semester.name ?? "暂无学期"} · 出勤 {presentCount}/{totalSessions}</p>
         </div>
       </header>
 
-      <StudentPerformanceOverview summary={summary} />
+      <StudentPerformanceOverview student={student} />
       <StudentTrendChart metrics={student.sessionMetrics} />
       <StudentCheckpointEvidence key={`${student.id}:${selectedSemesterId}`} studentId={student.id} metrics={student.sessionMetrics} />
       <StudentTeachingMemory studentId={student.id} semesterId={selectedSemesterId || undefined} />

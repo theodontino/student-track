@@ -1,3 +1,4 @@
+import { readProfiles, readClassProfiles } from "@/services/evaluation/profile-summary";
 import { afterEach,describe,expect,it,vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { productionCalibrationCandidate,dimensions } from "@/config/evaluation";
@@ -78,6 +79,17 @@ describe("RC B1-B4 real evaluation production",()=>{
     expect(x.status).toBe("effective");expect(x.effectiveMultiplier).toBe(1.4);
     expect(JSON.parse(x.productionJson!)).toMatchObject({method:"llm",model:"example-local-model",evidenceMatched:true,quoteLocator:{offset:0}});
     const projection=await queryEffectiveStudentDimensions(prisma,{studentId:s.stu.id,asOfMs:+T,includeTrace:true});
+    const profile = (await readProfiles(prisma, [s.stu.id])).get(s.stu.id)!;
+    expect(profile).toEqual({ ruleVersion: projection.ruleVersion, dimensions: projection.dimensions });
+    const cohort = (await readClassProfiles(prisma, s.sem.id, [s.cls.id])).get(s.cls.id)!;
+    expect(cohort.ruleVersion).toBe(profile.ruleVersion);
+    expect(cohort.dimensions).toHaveLength(6);
+    for (const d of profile.dimensions) {
+      const valid = d.status === "published";
+      expect(cohort.dimensions.find(row => row.key === d.key)).toMatchObject({
+        eligible: 1, covered: valid ? 1 : 0, mean: valid ? d.score : null,
+      });
+    }
     expect(projection.traces?.initiative?.result?.contributions[0]?.weight).toBeCloseTo(1.4*2**(-((+T-Date.parse("2030-12-05T23:59:59.999Z"))/86400000)/28),10);
     const over=await llm(2);expect(over.status).toBe("pending");
     await expect(approveAssessmentCandidate(prisma,{assessmentId:over.id,approvalRef:"example",actor:teacher})).rejects.toThrow("累计");
