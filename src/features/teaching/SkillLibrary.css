@@ -22,3 +22,32 @@
 .skill-budget label:last-child{grid-column:1/-1}
 .skill-budget input[type=number]{display:block;width:100%;margin:6px 0}
 .skill-library input[hidden]{display:none}
+
+.skill-library .skill-chain { margin-block:14px }
+.skill-chain h4 { font-weight:600 }
+.skill-chain ol { list-style:none; margin:6px 0; padding:0 }
+.skill-chain li { display:flex; gap:10px; align-items:center; border-top:1px solid var(--st-line); padding-block:8px }
+.skill-chain li>span { width:24px; line-height:24px; border-radius:50%; text-align:center; background:var(--st-tint); color:var(--st-accent); flex:none }
+.skill-chain li>div>small:last-child { display:block; margin-top:2px }
+.skill-chain .skill-order { display:flex; gap:3px; margin-left:auto; flex:none }
+.skill-chain .skill-order button { padding:5px; min-height:26px }
+.skill-chain fieldset { display:flex; gap:4px 10px; flex-wrap:wrap; padding:8px; border:1px solid var(--st-line); border-radius:6px }
+.skill-chain fieldset legend { font-size:12px; color:var(--st-muted); padding-inline:5px }
+.skill-chain fieldset label { display:flex; align-items:center; margin:2px 0 }
+.skill-library .skill-history {display:grid;gap:3px;max-height:240px;overflow:auto;margin-top:10px}
+.skill-library .skill-history button {display:grid;grid-template-columns:auto minmax(0,1fr) 82px 60px;text-align:left;align-items:center;gap:10px;padding:8px 10px;background:transparent;border:1px solid transparent}
+.skill-history button>span:first-of-type {text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.skill-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(85px,1fr));gap:10px;padding:12px 0;margin:10px 0;border-block:1px solid var(--st-line)}
+.skill-metrics span {font-size:11px;color:var(--st-muted)}
+.skill-metrics b {display:block;font-size:17px;font-weight:600;color:var(--st-text);font-variant-numeric:tabular-nums}
+.skill-event {display:grid;grid-template-columns:auto 1fr auto;align-items:start;font-size:12px;padding:7px 0;gap:10px;border-bottom:1px solid var(--st-line)}
+.skill-event small {display:block}
+.skill-event [data-ok=false] {color:var(--st-red)}
+.skill-review {margin-top:12px;padding:10px 12px;background:var(--st-raised);border-radius:6px}
+.skill-review p {white-space:pre-wrap}
+@container dscope (max-width:650px){
+  .skill-library .skill-history button {grid-template-columns:1fr auto;gap:4px}
+  .skill-library .skill-history button>span:first-of-type{grid-row:1;grid-column:1/-1}
+  .skill-event {grid-template-columns:minmax(0,1fr) auto}
+  .skill-event>small {grid-column:1/-1}
+}

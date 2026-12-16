@@ -1,3 +1,4 @@
+import {skillOperation} from "./skill-runs";
 import {resolveMetricSelection} from "./b4-ui/metric-selections";
 import { traceOperation } from "./b4-ui/operation-trace";
 import { executeApprovedBatch } from "./evaluation/formal-approval-service";
@@ -211,6 +212,15 @@ export async function runAgentOperation(input: AgentOperation) {
 
 async function dispatchOperation(input:AgentOperation){
   switch (input.operation) {
+    case "list_teaching_skills":
+    case "compose_teaching_skills":
+    case "start_skill_run":
+    case "get_skill_run":
+    case "step_skill_run": {
+      const resource=await skillOperation(input,dispatchOperation);
+      const blocked="state" in resource && (resource.state==="blocked"||resource.state==="failed");
+      return response(input.operation,blocked?"needs_attention":"completed",resource,[]);
+    }
     case "rc_metric_selection":return response(input.operation,"completed",await resolveMetricSelection(input.selectionId),["rc_report"]);
     case "rc_report":{
       const {semesterId,classId,studentId}=input;

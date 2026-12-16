@@ -55,14 +55,19 @@ export const presets:Record<SkillId,Preset> = {
 };
 
 const text=z.string().trim().min(1);
-export const workflowSchema=z.strictObject({
+const workflowFields=z.strictObject({
   name:text.max(60),base:z.enum(skillIds),baseVersion:text.max(32),
   method:z.enum(methods).nullable(),input:text.max(500),steps:text.max(3000),output:text.max(500),
-  enabled:z.boolean(),
+  enabled:z.boolean(),share:z.boolean().optional(),chain:z.array(z.enum(skillIds)).max(6).optional(),
   lesson:z.strictObject({minutes:z.int().min(5).max(240),walk:z.int().min(0).max(239),
     restrictions:z.string().trim().max(500)}).refine(v=>v.walk<v.minutes,"巡堂必须短于总时长").optional(),
 });
-export const revisionSchema=workflowSchema.extend({revision:z.int().positive(),at:z.iso.datetime()});
+function distinct(w:z.infer<typeof workflowFields>){
+  const ids=[w.base,...(w.chain??[])];
+  return new Set(ids).size===ids.length;
+}
+export const workflowSchema=workflowFields.refine(distinct,"流程步骤不能重复");
+export const revisionSchema=workflowFields.extend({revision:z.int().positive(),at:z.iso.datetime()}).refine(distinct);
 export const transferSchema=z.strictObject({format:z.literal("st-workflow-v1"),workflow:workflowSchema});
 export const changeSchema=z.strictObject({
   id:z.uuid(),expectedRevision:z.int().nonnegative(),workflow:workflowSchema,

@@ -77,7 +77,7 @@ export function DomainWorkspace({domain}:{domain:keyof typeof sections}){
   function update(key:string,value:string){
     const next=new URLSearchParams(query);
     if(key==="semesterId")next.delete("classId");
-    for(const k of ["studentId","sessionId","sessionCode","selectionId","class"])next.delete(k);
+    for(const k of ["studentId","sessionId","sessionCode","selectionId","class","runId"])next.delete(k);
     next.set(key,value);
     window.history.pushState(null,"",pathname+"?"+next);
     window.dispatchEvent(new Event("st-scope-change"));

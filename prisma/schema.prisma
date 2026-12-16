@@ -2133,3 +2133,18 @@ model TeachingDecision {
   @@unique([kind,scopeKey,revision])
   @@index([batchId])
 }
+
+// One versioned, scoped execution. No raw tool responses or model credentials.
+model TeachingSkillRun {
+  id          String @id
+  requestKey  String @unique
+  inputHash   String
+  semesterId  String
+  classId     String
+  revision    Int
+  recordJson  String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([semesterId, classId, updatedAt])
+}

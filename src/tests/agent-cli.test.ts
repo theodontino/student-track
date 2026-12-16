@@ -7,6 +7,8 @@ import { agentCapabilities } from "@/lib/agent-operations";
 const script = fileURLToPath(new URL("../../bin/st-agent.mjs", import.meta.url));
 const token = "test-agent-token-0123456789abcdef0123456789";
 const seen: Array<{ method: string; authorization: string | undefined; disclosure: string | undefined; body: unknown }> = [];
+let directoryRevision = 1;
+let offline = false;
 const server = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
@@ -14,6 +16,17 @@ const server = createServer(async (request, response) => {
     disclosure: request.headers["x-st-agent-data-disclosure"] as string | undefined,
     body: body ? JSON.parse(body) : null });
   response.setHeader("Content-Type", "application/json");
+  const operation = body && JSON.parse(body).operation;
+  if (operation === "list_teaching_skills") {
+    if (offline) return response.destroy();
+    return response.end(JSON.stringify({operation,resource:{skills:[
+      {id:"test-workflow",revision:directoryRevision++,name:"合成教师私有标题",base:"st-research",enabled:true},
+    ]}}));
+  }
+  if (operation === "step_skill_run" && JSON.parse(body).expectedRevision === 7) {
+    response.statusCode=409;
+    return response.end(JSON.stringify({state:"blocked",error:{code:"conflict"}}));
+  }
   response.end(JSON.stringify(request.method === "GET" ? {
     version: agentCapabilities.version, productVersion: "test-1", dataDisclosure: "test disclosure",
     operations: agentCapabilities.operations,
@@ -31,10 +44,11 @@ beforeAll(async () => {
 });
 afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
-async function run(args: string[], input = "", acknowledged = true) {
+async function run(args: string[], input = "", acknowledged = true, restricted = false) {
   const child = spawn(process.execPath, [script, ...args], { env: {
     ...process.env, STUDENT_TRACK_AGENT_URL: `http://127.0.0.1:${port}/api/agent/v1`,
     STUDENT_TRACK_AGENT_TOKEN: token,
+    STUDENT_TRACK_SKILLS_ONLY: restricted ? "1" : "0",
     STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED: acknowledged ? "1" : "0",
   } });
   let stdout = "";
@@ -86,6 +100,8 @@ test("stdio MCP exposes catalog and forwards a call without printing the token",
     "student_track_call",
     "student_track_get_feedback_items",
     "student_track_submit_feedback_drafts",
+    "student_track_skills",
+    "student_track_skill_run",
   ]);
   expect(JSON.parse(replies[3].result.content[0].text).state).toBe("completed");
   expect(seen.at(-3)?.body).toEqual({
@@ -105,4 +121,88 @@ test("stdio MCP exposes catalog and forwards a call without printing the token",
   expect(replies[8].result).toBeDefined();
   expect(seen.at(-1)?.body).toMatchObject({ drafts: [{ expectedItemRevision: 0 }] });
   expect(result.stdout).not.toContain(token);
+});
+
+const skillList = { method: "tools/list" };
+const invoke = (name:string, args:object) => ({ method:"tools/call", params:{ name, arguments:args } });
+async function exchange(messages: object[], acknowledged = true, restricted = false) {
+  const input = messages.map((m,i)=> JSON.stringify({jsonrpc:"2.0", id:i+1, ...m})).join("\n")+"\n";
+  const output = await run(["mcp"],input,acknowledged,restricted);
+  expect(output.code).toBe(0);
+  expect(output.stdout).not.toContain(token);
+  const replies = output.stdout.trim().split("\n").map(line=>JSON.parse(line));
+  expect(replies).toHaveLength(messages.length);
+  return replies;
+}
+
+test("skill discovery tolerates offline servers and never fetches private workflow data without disclosure",async()=>{
+  const count=seen.length;
+  const denied=await exchange([skillList,invoke("student_track_skills",{})],false);
+  expect(seen).toHaveLength(count);
+  expect(denied[1].result.isError).toBe(true);
+  offline=true;
+  try {
+    const [fallback] = await exchange([skillList]);
+    expect(fallback.result.tools).toEqual(denied[0].result.tools);
+    expect(fallback.result.tools).toContainEqual(expect.objectContaining({name:"student_track_skills"}));
+  } finally { offline=false; }
+});
+
+test("cached MCP tools fetch fresh revisions, preserve Apps and keep workflow text out of tool descriptions",async()=>{
+  directoryRevision=1;
+  const [init,listing,first,second] = await exchange([
+    {method:"initialize",params:{capabilities:{extensions:{"io.modelcontextprotocol/ui":{mimeTypes:["text/html;profile=mcp-app"]}}}}},
+    skillList, invoke("student_track_skills",{}), invoke("student_track_skills",{operation:"list_teaching_skills"}),
+  ]);
+  expect(init.result.instructions).toContain("student_track_skills");
+  expect(listing.result.tools).toContainEqual(expect.objectContaining({name:"student_track_report"}));
+  expect(JSON.stringify(listing.result.tools)).not.toContain("合成教师私有标题");
+  expect(JSON.parse(first.result.content[0].text).resource.skills[0].revision).toBe(2);
+  expect(JSON.parse(second.result.content[0].text).resource.skills[0].revision).toBe(3);
+});
+
+test("MCP skill dispatch preserves ordered composition, scoped calls and stale revision errors, and blocks unrelated operations",async()=>{
+  const scope={semesterId:"test-sem",classId:"test-class",skills:[{id:"test-workflow",revision:3},{id:"st-lesson-prep",revision:1}]};
+  const requests=[
+    {operation:"compose_teaching_skills",...scope},
+    {operation:"start_skill_run",...scope,goal:"合成教研",requestKey:"test-start"},
+    {operation:"get_skill_run",runId:"test-run"},
+    {operation:"step_skill_run",runId:"test-run",expectedRevision:7,action:"call",requestKey:"test-step",request:{operation:"get_question_matrix",semesterId:scope.semesterId}},
+  ];
+  const before=seen.length;
+  const replies=await exchange([
+    ...requests.map((args,i)=>invoke(i===0?"student_track_skills":"student_track_skill_run",args)),
+    invoke("student_track_skill_run",{operation:"rc_execute_approved"}),
+    invoke("student_track_skills",{operation:"step_skill_run"}),
+  ]);
+  expect(seen.slice(before).map(v=>v.body)).toEqual(requests);
+  expect(seen.slice(before).every(v=>v.disclosure==="acknowledged" && v.method==="POST")).toBe(true);
+  expect(replies[3].result.isError).toBe(true);
+  expect(JSON.parse(replies[3].result.content[0].text).error.code).toBe("conflict");
+  expect(replies.slice(4).map(v=>v.error.code)).toEqual([-32602,-32602]);
+});
+
+test("st-skills exposes only skill and scope tools and blocks direct or disguised business writes",async()=>{
+  const before=seen.length;
+  const scopeQueries = ["list_semesters","list_classes","list_students","list_sessions"].map(operation =>
+    operation==="list_semesters" ? {operation} : {operation,semesterId:"test-sem"});
+  const [init,listing,...calls] = await exchange([
+    {method:"initialize",params:{capabilities:{extensions:{"io.modelcontextprotocol/ui":{mimeTypes:["text/html;profile=mcp-app"]}}}}},
+    skillList,
+    ...scopeQueries.map(args=>invoke("student_track_scope",args)),
+    invoke("student_track_skills",{}),
+    invoke("student_track_skill_run",{operation:"get_skill_run",runId:"test-run"}),
+    invoke("student_track_scope",{operation:"create_student"}),
+    invoke("student_track_call",{request:{operation:"create_student"}}),
+    invoke("student_track_submit_feedback_drafts",{planId:"test"}),
+    invoke("student_track_report",{semesterId:"test",classId:"test"}),
+    invoke("student_track_skill_run",{operation:"rc_execute_approved"}),
+    invoke("student_track_skills",{operation:"submit_feedback_drafts"}),
+  ],true,true);
+  expect(init.result.serverInfo.name).toBe("st-skills");
+  expect(listing.result.tools.map((tool:{name:string})=>tool.name)).toEqual(["student_track_scope","student_track_skills","student_track_skill_run"]);
+  expect(calls.slice(6).every(reply=>reply.error.code===-32602)).toBe(true);
+  expect(seen.slice(before).map(v=>v.body)).toEqual([
+    {operation:"list_teaching_skills"},...scopeQueries,{operation:"list_teaching_skills"},{operation:"get_skill_run",runId:"test-run"},
+  ]);
 });

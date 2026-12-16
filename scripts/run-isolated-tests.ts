@@ -24,7 +24,7 @@ function prepareE2EServerWorkspace(projectRoot: string, rootDir: string) {
   const serverRoot = path.join(rootDir, "server");
   fs.mkdirSync(serverRoot);
 
-  for (const directory of ["src", "public"]) {
+  for (const directory of ["src", "public", "skills"]) {
     fs.cpSync(path.join(projectRoot, directory), path.join(serverRoot, directory), { recursive: true, filter: (src) => src !== path.join(projectRoot, "src", "tests") });
   }
   fs.mkdirSync(path.join(serverRoot, "scripts"));

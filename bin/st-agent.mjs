@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
+import { skillTools, skillOperation, scopeTool, sandboxOperation } from "./st-skill-tools.mjs";
 import { uri, mimeType, html } from "./st-report-app.mjs";
 import { createInterface } from "node:readline";
 
@@ -18,7 +19,7 @@ function token() {
   return value;
 }
 
-async function request(method, body) {
+async function request(method, body, timeoutMs = 60_000) {
   if (method === "POST" && process.env.STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED !== "1") {
     throw new Error("先向教师说明学生数据可能进入外部模型；完成说明后设置 STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED=1");
   }
@@ -30,7 +31,7 @@ async function request(method, body) {
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     redirect:"error",
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await response.json();
   return { ok: response.ok, status: response.status, data };
@@ -55,7 +56,20 @@ function mcpResult(value) {
   return { content: [{ type: "text", text: JSON.stringify(value.data) }], isError: !value.ok };
 }
 
+async function discoverSkills() {
+  if (process.env.STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED !== "1") return skillTools();
+  try {
+    const reply = await request("POST", { operation: "list_teaching_skills" }, 1500);
+    const skills = reply.data?.resource?.skills;
+    // Include only the count, not teacher-supplied names, prompts or identifiers.
+    if (reply.ok && Array.isArray(skills)) return skillTools(skills.length);
+  } catch { /* Offline or older ST. The next explicit invocation retries with normal timeout. */ }
+  return skillTools();
+}
+
 async function mcp() {
+  const skillsOnly = process.env.STUDENT_TRACK_SKILLS_ONLY === "1";
+  const sandboxGuide = "st-skills 独立合成技能库。仅用此连接发现技能、确认范围和执行步骤，不要与 st-trial 或其他实例交叉调用。";
   const isNonEmptyString = (value) => typeof value === "string" && value.trim().length > 0;
   const isStringArray = (value) => Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString);
   const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -104,19 +118,39 @@ async function mcp() {
       error: { code, message: text } })}\n`);
     try {
       if (message.method === "initialize") {
-        apps=message.params?.capabilities?.extensions?.["io.modelcontextprotocol/ui"]?.mimeTypes?.includes(mimeType)===true;
-        respond({ protocolVersion: "2025-06-18", capabilities: { tools: {},resources:{} },
-        serverInfo: { name: "student-track", version: createRequire(import.meta.url)("../package.json").version } });}
-      else if(message.method==="resources/list")respond({resources:[{uri,mimeType,name:"教学报表"}]});
-      else if(message.method==="resources/read"){
+        apps=!skillsOnly && message.params?.capabilities?.extensions?.["io.modelcontextprotocol/ui"]?.mimeTypes?.includes(mimeType)===true;
+        respond({ protocolVersion: "2025-06-18", capabilities: skillsOnly ? {tools:{}} : {tools:{},resources:{}},
+        instructions: (skillsOnly ? sandboxGuide : "") + "For ST teaching requests, discover current teacher workflows with student_track_skills({}) before choosing skills. Scope and verify each step; do not approve or send.",
+        serverInfo: { name: skillsOnly ? "st-skills" : "student-track", version: createRequire(import.meta.url)("../package.json").version } });}
+      else if(!skillsOnly && message.method==="resources/list")respond({resources:[{uri,mimeType,name:"教学报表"}]});
+      else if(!skillsOnly && message.method==="resources/read"){
         if(message.params?.uri!==uri)fail(-32602,"Unknown resource");
         else respond({contents:[{uri,mimeType,text:html,_meta:{ui:{csp:{connectDomains:[],resourceDomains:[]}}}}]});
       }
       else if (message.method === "ping") respond({});
-      else if (message.method === "tools/list") respond({ tools:apps?[...tools,reportTool]:tools });
+      else if (message.method === "tools/list") {
+        const skills = await discoverSkills();
+        const available = skillsOnly
+          ? [scopeTool, ...skills.map(tool => ({...tool, description:sandboxGuide + tool.description}))]
+          : [...tools, ...skills];
+        respond({ tools: apps ? [...available, reportTool] : available });
+      }
       else if (message.method === "tools/call") {
         const { name, arguments: args = {} } = message.params || {};
-        if(name===reportTool.name&&apps){
+        if (skillsOnly) {
+          const allowed = sandboxOperation(name, args);
+          if (!allowed) fail(-32602, "Operation unavailable in st-skills");
+          else {
+            const reply = await request("POST", allowed);
+            if (name === scopeTool.name && reply.ok) reply.data.next = [];
+            respond(mcpResult(reply));
+          }
+          continue;
+        }
+        const skill = skillOperation(name, args);
+        if (skill === null) fail(-32602, "Invalid teaching skill operation");
+        else if (skill) respond(mcpResult(await request("POST", skill)));
+        else if(name===reportTool.name&&apps){
           const value=await request("POST",{semesterId:args.semesterId,classId:args.classId,studentId:args.studentId,operation:"rc_report"});
           if(!value.ok)respond(mcpResult(value));
           else {

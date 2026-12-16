@@ -1168,6 +1168,17 @@ erDiagram
     DATETIME createdAt
     DATETIME updatedAt
   }
+  TeachingSkillRun {
+    TEXT id PK
+    TEXT requestKey UK
+    TEXT inputHash
+    TEXT semesterId
+    TEXT classId
+    INTEGER revision
+    TEXT recordJson
+    DATETIME createdAt
+    DATETIME updatedAt
+  }
   TeachingSummaryCache {
     TEXT id PK
     TEXT scopeType
@@ -3040,6 +3051,21 @@ erDiagram
 | `updatedAt` | `DATETIME` | 是 |  |
 
 复合唯一约束：`scopeType + scopeId + semesterKey + memoryTier`。
+
+### TeachingSkillRun
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `requestKey` | `TEXT` | 是 | unique |
+| `inputHash` | `TEXT` | 是 |  |
+| `semesterId` | `TEXT` | 是 |  |
+| `classId` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `recordJson` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `updatedAt` | `DATETIME` | 是 |  |
+
 
 ### TeachingSummaryCache
 
