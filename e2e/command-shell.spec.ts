@@ -132,7 +132,7 @@ test("同页切换学生、客户和备课分区时保留班级和学生", async
 });
 
 test("合并后的业务入口保留工作台分区和目标内容", async ({ page }) => {
-  await page.goto("/b4-workspace?panel=students#rc-profile");
+  await page.goto("/b4-workspace?semesterId=" + TEST_FIXTURE.semester.id + "&panel=students#rc-profile");
   for (const [group, link, target] of [
     ["学生", "学情与证据", "rc-profile"],
     ["班级", "教学政策", "rc-policy"],
@@ -140,8 +140,8 @@ test("合并后的业务入口保留工作台分区和目标内容", async ({ pa
     ["客户", "反馈审核", "rc-feedback"],
     ["设置", "运行与授权", "rc-operations"],
   ]) {
-    await page.getByRole("button", { name: group, exact: true }).click();
-    await page.getByRole("link", { name: link, exact: true }).click();
+    await page.locator(".command-rail").getByRole("button", { name: group, exact: true }).click();
+    await page.locator(".command-flyout").getByRole("link", { name: link, exact: true }).click();
     await expect(page.locator("#" + target)).toBeVisible();
     if (target === "rc-relationship") await expect(page.locator("#" + target)).toHaveAttribute("open", "");
   }

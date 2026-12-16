@@ -199,7 +199,14 @@ export function B4ReadOnlyWorkspace() {
         setClasses(clsList);
         setLoadedSemesterId(semesterId);
         setStudents(stuList);
-        const resolvedClassId = clsList.find((c) => c.id === classId)?.id ?? clsList[0]?.id ?? "";
+        // Preserve an explicit empty class. Without a class, prefer the student's
+        // membership, then the first populated class in the semester.
+        const memberClass = stuList.find(s => s.id === studentId)?.classId;
+        const populated = new Set(stuList.map(s => s.classId));
+        const resolvedClassId = clsList.find(c => c.id === classId)?.id
+          ?? clsList.find(c => c.id === memberClass)?.id
+          ?? clsList.find(c => populated.has(c.id))?.id
+          ?? clsList[0]?.id ?? "";
         setClassId(resolvedClassId);
         const matchingStu =
           stuList.find((s) => s.id === studentId && (!resolvedClassId || s.classId === resolvedClassId)) ??

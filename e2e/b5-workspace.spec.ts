@@ -106,21 +106,31 @@ test("B5 学校考试事实独立录入并投影到外部属性", async ({page,r
   await confirm(page);
   await expect(school.locator("summary").filter({hasText:"2026-12-01 · 化学 · 月考"})).toBeVisible();
   // Rule activation must be an explicit teacher confirmation; never infer a rule from the new facts.
-  await page.getByText("注册候选规则（可编辑 JSON）",{exact:true}).click();
-  await page.getByRole("button",{name:"注册候选规则",exact:true}).click();
-  await confirm(page);
-  const ruleSelect=page.getByLabel("已注册规则");
-  await expect(ruleSelect.locator("option").filter({hasText:"teacher-calibration-candidate-1"})).toHaveCount(1);
-  await ruleSelect.selectOption({label:"teacher-calibration-candidate-1"});
-  await page.getByRole("button",{name:"教师确认激活此版本"}).click();
-  await confirm(page);
-  await expect(page.getByText("当前全局规则：teacher-calibration-candidate-1。",{exact:false})).toBeVisible();
+  const internal = process.env.STUDENT_TRACK_INTERNAL_CALIBRATION === "1";
+  if (internal) {
+    await page.getByText("注册候选规则（可编辑 JSON）",{exact:true}).click();
+    await page.getByRole("button",{name:"注册候选规则",exact:true}).click();
+    await confirm(page);
+    const ruleSelect=page.getByLabel("已注册规则");
+    await expect(ruleSelect.locator("option").filter({hasText:"teacher-calibration-candidate-1"})).toHaveCount(1);
+    await ruleSelect.selectOption({label:"teacher-calibration-candidate-1"});
+    await page.getByRole("button",{name:"教师确认激活此版本"}).click();
+    await confirm(page);
+    await expect(page.getByText("当前全局规则：teacher-calibration-candidate-1。",{exact:false})).toBeVisible();
+  } else {
+    await expect(page.getByText("注册候选规则（可编辑 JSON）",{exact:true})).toHaveCount(0);
+  }
   const res=await request.get(`/api/b4/assessments?semesterId=${TEST_FIXTURE.semester.id}&studentId=${TEST_FIXTURE.students[0].id}`);
   expect(res.ok()).toBe(true);
   const data=await res.json();
   const external=data.effective.dimensions.find((d:{key:string})=>d.key==="external");
-  expect(external.status).toBe("published");
-  expect(external.score).toBeCloseTo(0.1+(99-0.1)*90/99,8);
+  if (internal) {
+    expect(external.status).toBe("published");
+    expect(external.score).toBeCloseTo(0.1+(99-0.1)*90/99,8);
+  } else {
+    expect(data.effective.ruleVersion).toBeNull();
+    expect(external).toMatchObject({status:"unknown",score:null});
+  }
   expect(data.evidence.exams[0]).toMatchObject({rank:10,participantCount:100,rawScore:80});
 });
 
