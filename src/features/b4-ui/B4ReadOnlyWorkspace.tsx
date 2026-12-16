@@ -59,11 +59,12 @@ export function B4ReadOnlyWorkspace() {
       const panel=next.searchParams.get("panel");
       if(panel)current.searchParams.set("panel",panel);
       else current.searchParams.delete("panel");
-      window.history.pushState(null,"",current);
+      if (current.href !== location.href) window.history.pushState(null,"",current.href);
       sync();
       window.dispatchEvent(new Event("st-scope-change"));
       requestAnimationFrame(()=>{
         const target=document.getElementById(current.hash.slice(1));
+        if(target instanceof HTMLDetailsElement) target.open = true;
         if(target)target.scrollIntoView({block:"start"});
         else document.getElementById("main-content")?.scrollTo(0,0);
       });
@@ -371,7 +372,7 @@ export function B4ReadOnlyWorkspace() {
       if(value) url.searchParams.set(key,value);
       else url.searchParams.delete(key);
     }
-    if(url.href !== window.location.href) window.history.replaceState(window.history.state,"",url);
+    if(url.href !== window.location.href) window.history.replaceState(null,"",url.href);
     window.dispatchEvent(new Event("st-scope-change"));
     if(!url.hash) return;
     const scroll = () => {
