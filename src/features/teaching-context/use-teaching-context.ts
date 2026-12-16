@@ -19,6 +19,7 @@ function writeContext(context: TeachingContext) {
   const url = applyTeachingContext(new URL(window.location.href), context);
   window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
   writeStoredTeachingContext(window.sessionStorage, context);
+  queueMicrotask(() => window.dispatchEvent(new Event("st-scope-change")));
 }
 export function useTeachingContext(initial: Partial<TeachingContext> = {}) {
   const initialRef = useRef(initial);

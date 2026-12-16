@@ -1,144 +1,362 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { usePathname } from "next/navigation";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppIcon } from "@/components/AppIcon";
-import { IconButton } from "@/components/ui";
-import { applyTeachingContext, readStoredTeachingContext } from "@/features/teaching-context/url-context";
 import { useWeComAccess } from "@/features/useWeComAccess";
-import {
-  getProductCapabilities,
-  type ProductCapabilities,
-  type ProductCapability,
-} from "@/lib/product-edition";
+import { getProductCapabilities, type ProductCapability } from "@/lib/product-edition";
+import { CommandProvider, useCommand } from "@/features/dashboard/CommandContext";
+import { CommandBars, CommandOutliner } from "@/features/dashboard/CommandBars";
+import "./CommandShell.css";
 
-type NavigationItem = {
-  href: string;
-  label: string;
-  icon: Parameters<typeof AppIcon>[0]["name"];
-  context?: "semester" | "full";
-  capability?: ProductCapability;
-};
-
-const baseGroups: Array<{ label: string; items: NavigationItem[] }> = [
-  { label: "概览", items: [
-    { href: "/", label: "学生仪表", icon: "dashboard", context: "semester" },
-    { href: "/dashboard/classes", label: "班级仪表", icon: "courses", context: "semester" },
-  ] },
-  { label: "教学工作", items: [
-    { href: "/step-inbox", label: "STEP 接收台", icon: "audio" },
-    { href: "/feedback", label: "课后工作台", icon: "feedback", context: "full" },
-    { href: "/quick-score", label: "手动评分", icon: "score", context: "full" },
-    { href: "/diarize", label: "录音转写", icon: "audio", capability: "audioTranscription" },
-  ] },
-  { label: "学生与课程", items: [
-    { href: "/students", label: "学生档案", icon: "students", context: "semester" },
-    { href: "/semesters", label: "学期 / 课次", icon: "courses" },
-  ] },
-  { label: "报告与数据", items: [
-    { href: "/questions", label: "题库", icon: "entry" },
-    { href: "/daily-report", label: "教学总结", icon: "report", context: "full" },
-    { href: "/history", label: "反馈历史", icon: "history" },
-    { href: "/export", label: "数据导出", icon: "export" },
-  ] },
-  { label: "系统", items: [{ href: "/system/configuration", label: "系统中心", icon: "system" }] },
+type Item = [string, string, ProductCapability?];
+const groups: { label: string; icon: string; items: Item[] }[] = [
+  { label: "首页", icon: "dashboard", items: [["收藏报表", "/"]] },
+  {
+    label: "学生",
+    icon: "students",
+    items: [
+      ["学生仪表", "/dashboard/students"],
+      ["学生档案", "/students"],
+      ["学生与 POP", "/b4-workspace#b5-pop"],
+    ],
+  },
+  {
+    label: "班级",
+    icon: "courses",
+    items: [
+      ["班级仪表", "/dashboard/classes"],
+      ["学期 / 课次", "/semesters"],
+      ["班级与课堂", "/b4-workspace#b5-class-overview"],
+    ],
+  },
+  {
+    label: "教学",
+    icon: "report",
+    items: [
+      ["教学工作台", "/b4-workspace"],
+      ["智能备课", "/b4-workspace#lesson-prep"],
+      ["STEP 接收台", "/step-inbox"],
+      ["课后工作台", "/feedback"],
+      ["手动评分", "/quick-score"],
+      ["录音转写", "/diarize", "audioTranscription"],
+      ["教学总结", "/daily-report"],
+      ["教学报表", "/report"],
+    ],
+  },
+  {
+    label: "题库",
+    icon: "entry",
+    items: [
+      ["试卷与作答", "/questions"],
+      ["题库维护", "/questions/library"],
+    ],
+  },
+  {
+    label: "客户",
+    icon: "feedback",
+    items: [
+      ["客户与续班", "/b4-workspace#b5-renewal"],
+      ["服务承诺", "/b4-workspace#b5-commitments"],
+      ["反馈历史", "/history"],
+      ["企微家校", "/wecom", "wecomIntegration"],
+    ],
+  },
+  {
+    label: "设置",
+    icon: "system",
+    items: [
+      ["系统中心", "/system/configuration"],
+      ["数据导出", "/export"],
+    ],
+  },
 ];
 
-function isActive(pathname: string, href: string) {
-  if (href === "/") return pathname === "/";
-  if (href.startsWith("/system")) return pathname.startsWith("/system");
-  return pathname.startsWith(href);
-}
-
-function getNavigationGroups(wecomEnabled: boolean, capabilities: ProductCapabilities) {
-  if (capabilities.wecomIntegration && !wecomEnabled) return baseGroups;
-  return [
-    ...baseGroups.slice(0, 4),
-    { label: "家校工具", items: [{ href: "/wecom", label: "企微家校", icon: "wecom" as const, capability: "wecomIntegration" as const }] },
-    ...baseGroups.slice(4),
-  ];
-}
-
-function Navigation({ pathname, wecomEnabled, capabilities, onNavigate }: { pathname: string; wecomEnabled: boolean; capabilities: ProductCapabilities; onNavigate?: () => void }) {
-  const router = useRouter();
-  const groups = getNavigationGroups(wecomEnabled, capabilities);
-
-  function navigateWithContext(event: React.MouseEvent<HTMLAnchorElement>, item: NavigationItem) {
-    onNavigate?.();
-    if (!item.context) return;
-    const context = readStoredTeachingContext(window.sessionStorage);
-    if (!context) return;
-    event.preventDefault();
-    const url = applyTeachingContext(new URL(item.href, window.location.origin), context);
-    if (item.context === "semester") {
-      url.searchParams.delete("class");
-      url.searchParams.delete("sessionCode");
-    }
-    router.push(`${url.pathname}${url.search}`);
+function Frame({ children }: { children: ReactNode }) {
+  const path = usePathname();
+  const { semesterId, scope } = useCommand();
+  const [density, setDensity] = useState("标准");
+  const [focusMode, setFocusMode] = useState(false);
+  const [search, setSearch] = useState("");
+  const finder = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    try {
+      const d = localStorage.getItem("st-density");
+      if (d && ["紧凑", "标准", "舒适"].includes(d)) setDensity(d);
+    } catch {}
+  }, []);
+  function cycleDensity() {
+    const d = density === "紧凑" ? "标准" : density === "标准" ? "舒适" : "紧凑";
+    setDensity(d);
+    try {
+      localStorage.setItem("st-density", d);
+    } catch {}
   }
-
+  const [menu, setMenu] = useState("");
+  const [mobile, setMobile] = useState(false);
+  const [closed, setClosed] = useState(false);
+  const [peek, setPeek] = useState(false);
+  const rail = useRef<HTMLElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const { enabled } = useWeComAccess();
+  const capabilities = getProductCapabilities();
+  const activePath =
+    path === "/b4-workspace"
+      ? ((
+          {
+            students: "/b4-workspace#b5-pop",
+            classes: "/b4-workspace#b5-class-overview",
+            business: "/b4-workspace#b5-renewal",
+          } as Record<string, string>
+        )[scope?.panel ?? ""] ?? path)
+      : path;
+  const active = groups
+    .flatMap((g) => g.items)
+    .filter(
+      ([, url]) =>
+        activePath === url ||
+        path.startsWith(url + "/") ||
+        (path.startsWith("/system/") && url === "/system/configuration"),
+    )
+    .sort((a, b) => b[1].length - a[1].length)[0];
+  function dismiss() {
+    setMenu("");
+    setMobile(false);
+    setPeek(false);
+    finder.current?.close();
+  }
+  useEffect(() => {
+    dismiss();
+    document.getElementById("main-content")?.scrollTo(0, 0);
+  }, [path]);
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "k" &&
+        !document.querySelector("dialog[open],[aria-modal=true]")
+      ) {
+        e.preventDefault();
+        setSearch("");
+        finder.current?.showModal();
+        finder.current?.querySelector("input")?.focus();
+        return;
+      }
+      if (document.querySelector("dialog[open]")) return;
+      if (e.key === "Escape") {
+        if (!menu && !mobile && !peek) setFocusMode(false);
+        if (mobile) trigger.current?.focus();
+        else rail.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
+        dismiss();
+      }
+    }
+    function outside(e: PointerEvent) {
+      if (!rail.current?.contains(e.target as Node)) setMenu("");
+    }
+    document.addEventListener("keydown", key);
+    document.addEventListener("pointerdown", outside);
+    return () => {
+      document.removeEventListener("keydown", key);
+      document.removeEventListener("pointerdown", outside);
+    };
+  }, [mobile, menu, peek]);
+  function target(href: string) {
+    const [url, hash] = href.split("#");
+    if (
+      !semesterId ||
+      ![
+        "/",
+        "/dashboard/students",
+        "/dashboard/classes",
+        "/students",
+        "/feedback",
+        "/questions",
+        "/quick-score",
+        "/daily-report",
+        "/b4-workspace",
+      ].includes(url)
+    )
+      return href;
+    const params = new URLSearchParams({ semesterId });
+    if (url === "/b4-workspace") {
+      const panel =
+        hash === "b5-pop"
+          ? "students"
+          : hash === "b5-renewal" || hash === "b5-commitments"
+            ? "business"
+            : hash === "b5-class-overview"
+              ? "classes"
+              : "teaching";
+      params.set("panel", panel);
+    }
+    if (scope && ["/feedback", "/quick-score", "/daily-report", "/b4-workspace"].includes(url)) {
+      if (scope.classId) params.set("classId", scope.classId);
+      if (scope.className) params.set("class", scope.className);
+      if (scope.sessionCode) params.set("sessionCode", scope.sessionCode);
+      if (scope.studentId && url === "/b4-workspace") params.set("studentId", scope.studentId);
+    }
+    return url + "?" + params + (hash ? "#" + hash : "");
+  }
+  function links(items: Item[]) {
+    return items.map(([label, url, cap]) => {
+      if (cap === "wecomIntegration" && capabilities[cap] && !enabled) return null;
+      if (cap && !capabilities[cap])
+        return (
+          <span className="app-nav__disabled" aria-disabled="true" key={url}>
+            {label} <small>Full 版功能</small>
+          </span>
+        );
+      return (
+        <Link
+          key={url}
+          prefetch={false}
+          href={target(url)}
+          aria-current={active?.[1] === url ? "page" : undefined}
+          onClick={dismiss}
+        >
+          {label}
+        </Link>
+      );
+    });
+  }
   return (
-    <>
-      <div className="app-brand" aria-label="Student Track">
-        <span className="app-brand__mark" aria-hidden="true">ST</span>
-        <div><strong>Student Track</strong><small>化学学生追踪系统</small></div>
+    <div
+      data-density={density}
+      className={`command-shell ${focusMode ? "is-focus" : ""} ${closed ? "is-closed" : ""} ${peek ? "is-peeking" : ""} ${path === "/" ? "is-home" : ""}`}
+    >
+      <a className="app-skip-link" href="#main-content">
+        跳到主要内容
+      </a>
+      <div className="app-mobile-bar">
+        <button ref={trigger} aria-label="打开导航" onClick={() => setMobile(true)}>
+          <AppIcon name="menu" />
+        </button>
+        <strong>{active?.[0] ?? "Student Track"}</strong>
+        <button onClick={() => setPeek(!peek)} aria-expanded={peek}>
+          简表
+        </button>
       </div>
-      <nav className="app-nav" aria-label="主导航">
-        {groups.map((group) => (
-          <div key={group.label} className="app-nav__group">
-            <p>{group.label}</p>
-            {group.items.map((item) => {
-              const active = isActive(pathname, item.href);
-              if (item.capability && !capabilities[item.capability]) {
-                return <span key={item.href} className="app-nav__disabled" aria-disabled="true"><AppIcon name={item.icon} /><span>{item.label}</span><small>Full 版功能</small></span>;
-              }
-              return <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={active ? "is-active" : ""} onClick={(event) => navigateWithContext(event, item)}><AppIcon name={item.icon} />{item.label}</Link>;
+      <CommandBars
+        density={density}
+        cycleDensity={cycleDensity}
+        openFinder={() => {
+          setSearch("");
+          finder.current?.showModal();
+          finder.current?.querySelector("input")?.focus();
+        }}
+        toggleFocus={() => setFocusMode((v) => !v)}
+        focusMode={focusMode}
+      />
+      <dialog className="command-inspector command-finder" ref={finder} aria-label="快速打开业务页面">
+        <div>
+          <header>
+            <input
+              placeholder="搜索页面或工具"
+              aria-label="搜索页面或工具"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") finder.current?.querySelector<HTMLAnchorElement>("section a")?.click();
+              }}
+            />
+            <button onClick={() => finder.current?.close()}>关闭</button>
+          </header>
+          <section>
+            {groups.map((g) => {
+              const matches = g.items.filter(([label]) =>
+                (g.label + label).toLowerCase().includes(search.toLowerCase().trim()),
+              );
+              return matches.length ? (
+                <div key={g.label}>
+                  <strong>{g.label}</strong>
+                  {links(matches)}
+                </div>
+              ) : null;
             })}
+          </section>
+        </div>
+      </dialog>
+      <nav ref={rail} className="command-rail" aria-label="主导航">
+        {groups.map(({ label, icon, items }) => (
+          <div className="command-group" key={label}>
+            {label === "首页" ? (
+              <Link href={target("/")} aria-current={path === "/" ? "page" : undefined} onClick={dismiss}>
+                <AppIcon name={icon} />
+                {label}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                aria-expanded={menu === label}
+                className={items.includes(active) ? "current" : ""}
+                onClick={() => setMenu(menu === label ? "" : label)}
+              >
+                <AppIcon name={icon} />
+                {label}
+              </button>
+            )}
+            {menu === label && (
+              <div className="command-flyout">
+                <strong>{label}</strong>
+                {links(items)}
+                {label === "设置" && (
+                  <a href="https://github.com/theodontino/student-track" target="_blank" rel="noreferrer">
+                    源代码 · Apache-2.0
+                  </a>
+                )}
+              </div>
+            )}
           </div>
         ))}
       </nav>
-      <div className="app-sidebar__footer">
-        <span>工作状态保留在当前标签页</span>
-        <span>本机单教师工作区</span>
-        <a href="https://github.com/theodontino/student-track" target="_blank" rel="noreferrer">源代码 · Apache-2.0</a>
+      {mobile && (
+        <div
+          className="app-drawer-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) dismiss();
+          }}
+        >
+          <aside className="app-drawer" role="dialog" aria-modal="true" aria-label="主导航抽屉">
+            <button autoFocus aria-label="关闭导航" onClick={dismiss}>
+              <AppIcon name="close" width="20" />
+            </button>
+            <nav className="app-nav" aria-label="主导航">
+              {groups.map((g) => (
+                <div className="app-nav__group" key={g.label}>
+                  <p>{g.label}</p>
+                  {links(g.items)}
+                </div>
+              ))}
+            </nav>
+          </aside>
+        </div>
+      )}
+      <main id="main-content" tabIndex={-1}>
+        <div key={path} className="command-page">
+          {children}
+        </div>
+      </main>
+      <div className="command-side">
+        <button
+          className="command-toggle"
+          aria-label={closed ? "展开右侧简表" : "收起右侧简表"}
+          onClick={() => {
+            if (peek) setPeek(false);
+            else setClosed(!closed);
+          }}
+        >
+          {closed && !peek ? "«" : "»"}
+        </button>
+        {(!closed || peek) && <CommandOutliner />}
       </div>
-    </>
+    </div>
   );
 }
-
-export default function AppShell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
-  const [open, setOpen] = useState(false);
-  const { enabled: wecomEnabled } = useWeComAccess();
-  const capabilities = getProductCapabilities();
-  const groups = useMemo(() => getNavigationGroups(wecomEnabled, capabilities), [capabilities, wecomEnabled]);
-  const currentLabel = useMemo(() => groups.flatMap((group) => group.items).find((item) => isActive(pathname, item.href))?.label ?? "Student Track", [groups, pathname]);
-
-  useEffect(() => setOpen(false), [pathname]);
-  useEffect(() => {
-    if (!open) return;
-    const previous = document.activeElement as HTMLElement | null;
-    document.body.style.overflow = "hidden";
-    const handleKey = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
-    document.addEventListener("keydown", handleKey);
-    return () => {
-      document.body.style.overflow = "";
-      document.removeEventListener("keydown", handleKey);
-      previous?.focus();
-    };
-  }, [open]);
-
+export default function AppShell({ children }: { children: ReactNode }) {
   return (
-    <div className="app-shell">
-      <a className="app-skip-link" href="#main-content">跳到主要内容</a>
-      <aside className="app-sidebar"><Navigation pathname={pathname} wecomEnabled={wecomEnabled} capabilities={capabilities} /></aside>
-      <div className="app-mobile-bar">
-        <IconButton label="打开导航" onClick={() => setOpen(true)}><AppIcon name="menu" /></IconButton>
-        <div><small>Student Track</small><strong>{currentLabel}</strong></div>
-      </div>
-      {open && <div className="app-drawer-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}><aside className="app-drawer" role="dialog" aria-modal="true" aria-label="主导航抽屉"><IconButton autoFocus label="关闭导航" className="app-drawer__close" onClick={() => setOpen(false)}><AppIcon name="close" /></IconButton><Navigation pathname={pathname} wecomEnabled={wecomEnabled} capabilities={capabilities} onNavigate={() => setOpen(false)} /></aside></div>}
-      <main id="main-content" className="app-content" tabIndex={-1}><div key={pathname} className="app-route-frame">{children}</div></main>
-    </div>
+    <CommandProvider>
+      <Frame>{children}</Frame>
+    </CommandProvider>
   );
 }

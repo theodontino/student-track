@@ -194,7 +194,8 @@ function Commitments({ ledger, studentId, stage }: { ledger: Ledger; studentId: 
 export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Scope) {
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [assessments, setAssessments] = useState<AssessmentData | null>(null);
-  const [batches, setBatches] = useState<Batch[]>([]);
+  const [batches, setBatches] = useState<Batch[] | null>(null);
+  const [failedPanels, setFailedPanels] = useState<string[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -205,15 +206,21 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
     let live = true;
     if (!semesterId || !studentId) return;
     const query = new URLSearchParams({ semesterId, studentId });
-    Promise.all([
+    Promise.allSettled([
       requestJson<Ledger>("/api/b4/ledgers?" + query),
       requestJson<AssessmentData>("/api/b4/assessments?" + query),
       requestJson<{ batches: Batch[] }>("/api/b4/approvals"),
     ]).then(([l,a,b]) => {
       if (!live) return;
-      setLedger(l); setAssessments(a); setBatches(b.batches); setLoadedScope(scopeKey);
-    }).catch((err: unknown) => {
-      if (live) setMessage(err instanceof Error ? err.message : "读取正式业务数据失败");
+      setLedger(l.status === "fulfilled" ? l.value : null);
+      setAssessments(a.status === "fulfilled" ? a.value : null);
+      setBatches(b.status === "fulfilled" ? b.value.batches : null);
+      setFailedPanels([
+        ...(l.status === "rejected" ? ["账本"] : []),
+        ...(a.status === "rejected" ? ["评价"] : []),
+        ...(b.status === "rejected" ? ["审批"] : []),
+      ]);
+      setLoadedScope(scopeKey);
     });
     return () => { live = false; };
   }, [semesterId, studentId, refresh, scopeKey]);
@@ -241,8 +248,11 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
   if (!studentId || !semesterId) return <p className="text-xs">请选择学生以查看正式账本。</p>;
   return <div className="space-y-3" data-testid="b5-ledger-approval-panels">
     <p role="status" className="text-xs">{message}</p>
-    {loadedScope === scopeKey && ledger && <div className="grid gap-3 md:grid-cols-2">
-      <section className={panel}>
+    {failedPanels.length > 0 && <p role="alert" className="text-sm">
+      {failedPanels.join("、")}读取失败。<button className="underline" onClick={()=>setRefresh(n=>n+1)}>重新读取业务数据</button>
+    </p>}
+    {loadedScope === scopeKey && <div className="grid gap-3 md:grid-cols-2">
+      {ledger && <><section className={panel} id="b5-credit">
         <h3 className="text-sm font-semibold">Credit 与元素分正式账本</h3>
         <p>当前 Credit：{ledger.credit.current?.toFixed(1) ?? "未知"} · 逾期欠账：{ledger.credit.overdueDebt ?? "未知"} · 按时履约率：{ledger.credit.onTimeRate === null ? "未知" : (100 * ledger.credit.onTimeRate).toFixed(0) + "%"}</p>
         <p>已确认履约 {ledger.credit.current === null ? "未知" : ledger.credit.fulfilledCount} · 历史逾期 {ledger.credit.current === null ? "未知" : ledger.credit.overdueHistoryCount} · 半衰期 {ledger.credit.halfLifeDays ?? "未知"} 天</p>
@@ -266,8 +276,8 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
           </div>)}
         </details>
       </section>
-      <Commitments ledger={ledger} studentId={studentId} stage={stage}/>
-      <section className={panel}>
+      <Commitments ledger={ledger} studentId={studentId} stage={stage}/></>}
+      {assessments && <section className={panel}>
         <h3 className="text-sm font-semibold">正式六维评价</h3>
         <p>规则版本：{assessments?.effective.ruleVersion ?? "未启用"}</p>
         {assessments?.effective.dimensions.map(d => <p key={d.key}>{d.label}：{displayDimensionScore(d)} · {states[d.status] ?? d.status}{d.explanation && <span className="block opacity-75">{d.explanation}</span>}</p>)}
@@ -295,12 +305,12 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
             <label>撤销原因<input name="reason" required className="w-full rounded border px-2 py-1"/></label><button className={button}>撤销评价</button>
           </form>}
         </details>)}
-      </section>
+      </section>}
       {assessments && <B5ConfirmedEvidencePanel facts={assessments.evidence} rules={assessments.rules}
         activeVersion={assessments.effective.ruleVersion} semesterId={semesterId} studentId={studentId} classId={classId} stage={stage}/>}
       <B5BusinessPanels key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} stage={stage} refresh={refresh}/>
-      <ElementResetPanel key={classId} classId={classId} stage={stage}/>
-      <section className={panel} id="b5-approvals">
+      {ledger && <ElementResetPanel key={classId} classId={classId} stage={stage}/>}
+      {batches && <section className={panel} id="b5-approvals">
         <h3 className="text-sm font-semibold">冻结教师审批批次与执行门禁</h3>
         {batches.length === 0 && <p>当前暂无冻结审批批次。</p>}
         {batches.map(b => <details className={row} key={b.id}>
@@ -319,7 +329,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
           </div>}
           {b.executionResultJson && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all">{b.executionResultJson}</pre>}
         </details>)}
-      </section>
+      </section>}
     </div>}
     {pending && loadedScope === scopeKey && <Confirmation pending={pending} close={() => setPending(null)} submit={secret => void submit(secret)}/>}
   </div>;
@@ -335,7 +345,7 @@ function ElementResetPanel({classId,stage}:{classId:string;stage:PostAction}) {
   const [busy,setBusy]=useState(false);
   const [mode,setMode]=useState<"manual_confirm"|"preauthorized_auto">("manual_confirm");
   const timezone=Intl.DateTimeFormat().resolvedOptions().timeZone;
-  return <section className={panel}>
+  return <section className={panel} id="b5-reset">
     <h3 className="text-sm font-semibold">元素分双节点清算</h3>
     <p>先由服务端核对当前在籍名单及既有流水，再冻结为教师审批批次。按实际入账时间结转，保留原始流水。预授权仅允许执行被冻结的节点，不代表已设置自动定时任务。</p>
     <details>

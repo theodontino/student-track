@@ -5,6 +5,7 @@ export interface SemesterSummary { id: string; name: string; startDate?: string;
 
 export type SessionPurpose = "all" | "classroom";
 export interface SessionSummary {
+  classId?: string | null;
   id?: string;
   code: string;
   date: string;

@@ -23,7 +23,7 @@ function accumulate(map:Map<string,TagCount>,annotations:A[],dimension:string){
   }
   return tags;
 }
-export async function readPaperCatalog(raw:unknown,offset:number){
+async function collectPaperCatalog(raw:unknown){
   const scope=PaperCatalogFilterSchema.parse(raw);
   const now=new Date(),since=new Date(+now-30*86400000);
   const [questions,submittedResponses,actualUsage,pending,paperKeys,paperRevisions,materials]=await Promise.all([
@@ -92,6 +92,15 @@ export async function readPaperCatalog(raw:unknown,offset:number){
   summary.knowledge=[...knowledge.values()].sort(byTag);
   summary.capability=[...capability.values()].sort(byTag);
   summary.coverage=[...coverage.values()].sort((a,b)=>b.count-a.count||a.knowledge.localeCompare(b.knowledge,"zh-CN")||a.capability.localeCompare(b.capability,"zh-CN"));
+  return {summary,scope,matching};
+}
+
+// The dashboard needs the same current-version checks without loading a page of question bodies.
+export async function readPaperCatalogSummary(){
+  return (await collectPaperCatalog({})).summary;
+}
+export async function readPaperCatalog(raw:unknown,offset:number){
+  const {summary,scope,matching}=await collectPaperCatalog(raw);
   const skip=Number.isSafeInteger(offset)&&offset>=0?offset:0;
   const page=matching.slice(skip,skip+30),ids=page.map(x=>x.id);
   const [list,responses,usage]=await Promise.all([

@@ -57,7 +57,7 @@ test.describe("v0.19.1 dashboard risk separation", () => {
       ] }),
     }));
 
-    await page.goto("/");
+    await page.goto("/dashboard/students");
     const warning = page.locator(".dashboard-risk-section--warning");
     const attention = page.locator(".dashboard-student-attention .dashboard-risk-section--attention");
     const attendance = page.locator(".dashboard-risk-section--attendance");
@@ -116,7 +116,7 @@ test.describe("v0.19.1 dashboard risk separation", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.goto("/");
+    await page.goto("/dashboard/students");
     const columns = page.locator(".dashboard-attention-column");
     await expect(columns).toHaveCount(3);
     const boxes = await Promise.all([0, 1, 2].map((index) => columns.nth(index).boundingBox()));

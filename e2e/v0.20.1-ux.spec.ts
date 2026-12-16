@@ -3,12 +3,12 @@ import { TEST_FIXTURE } from "../scripts/test-fixture-data";
 
 test.describe.serial("v0.20.1 interaction polish", () => {
   test("dashboard exposes separate danger, apricot attention, and blue attendance glow surfaces", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/dashboard/students");
     await expect(page.locator('[data-glow-tone="danger"]')).toBeVisible();
     await expect(page.locator('.dashboard-student-attention[data-glow-tone="attention"]')).toBeVisible();
     await expect(page.locator('[data-glow-tone="attendance"]')).toBeVisible();
     const attention = page.locator('.dashboard-student-attention[data-glow-tone="attention"]');
-    await attention.hover({ position: { x: 4, y: 4 } });
+    await attention.hover({ position: { x: 20, y: 5 } });
     await expect.poll(() => attention.evaluate((element) => (element as HTMLElement).style.getPropertyValue("--glow-border-strength"))).not.toBe("18%");
   });
 
@@ -261,7 +261,9 @@ test.describe.serial("v0.20.1 interaction polish", () => {
   test("third-party notice gates the handoff workspace and navigation entry", async ({ page }) => {
     await page.goto("/wecom");
     await expect(page.getByText("该工作区尚未在本机启用")).toBeVisible();
+    await page.locator(".command-rail").getByRole("button",{name:"客户",exact:true}).click();
     await expect(page.getByRole("link", { name: "企微家校", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await expect(page.getByText("WeComCatch 手动同步")).toHaveCount(0);
 
     await page.getByRole("button", { name: "阅读第三方工具使用须知" }).click();
@@ -275,10 +277,14 @@ test.describe.serial("v0.20.1 interaction polish", () => {
     await accept.click();
 
     await expect(page).toHaveURL(/\/wecom$/);
+    await page.locator(".command-rail").getByRole("button",{name:"客户",exact:true}).click();
     await expect(page.getByRole("link", { name: "企微家校", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
     await expect(page.getByRole("tab", { name: "接收与诊断" })).toBeVisible();
     await expect(page.getByRole("tab", { name: "教师复核与入库" })).toBeVisible();
     await page.reload();
+    await page.locator(".command-rail").getByRole("button",{name:"客户",exact:true}).click();
     await expect(page.getByRole("link", { name: "企微家校", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
   });
 });

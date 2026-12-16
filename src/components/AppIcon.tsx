@@ -1,6 +1,12 @@
 import type { SVGProps } from "react";
 
 const paths: Record<string, string> = {
+  tag: "M3 3h8l10 10-8 8L3 11zM7 7h1",
+  density: "M3 5h18M3 12h18M3 19h18M7 3v4m10 3v4M9 17v4",
+  alert: "M12 3 2 21h20L12 3Zm0 6v5m0 3v.3",
+  check: "m4 12 5 5L20 6",
+  eye: "M2 12Q12 -3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  agent: "M5 7h14v13H5zM12 3v4M9 12v1m6-1v1M9 17h6M2 11v5m20-5v5",
   dashboard: "M3 3h7v7H3V3Zm11 0h7v4h-7V3ZM3 14h7v7H3v-7Zm11-3h7v10h-7V11Z",
   feedback: "M4 4h16v12H8l-4 4V4Zm4 4h8M8 12h5",
   score: "m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z",

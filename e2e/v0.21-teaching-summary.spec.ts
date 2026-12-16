@@ -109,7 +109,7 @@ test("v0.21 teaching summary keeps facts, AI and observations separate", async (
 
   await page.getByRole("button", { name: "已阅" }).click();
   expect(observationStatus).toBe("read");
-  await page.goto("/");
+  await page.goto("/dashboard/students");
   await expect(page.getByRole("heading", { name: "家校沟通观察" })).toBeVisible();
   await expect(page.getByText("家长关切与课堂表现一致")).toBeVisible();
 

@@ -1,2 +1,5 @@
-import DashboardWorkspace from "@/features/dashboard/DashboardWorkspace";
-export default function StudentDashboardPage() { return <DashboardWorkspace view="student" />; }
+import { CommandHome } from "@/features/dashboard/CommandHome";
+
+export default function HomePage() {
+  return <CommandHome />;
+}

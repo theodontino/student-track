@@ -288,6 +288,7 @@ test.describe("教师纯页面课后验收", () => {
       page.once("dialog", (dialog) => dialog.accept());
       await page.getByRole("button", { name: "归档计划" }).click();
       await expect(page.getByText("已归档，只读")).toBeVisible();
+      await page.locator(".command-rail").getByRole("button",{name:"客户",exact:true}).click();
       await page.getByRole("link", { name: "反馈历史" }).click();
       await page.getByLabel("归档").selectOption("true");
       await expect(page.getByText(outputRequirement)).toBeVisible();

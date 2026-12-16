@@ -134,12 +134,12 @@ export async function reviseRenewalTarget(db:PrismaClient,raw:unknown,actor:Work
       reason:p.reason,confirmedBy:actor.actorId,confirmedAt:new Date()}});
   });
 }
-function latestRenewals<T extends Pick<RenewalRecord,"studentId"|"revision">>(rows:T[]) {
+export function latestRenewals<T extends Pick<RenewalRecord,"studentId"|"revision">>(rows:T[]) {
   const latest=new Map<string,T>();
   for(const r of rows)if(!latest.has(r.studentId)||latest.get(r.studentId)!.revision<r.revision)latest.set(r.studentId,r);
   return [...latest.values()];
 }
-function renewalTotals(rows:Array<Pick<RenewalRecord,"included"|"paymentStatus"|"intent">>) {
+export function renewalTotals(rows:Array<Pick<RenewalRecord,"included"|"paymentStatus"|"intent">>) {
   const members=rows.filter(r=>r.included),paid=members.filter(r=>r.paymentStatus==="confirmed_paid").length;
   return {eligible:members.length,paid,rate:members.length?paid/members.length:null,
     considering:members.filter(r=>r.intent==="considering").length,intends:members.filter(r=>r.intent==="intends_to_renew").length,

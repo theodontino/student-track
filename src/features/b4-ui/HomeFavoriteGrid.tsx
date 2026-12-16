@@ -8,6 +8,7 @@ import { packTabPlacements, type HomeTab } from "@/lib/b4-ui/home-grid";
 export type HomeFavoriteGridProps = {
   tabs: readonly HomeTab[];
   reportsById: Readonly<Record<string, ReportDefinition>>;
+  hideTabs?: boolean;
   activeTabId?: string;
   liveMetaByReportId?: Readonly<Record<string, { dataFingerprint: string; asOf: number; ruleVersion: string }>>;
   onSelectTab?: (tabId: string) => void;
@@ -19,6 +20,7 @@ export type HomeFavoriteGridProps = {
 export function HomeFavoriteGrid({
   tabs,
   reportsById,
+  hideTabs,
   activeTabId,
   liveMetaByReportId,
   onSelectTab,
@@ -51,7 +53,7 @@ export function HomeFavoriteGrid({
 
   return (
     <section aria-label="首页固定收藏网格" className="space-y-3">
-      <div role="tablist" aria-label="收藏页签" className="flex flex-wrap gap-2">
+      {!hideTabs && <div role="tablist" aria-label="收藏页签" className="flex flex-wrap gap-2">
         {tabs.map((tab) => {
           const selected = tab.tabId === activeTab.tabId;
           return (
@@ -67,7 +69,7 @@ export function HomeFavoriteGrid({
             </button>
           );
         })}
-      </div>
+      </div>}
 
       {!packed.fits ? (
         <div role="alert" className="rounded border border-amber-400 p-3 text-sm">

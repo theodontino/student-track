@@ -56,6 +56,16 @@ export default function QuestionsWorkspace() {
 
   const [classId, setClassId] = useState("");
   const [studentId, setStudentId] = useState("");
+  const [sessionId, setSessionId] = useState("");
+  const [urlReady, setUrlReady] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setSemesterId(params.get("semesterId") || "");
+    setClassId(params.get("classId") || "");
+    setSessionId(params.get("sessionId") || "");
+    setStudentId(params.get("studentId")||"");
+    setUrlReady(true);
+  }, []);
   const [questionId, setQuestionId] = useState("");
   type MatrixFilter = "" | ResponseClassification | "not_assigned" | "not_collected" | "ungraded";
   const [classification, setClassification] = useState<MatrixFilter>("");
@@ -78,10 +88,10 @@ export default function QuestionsWorkspace() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("question_matrix");
 
   useEffect(() => {
-    if (!semesterId && semesters.length > 0) {
+    if (urlReady && !semesterId && semesters.length > 0) {
       setSemesterId(semesters[0].id);
     }
-  }, [semesterId, semesters]);
+  }, [semesterId, semesters, urlReady]);
 
   useEffect(() => {
     let active = true;
@@ -108,16 +118,32 @@ export default function QuestionsWorkspace() {
       .catch(() => setSessions([]));
   }, [semesterId]);
 
+  useEffect(()=>{
+    if(!urlReady)return;
+    const url=new URL(window.location.href);
+    for(const [key,value] of Object.entries({semesterId,classId,sessionId,studentId})){
+      if(value)url.searchParams.set(key,value);
+      else url.searchParams.delete(key);
+    }
+    url.searchParams.delete("class");
+    url.searchParams.delete("sessionCode");
+    if(url.href!==window.location.href){
+      window.history.replaceState(window.history.state,"",url);
+      window.dispatchEvent(new Event("st-scope-change"));
+    }
+  },[urlReady,semesterId,classId,studentId,sessionId]);
+
   const queryString = useMemo(() => {
     const sp = new URLSearchParams();
     if (semesterId) sp.set("semesterId", semesterId);
     if (classId) sp.set("classIds", classId);
+    if (sessionId) sp.set("sessionIds", sessionId);
     if (studentId) sp.set("studentIds", studentId);
     if (questionId) sp.set("questionIds", questionId);
     if (classification) sp.set("classifications", classification);
     if (versionMode !== "all") sp.set("questionVersionMode", versionMode);
     return sp.toString();
-  }, [semesterId, classId, studentId, questionId, classification, versionMode]);
+  }, [semesterId, classId, sessionId, studentId, questionId, classification, versionMode]);
 
   const requestId = useRef(0);
   const loadMatrix = useCallback(async () => {
@@ -139,8 +165,8 @@ export default function QuestionsWorkspace() {
   }, [queryString]);
 
   useEffect(() => {
-    void loadMatrix();
-  }, [loadMatrix]);
+    if (urlReady) void loadMatrix();
+  }, [loadMatrix, urlReady]);
 
   async function handleCreateSelection() {
     if (!matrix) return;
@@ -158,6 +184,7 @@ export default function QuestionsWorkspace() {
           filters: {
             semesterId: semesterId || undefined,
             classIds: classId ? [classId] : [],
+            sessionIds: sessionId ? [sessionId] : [],
             studentIds: studentId ? [studentId] : [],
             questionIds: questionId ? [questionId] : [],
             classifications: classification ? [classification] : [],
@@ -187,6 +214,7 @@ export default function QuestionsWorkspace() {
   }
 
   function resetFilters() {
+    setSessionId("");
     setClassId("");
     setStudentId("");
     setQuestionId("");
@@ -260,14 +288,19 @@ export default function QuestionsWorkspace() {
 
       <Card className="p-4">
         <FilterBar className="flex flex-wrap items-center gap-2">
-          <Select value={semesterId} onChange={(e) => { setSemesterId(e.target.value); setClassId(""); setStudentId(""); }} aria-label="学期范围">
+          <Select value={semesterId} onChange={(e) => { setSemesterId(e.target.value); setClassId(""); setStudentId(""); setSessionId(""); }} aria-label="学期范围">
             <option value="">全部学期</option>
             {semesters.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </Select>
 
-          <Select value={classId} onChange={(e) => setClassId(e.target.value)} aria-label="按班级筛选">
+          <Select value={classId} onChange={(e) => {setClassId(e.target.value);setSessionId("");setStudentId("");}} aria-label="按班级筛选">
             <option value="">全部班级</option>
             {classes.map((c) => <option key={c.id} value={c.id}>{c.name ?? c.code}</option>)}
+          </Select>
+
+          <Select value={sessionId} onChange={(e) => setSessionId(e.target.value)} aria-label="按课次筛选">
+            <option value="">全部课次</option>
+            {sessions.filter((session) => session.id && (!classId || session.classId === classId)).map((session) => <option key={session.id} value={session.id}>{session.displayLabel || session.code}</option>)}
           </Select>
 
           <Select value={studentId} onChange={(e) => setStudentId(e.target.value)} aria-label="按学生筛选">

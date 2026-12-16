@@ -33,13 +33,15 @@ test.describe("Student Track Core edition", () => {
       expect(await emptySemesters.json()).toEqual([]);
 
       await page.goto("/");
-      const sidebar = page.locator(".app-sidebar");
+      const sidebar = page.locator(".command-rail");
       for (const label of ["录音转写", "企微家校"]) {
+        await sidebar.getByRole("button", {name:label==="录音转写"?"教学":"客户",exact:true}).click();
         const item = sidebar.locator('.app-nav__disabled[aria-disabled="true"]', { hasText: label });
         await expect(item).toBeVisible();
         await expect(item.getByText("Full 版功能", { exact: true })).toBeVisible();
         await expect(item.locator("a")).toHaveCount(0);
       }
+      await sidebar.getByRole("button",{name:"教学",exact:true}).click();
       await expect(sidebar.getByRole("link", { name: "手动评分" })).toBeVisible();
 
       await page.setViewportSize({ width: 390, height: 844 });

@@ -1,0 +1,168 @@
+.panel {
+  min-width: 0;
+  color: #dbe6f5;
+  background: #182232;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.heading,
+.managerRow,
+.groupHeader,
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.heading {
+  min-height: 28px;
+  font-size: 13px;
+}
+
+.textButton,
+.controls button,
+.groupHeader {
+  color: inherit;
+  font: inherit;
+}
+
+.textButton,
+.controls button {
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: #a7bbd2;
+  cursor: pointer;
+}
+
+.textButton {
+  text-decoration: underline;
+}
+.textButton:hover,
+.controls button:hover {
+  color: #fff;
+}
+.controls button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.manager {
+  margin: 4px 0 8px;
+  border-top: 1px solid #344359;
+  border-bottom: 1px solid #344359;
+}
+
+.managerRow {
+  min-height: 28px;
+  border-bottom: 1px solid #29384d;
+}
+
+.managerRow:last-child {
+  border-bottom: 0;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.groups {
+  display: grid;
+  gap: 7px;
+}
+
+.group {
+  min-width: 0;
+  overflow: hidden;
+  background: #182232;
+}
+
+.groupHeader {
+  width: 100%;
+  min-height: 27px;
+  border: 0;
+  padding: 4px 7px;
+  background: #243247;
+  text-align: left;
+  cursor: pointer;
+}
+
+.groupHeader:hover {
+  background: #2b3b52;
+}
+.count {
+  color: #a7bbd2;
+  font-variant-numeric: tabular-nums;
+}
+.items {
+  padding: 2px 7px 4px;
+}
+
+.item {
+  align-items: baseline;
+  min-height: 25px;
+  border-bottom: 1px solid #29384d;
+  padding: 4px 0;
+}
+
+.item:last-child {
+  border-bottom: 0;
+}
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.title a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.meta {
+  flex: 0 0 auto;
+  max-width: 48%;
+  color: #a7bbd2;
+  text-align: right;
+}
+.status {
+  color: #f0c879;
+}
+.empty {
+  margin: 0;
+  padding: 5px 0;
+  color: #a7bbd2;
+}
+
+.groupHeader:focus-visible,
+.textButton:focus-visible,
+.controls button:focus-visible,
+.title a:focus-visible {
+  outline: 2px solid #91bdf7;
+  outline-offset: 2px;
+}
+
+.item:has(progress) {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.item progress {
+  width: 100%;
+  height: 6px;
+  appearance: none;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #304158;
+}
+.item progress::-webkit-progress-bar {
+  background: #304158;
+}
+.item progress::-webkit-progress-value {
+  background: #6bb6dd;
+}
+.item progress::-moz-progress-bar {
+  background: #6bb6dd;
+}

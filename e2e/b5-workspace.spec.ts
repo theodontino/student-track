@@ -18,13 +18,14 @@ test("B5 服务端实时收藏与 Outliner 偏好可跨页面刷新",async({page
   await expect(favorite).toBeVisible();
   await expect(page.getByRole("heading",{name:"E2E测试班 实时指标"})).toBeVisible();
   const group=page.locator('[data-outliner-group="agent_tasks"]');
+  const original = await group.getByRole("button").first().getAttribute("aria-expanded");
   await group.getByRole("button").first().click();
-  await expect(group.getByRole("button").first()).toHaveAttribute("aria-expanded","false");
+  await expect(group.getByRole("button").first()).toHaveAttribute("aria-expanded",original === "true" ? "false" : "true");
   await page.reload();
   await expect(favorite).toBeVisible();
   await favorite.click();
   await expect(page.getByRole("heading",{name:"E2E测试班 实时指标"})).toBeVisible();
-  await expect(group.getByRole("button").first()).toHaveAttribute("aria-expanded","false");
+  await expect(group.getByRole("button").first()).toHaveAttribute("aria-expanded",original === "true" ? "false" : "true");
   await page.getByRole("button",{name:"移出本页 E2E测试班 实时指标"}).click();
   await expect(favorite).toHaveCount(0);
 });
@@ -186,4 +187,25 @@ test("RC B 教师评价配置与只读规则回测",async({page,request})=>{
   await expect(panel).toContainText(/输入摘要 [0-9a-f]{64}/);
   await expect(panel.getByRole("columnheader",{name:"实验覆盖/均值"})).toBeVisible();
   await expect(panel.getByRole("button",{name:"导出本机冻结输入与对照结果（含内部学生标识）"})).toBeVisible();
+});
+
+test("报表和账本失败时仍可查看班级并分别重试", async ({ page }) => {
+  const report = "**/api/b4/reports/query";
+  const ledger = "**/api/b4/ledgers?*";
+  for (const path of [report, ledger]) {
+    await page.route(path, route => route.fulfill({ status: 503, json: { error: "暂时不可用" } }));
+  }
+  await page.goto(url + "&panel=classes#b5-class-overview");
+  await expect(page.locator("#b5-class-overview")).toBeVisible();
+  const reportsRetry = page.getByRole("button", { name: "重新读取报表" });
+  const ledgerRetry = page.getByRole("button", { name: "重新读取业务数据" });
+  await expect(reportsRetry).toBeVisible();
+  await expect(ledgerRetry).toBeVisible();
+  await page.unroute(ledger);
+  await ledgerRetry.click();
+  await expect(ledgerRetry).toHaveCount(0);
+  await page.unroute(report);
+  await reportsRetry.click();
+  await expect(page.locator("#b5-class-overview")).toBeVisible();
+  await expect(reportsRetry).toHaveCount(0);
 });

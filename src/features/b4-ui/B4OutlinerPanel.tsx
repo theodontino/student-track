@@ -8,6 +8,7 @@ import {
   type OutlinerPrefs,
   type OutlinerSortableItem,
 } from "@/lib/b4-ui/home-grid";
+import styles from "./B4OutlinerPanel.module.css";
 
 const DEFAULT_PREFS: OutlinerPrefs = {
   order: [...OUTLINER_GROUPS],
@@ -27,6 +28,7 @@ export type B4OutlinerEntry = OutlinerSortableItem & {
   title: string;
   meta: string;
   href?: string;
+  progress?: { value: number; total: number };
 };
 
 export type B4OutlinerPanelProps = {
@@ -37,10 +39,11 @@ export type B4OutlinerPanelProps = {
 };
 
 export function B4OutlinerPanel({ itemsByGroup, prefs: saved, onSave, disabled }: B4OutlinerPanelProps) {
+  const [expanded, setExpanded] = useState(false);
   const [local, setPrefs] = useState<OutlinerPrefs>(DEFAULT_PREFS);
   const [showHiddenManager, setShowHiddenManager] = useState(false);
-
   const prefs = saved ?? local;
+
   function savePrefs(next: OutlinerPrefs) {
     if (disabled) return;
     if (onSave) onSave(next);
@@ -55,9 +58,7 @@ export function B4OutlinerPanel({ itemsByGroup, prefs: saved, onSave, disabled }
   }
 
   function toggleHidden(group: OutlinerGroupKey) {
-    const hidden = prefs.hidden.includes(group)
-      ? prefs.hidden.filter((g) => g !== group)
-      : [...prefs.hidden, group];
+    const hidden = prefs.hidden.includes(group) ? prefs.hidden.filter((g) => g !== group) : [...prefs.hidden, group];
     savePrefs({ ...prefs, hidden });
   }
 
@@ -71,85 +72,94 @@ export function B4OutlinerPanel({ itemsByGroup, prefs: saved, onSave, disabled }
   }
 
   return (
-    <aside
-      aria-label="右侧简表 Outliner"
-      data-region="outliner"
-      className="space-y-3 rounded border border-[var(--color-border)] p-3 text-xs"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <strong className="text-sm">教学简表</strong>
-        <button
-          type="button"
-          onClick={() => setShowHiddenManager((v) => !v)}
-          className="underline"
-        >
-          {showHiddenManager ? "完成管理" : `分组 (${prefs.hidden.length} 隐藏)`}
+    <aside aria-label="右侧简表 Outliner" data-region="outliner" className={styles.panel}>
+      <div className={styles.heading}>
+        <strong>教学简表</strong>
+        <button type="button" onClick={() => setShowHiddenManager((v) => !v)} className={styles.textButton}>
+          {showHiddenManager ? "完成管理" : `管理分组 (${prefs.hidden.length} 隐藏)`}
         </button>
       </div>
 
       {showHiddenManager && (
-        <div className="flex flex-wrap gap-1 rounded border border-[var(--color-border)] p-2">
-          {prefs.order.map((g) => {
-            const isHidden = prefs.hidden.includes(g);
+        <div className={styles.manager} aria-label="分组管理">
+          {prefs.order.map((group, index) => {
+            const isHidden = prefs.hidden.includes(group);
             return (
-              <button
-                key={g}
-                type="button"
-                disabled={disabled} onClick={() => toggleHidden(g)}
-                className="rounded border px-2 py-0.5"
-              >
-                {isHidden ? `显示 ${GROUP_LABELS[g]}` : `隐藏 ${GROUP_LABELS[g]}`}
-              </button>
+              <div key={group} className={styles.managerRow}>
+                <span>{GROUP_LABELS[group]}</span>
+                <div className={styles.controls}>
+                  <button
+                    type="button"
+                    aria-label={`上移 ${GROUP_LABELS[group]}`}
+                    disabled={disabled || index === 0}
+                    onClick={() => moveGroup(group, -1)}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`下移 ${GROUP_LABELS[group]}`}
+                    disabled={disabled || index === prefs.order.length - 1}
+                    onClick={() => moveGroup(group, 1)}
+                  >
+                    ↓
+                  </button>
+                  <button type="button" disabled={disabled} onClick={() => toggleHidden(group)}>
+                    {isHidden ? "显示" : "隐藏"}
+                  </button>
+                </div>
+              </div>
             );
           })}
         </div>
       )}
 
-      <div className="space-y-2">
+      <div className={styles.groups}>
         {prefs.order
-          .filter((g) => !prefs.hidden.includes(g))
+          .filter((group) => !prefs.hidden.includes(group))
           .map((group) => {
             const collapsed = prefs.collapsed.includes(group);
-            const rawItems = itemsByGroup[group] ?? [];
-            const sorted = sortOutlinerItems(rawItems);
-            const visible = group === "teacher_interventions" ? sorted.slice(0, 10) : sorted;
-
+            const sorted = sortOutlinerItems(itemsByGroup[group] ?? []);
+            const visible = group === "teacher_interventions" && !expanded ? sorted.slice(0, 10) : sorted;
             return (
-              <section key={group} data-outliner-group={group} className="rounded border border-[var(--color-border)] p-2">
-                <div className="flex items-center justify-between gap-1">
-                  <button
-                    type="button"
-                    aria-expanded={!collapsed}
-                    disabled={disabled} onClick={() => toggleCollapse(group)}
-                    className="font-semibold text-left"
-                  >
-                    {collapsed ? "▸" : "▾"} {GROUP_LABELS[group]} ({sorted.length})
-                  </button>
-                  <div className="flex gap-1">
-                    <button type="button" aria-label={`上移 ${GROUP_LABELS[group]}`} disabled={disabled} onClick={() => moveGroup(group, -1)}>
-                      ↑
-                    </button>
-                    <button type="button" aria-label={`下移 ${GROUP_LABELS[group]}`} disabled={disabled} onClick={() => moveGroup(group, 1)}>
-                      ↓
-                    </button>
-                  </div>
-                </div>
-
+              <section key={group} data-outliner-group={group} className={styles.group}>
+                <button
+                  type="button"
+                  aria-expanded={!collapsed}
+                  disabled={disabled}
+                  onClick={() => toggleCollapse(group)}
+                  className={styles.groupHeader}
+                >
+                  <span>
+                    {collapsed ? "▸" : "▾"} {GROUP_LABELS[group]}
+                  </span>
+                  <span className={styles.count}>{sorted.length}</span>
+                </button>
                 {!collapsed && (
-                  <div className="mt-2 space-y-1">
+                  <div className={styles.items}>
                     {visible.length === 0 ? (
-                      <p className="opacity-70">
-                        {group === "agent_tasks" ? "未接入权威实时任务状态" : "当前范围无待办项"}</p>
+                      <p className={styles.empty}>
+                        {group === "agent_tasks" ? "尚无可确认的实时任务状态" : "当前范围暂无记录"}
+                      </p>
                     ) : (
                       visible.map((item) => (
-                        <div key={item.id} className="flex items-start justify-between gap-2 border-t pt-1">
-                          <span className="truncate">
-                            {item.manualBlocked ? "[人工阻塞] " : item.overdue ? "[逾期] " : ""}
-                            {item.href ? <a href={item.href} className="underline">{item.title}</a> : item.title}
+                        <div key={item.id} className={styles.item}>
+                          <span className={styles.title} title={item.title}>
+                            {item.manualBlocked && <span className={styles.status}>需人工处理 · </span>}
+                            {item.overdue && <span className={styles.status}>已逾期 · </span>}
+                            {item.href ? <a href={item.href}>{item.title}</a> : item.title}
                           </span>
-                          <span className="max-w-1/2 break-all opacity-75">{item.meta}</span>
+                          <span className={styles.meta}>{item.meta}</span>
+                          {item.progress && item.progress.total > 0 && (
+                            <progress aria-label={item.title} value={item.progress.value} max={item.progress.total} />
+                          )}
                         </div>
                       ))
+                    )}
+                    {group === "teacher_interventions" && sorted.length > 10 && (
+                      <button className={styles.textButton} onClick={() => setExpanded(!expanded)}>
+                        {expanded ? "仅看前十" : "展开全部 " + sorted.length + " 项"}
+                      </button>
                     )}
                   </div>
                 )}

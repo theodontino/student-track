@@ -8,14 +8,14 @@ import {
   type LessonPrepSessionOption,
   type SelectionSnapshotOption,
 } from "@/features/b4-ui/B4LessonPrepSlice";
-import { B4OutlinerPanel, type B4OutlinerEntry } from "@/features/b4-ui/B4OutlinerPanel";
+import { useCommand } from "@/features/dashboard/CommandContext";
 import { B5LedgerAndApprovalPanels } from "@/features/b4-ui/B5LedgerAndApprovalPanels";
 import { HomeFavoriteGrid } from "@/features/b4-ui/HomeFavoriteGrid";
 import { StudentPopOverview, type StudentPopOverviewProps } from "@/features/b4-ui/StudentPopOverview";
-import type { DashboardData } from "@/features/dashboard/types";
+
 import { requestJson } from "@/lib/api-client";
 import type { ReportDefinition } from "@/lib/b4-ui/catalog";
-import { restoreOutlinerPrefs, type SavedOutlinerPrefs, type HomeTab, type OutlinerGroupKey } from "@/lib/b4-ui/home-grid";
+import { type HomeTab } from "@/lib/b4-ui/home-grid";
 
 type SemesterRow = { id: string; name: string; startDate: string; endDate: string };
 type ClassRow = { id: string; code: string; name: string };
@@ -33,21 +33,56 @@ type PrepSourcesResponse = {
   sessions: LessonPrepSessionOption[];
   selectionSnapshots: SelectionSnapshotOption[];
 };
-type WorkspaceStateResponse = {
-  tiles: Array<{ id: string; title: string; queryId: string; tabIndex: number; slotIndex: number;
-    width: 1 | 2; height: 1 | 2; scopeParams: Record<string, unknown> }>;
-  outlinerPrefs: SavedOutlinerPrefs;
-  outlinerFeed: {
-    approvals: Array<{ id: string; title: string; meta: string }>;
-    independent_interventions: Array<{id:string;title:string;meta:string;dueAt:number|null;manualBlocked:boolean;href:string}>;
-    commitments: Array<{ studentId: string; dueAt: number | null; id: string; title: string; meta: string }>;
-    alerts: Array<{ dueAt: number | null; id: string; title: string; meta: string }>;
-    saved_views: Array<{ id: string; title: string; meta: string }>;
-    agent_tasks: Array<{ id: string; title: string; meta: string }>;
-  };
-};
-
 export function B4ReadOnlyWorkspace() {
+  const [panel, setPanel] = useState("all");
+  useEffect(() => {
+    const sync = () => {
+      const destinations:Record<string,string>={"#b5-pop":"students","#b5-student-work":"students","#b5-class-overview":"classes","#b5-renewal":"business","#b5-commitments":"business","#b5-approvals":"approvals","#b5-teaching-tools":"teaching","#lesson-prep":"teaching"};
+      const value = destinations[window.location.hash]??new URLSearchParams(window.location.search).get("panel");
+      setPanel(value && ["teaching","students","classes","business","approvals"].includes(value) ? value : "all");
+    };
+    // Next can navigate between fragments without remounting the workspace.
+    // Keep the active forms mounted when only the visible panel changes.
+    function navigate(event:MouseEvent){
+      if(event.button!==0||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||event.defaultPrevented)return;
+      const link=event.target instanceof Element?event.target.closest("a"):null;
+      if(!link||link.target||link.origin!==location.origin||link.pathname!==location.pathname)return;
+      const next=new URL(link.href);
+      const current=new URL(location.href);
+      if(!next.hash&&!next.searchParams.has("panel"))return;
+      for(const key of ["semesterId","classId","studentId"]){
+        const requested=next.searchParams.get(key);
+        if(requested&&requested!==current.searchParams.get(key))return;
+      }
+      event.preventDefault();
+      current.hash=next.hash;
+      const panel=next.searchParams.get("panel");
+      if(panel)current.searchParams.set("panel",panel);
+      else current.searchParams.delete("panel");
+      window.history.pushState(null,"",current);
+      sync();
+      window.dispatchEvent(new Event("st-scope-change"));
+      requestAnimationFrame(()=>{
+        const target=document.getElementById(current.hash.slice(1));
+        if(target)target.scrollIntoView({block:"start"});
+        else document.getElementById("main-content")?.scrollTo(0,0);
+      });
+    }
+    sync();
+    document.addEventListener("click",navigate,true);
+    window.addEventListener("popstate", sync);
+    window.addEventListener("hashchange",sync);
+    window.addEventListener("st-workspace-nav",sync);
+    return () => {document.removeEventListener("click",navigate,true);window.removeEventListener("hashchange",sync);window.removeEventListener("popstate", sync);window.removeEventListener("st-workspace-nav",sync)};
+  }, []);
+  function selectPanel(value: string) {
+    const url = new URL(window.location.href);
+    if (value === "all") url.searchParams.delete("panel"); else url.searchParams.set("panel", value);
+    url.hash = "";
+    window.history.pushState(null, "", url);
+    setPanel(value);
+    window.dispatchEvent(new Event("st-scope-change"));
+  }
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
   const [semesterId, setSemesterId] = useState("");
   const [semestersReady, setSemestersReady] = useState(false);
@@ -56,9 +91,7 @@ export function B4ReadOnlyWorkspace() {
   const [classId, setClassId] = useState("");
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [studentId, setStudentId] = useState("");
-  const [showOutliner, setShowOutliner] = useState(true);
-  const [copiedPrompt, setCopiedPrompt] = useState(false);
-  const [workspaceState, setWorkspaceState] = useState<WorkspaceStateResponse | null>(null);
+  const { workspaceState, reload } = useCommand();
   const [pinStatus, setPinStatus] = useState("");
 
   const [targetTab, setTargetTab] = useState(0);
@@ -66,27 +99,13 @@ export function B4ReadOnlyWorkspace() {
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [favorites, setFavorites] = useState<Record<string, {definition: ReportDefinition; liveMeta: LiveMeta}>>({});
-  const [clock, setClock] = useState(0);
+
 
   useEffect(() => {
     function changed() { setRefresh(value => value + 1); }
     window.addEventListener("b5-data-changed", changed);
     return () => window.removeEventListener("b5-data-changed", changed);
   }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    requestJson<WorkspaceStateResponse>("/api/b4/workspace/state", { signal: controller.signal })
-      .then((res) => {
-        if (controller.signal.aborted) return;
-        setWorkspaceState(res);
-        setClock(Date.now());
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setPinStatus("未能刷新收藏与简表，请重试");
-      });
-    return () => controller.abort();
-  }, [refresh]);
 
   const tiles = workspaceState?.tiles;
   useEffect(() => {
@@ -116,7 +135,7 @@ export function B4ReadOnlyWorkspace() {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
       if (body.action === "pin_tile") setActiveTab(`saved-${targetTab}`);
-      setPinStatus(success);
+      setPinStatus(success); reload();
       setRefresh(value => value + 1);
     } catch (err) {
       setPinStatus(err instanceof Error ? err.message : "工作台保存失败");
@@ -125,9 +144,9 @@ export function B4ReadOnlyWorkspace() {
     }
   }
 
+  const [failedReports, setFailedReports] = useState<string[]>([]);
   const [metricsResult, setMetricsResult] = useState<MetricsQueryResponse | null>(null);
   const [popResult, setPopResult] = useState<PopQueryResponse | null>(null);
-  const [alerts, setAlerts] = useState<DashboardData | null>(null);
   const [prepSources, setPrepSources] = useState<PrepSourcesResponse>({ sessions: [], selectionSnapshots: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -172,15 +191,13 @@ export function B4ReadOnlyWorkspace() {
     Promise.all([
       requestJson<{ classes: ClassRow[] }>(`/api/semesters/${encodeURIComponent(semesterId)}`),
       requestJson<StudentRow[]>(`/api/students?semesterId=${encodeURIComponent(semesterId)}`),
-      requestJson<DashboardData>(`/api/alerts?semesterId=${encodeURIComponent(semesterId)}`).catch(() => null),
     ])
-      .then(([semDetail, stuList, alertData]) => {
+      .then(([semDetail, stuList]) => {
         if (cancelled) return;
         const clsList = semDetail.classes ?? [];
         setClasses(clsList);
         setLoadedSemesterId(semesterId);
         setStudents(stuList);
-        setAlerts(alertData);
         const resolvedClassId = clsList.find((c) => c.id === classId)?.id ?? clsList[0]?.id ?? "";
         setClassId(resolvedClassId);
         const matchingStu =
@@ -247,17 +264,19 @@ export function B4ReadOnlyWorkspace() {
 
     const prepSourcesReq = requestJson<PrepSourcesResponse>(
       `/api/b4/lesson-prep/preview?semesterId=${encodeURIComponent(semesterId)}${classId ? `&classId=${encodeURIComponent(classId)}` : ""}`,
-    ).catch(() => ({ sessions: [], selectionSnapshots: [] }));
+    );
 
-    Promise.all([metricsReq, popReq, prepSourcesReq])
-      .then(([mRes, pRes, sourcesRes]) => {
+    Promise.allSettled([metricsReq, popReq, prepSourcesReq])
+      .then(([metrics, pop, sources]) => {
         if (cancelled) return;
-        setMetricsResult(mRes);
-        setPopResult(pRes);
-        setPrepSources(sourcesRes);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "加载 Beta 4 只读报表失败");
+        setMetricsResult(metrics.status === "fulfilled" ? metrics.value : null);
+        setPopResult(pop.status === "fulfilled" ? pop.value : null);
+        setPrepSources(sources.status === "fulfilled" ? sources.value : { sessions: [], selectionSnapshots: [] });
+        setFailedReports([
+          ...(metrics.status === "rejected" ? ["实时概览"] : []),
+          ...(pop.status === "rejected" ? ["学生概览"] : []),
+          ...(sources.status === "rejected" ? ["备课材料"] : []),
+        ]);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -291,7 +310,7 @@ export function B4ReadOnlyWorkspace() {
       mMap[def.id] = popResult.liveMeta;
       builtTabs.push({
         tabId: "tab-pop",
-        title: "学生 POP 纵切",
+        title: "学生 POP",
         placements: [
           { placementId: "pl-pop", reportId: def.id, mode: "live", layoutSize: def.layoutSize, title: def.title },
         ],
@@ -318,113 +337,38 @@ export function B4ReadOnlyWorkspace() {
     return { tabs: builtTabs, reportsById: rMap, liveMetaByReportId: mMap };
   }, [metricsResult, popResult, tiles, favorites]);
 
-  const outlinerItems = useMemo<Record<OutlinerGroupKey, readonly B4OutlinerEntry[]>>(() => {
-    const interventionEntries: B4OutlinerEntry[] = (alerts?.studentRisks ?? []).map((risk) => ({
-      id: `risk-${risk.studentId}`,
-      title: `${risk.studentName} · ${risk.signals[0]?.label ?? "待关注"}`,
-      meta: risk.className,
-      manualBlocked: false,
-      overdue: risk.level === "warning",
-      dueAt: null,
-    }));
-
-    const lessonEntries: B4OutlinerEntry[] = prepSources.sessions.slice(0, 8).map((s) => ({
-      id: `ses-${s.id}`,
-      title: s.displayLabel || s.code,
-      meta: s.date,
-      manualBlocked: false,
-      overdue: false,
-      dueAt: Date.parse(s.date) || null,
-    }));
-
-    const reportEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.saved_views ?? []).map((v) => ({
-      id: `view-${v.id}`,
-      title: v.title,
-      meta: v.meta,
-      href: "/report",
-      manualBlocked: false,
-      overdue: false,
-      dueAt: null,
-    }));
-
-    const taskEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.alerts ?? []).map(t => ({
-      ...t, id: `task-${t.id}`, href: "/feedback", manualBlocked: false,
-      overdue: t.dueAt !== null && t.dueAt < clock,
-    }));
-
-    const approvalEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.approvals ?? []).map((a) => ({
-      id: `apv-${a.id}`,
-      title: a.title,
-      meta: a.meta,
-      href: "#b5-approvals",
-      manualBlocked: true,
-      overdue: false,
-      dueAt: null,
-    }));
-
-    const commitmentEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.commitments ?? []).map((c) => ({
-      id: `cmt-${c.id}`,
-      title: c.title,
-      meta: c.meta,
-      href: students.some(s => s.id === c.studentId)
-        ? `/b4-workspace?${new URLSearchParams({ semesterId, classId: students.find(s => s.id === c.studentId)?.classId ?? "", studentId: c.studentId })}#b5-commitments`
-        : undefined,
-      manualBlocked: false,
-      overdue: c.dueAt !== null && c.dueAt < clock,
-      dueAt: c.dueAt,
-    }));
-
-    const agentTaskEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.agent_tasks ?? []).map((t) => ({
-      id: `agt-${t.id}`,
-      title: t.title,
-      meta: t.meta,
-      manualBlocked: false,
-      overdue: false,
-      dueAt: null,
-    }));
-
-    return {
-      agent_tasks: agentTaskEntries,
-      teacher_interventions: [...approvalEntries, ...(workspaceState?.outlinerFeed.independent_interventions??[]).map(t=>({...t,overdue:t.dueAt!==null&&t.dueAt<clock})), ...taskEntries, ...interventionEntries],
-      service_commitments: commitmentEntries,
-      upcoming_lessons: lessonEntries,
-      fixed_live_reports: reportEntries,
-    };
-  }, [alerts, prepSources.sessions, clock, students, semesterId, workspaceState]);
-
   const filteredStudents = useMemo(
     () => (classId ? students.filter((s) => s.classId === classId) : students),
     [students, classId],
   );
 
-  const scopedTaskText = `ST scope: semesterId=${semesterId || "none"} classId=${classId || "none"} studentId=${studentId || "none"}`;
-
-  function copyScopedTask() {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(scopedTaskText).catch(() => undefined);
+  useEffect(() => {
+    if (loading || !semesterId || loadedSemesterId !== semesterId || error) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("semesterId",semesterId);
+    for (const [key,value] of Object.entries({classId,studentId})) {
+      if(value) url.searchParams.set(key,value);
+      else url.searchParams.delete(key);
     }
-    setCopiedPrompt(true);
-  }
+    if(url.href !== window.location.href) window.history.replaceState(window.history.state,"",url);
+    window.dispatchEvent(new Event("st-scope-change"));
+    if(!url.hash) return;
+    const scroll = () => {
+      const el = document.getElementById(url.hash.slice(1));
+      if(el) el.scrollIntoView({block:"start"});
+      return !!el;
+    };
+    if(scroll()) return;
+    const observer = new MutationObserver(()=>{ if(scroll()) observer.disconnect(); });
+    observer.observe(document.getElementById("main-content")!, {subtree:true,childList:true});
+    const timer=window.setTimeout(()=>observer.disconnect(),5000);
+    return ()=>{observer.disconnect();clearTimeout(timer);};
+  }, [loading,semesterId,classId,studentId,loadedSemesterId,error,panel]);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4">
-      <div
-        data-region="top-resource-alert-bar"
-        className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--color-border)] px-3 py-2 text-xs"
-      >
-        <div className="flex flex-wrap items-center gap-3">
-          <span>在读人数：{alerts ? alerts.totalStudents : "未知"}</span>
-          <span>红色警报：{alerts ? alerts.redCount : "未知"}</span>
-          <span>黄色提醒：{alerts ? alerts.yellowCount : "未知"}</span>
-          <span>Agent 算力/费用：未知（本地工作台只读）</span>
-        </div>
-        <button type="button" onClick={() => setShowOutliner((v) => !v)} className="rounded border px-2 py-1">
-          {showOutliner ? "收起右侧简表" : "展开右侧简表"}
-        </button>
-      </div>
-
+    <div className="mx-auto max-w-7xl space-y-4 command-workspace" data-panel={panel}>
       <PageHeader
-        title="Beta 4 只读数据工作台"
+        title="教学与学生工作台"
         description="实时看板与教学简表。正式写入需教师确认，外部消息由教师手动发送。"
         context={
           <div className="flex flex-wrap gap-2">
@@ -482,20 +426,29 @@ export function B4ReadOnlyWorkspace() {
         }
       />
 
+      <nav aria-label="工作台分区" className="flex flex-wrap gap-2">
+        {[["all", "全部"], ["teaching", "教学"], ["students", "学生"], ["classes","班级"],["business", "客户与续班"],["approvals","审批与清算"]].map(([value, label]) => (
+          <button key={value} type="button" aria-current={panel === value ? "page" : undefined} onClick={() => selectPanel(value)} className="rounded border px-3 py-1 text-sm aria-[current=page]:font-bold">{label}</button>
+        ))}
+      </nav>
       {loading ? (
-        <LoadingState label="正在加载 Beta 4 只读指标与 POP 纵切…" />
+        <LoadingState label="正在加载教学指标与学生概览…" />
       ) : error ? (
         <ErrorState message={error} />
       ) : (
-        <div className={`grid grid-cols-1 gap-4 ${showOutliner ? "lg:grid-cols-4" : ""}`}>
-          <div className={`space-y-6 ${showOutliner ? "lg:col-span-3" : ""}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="space-y-6">
+            {failedReports.length > 0 && (
+              <p role="alert" className="text-sm">
+                {failedReports.join("、")}读取失败。<button type="button" className="underline" onClick={() => setRefresh(v => v + 1)}>重新读取报表</button>
+              </p>
+            )}
+            <div style={{display: panel !== "all" && panel !== "teaching" ? "none" : undefined}} className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="opacity-75">
                 已持久化实时收藏卡片：{workspaceState?.tiles.length ?? 0} 张（实时刷新，不固化班级学生名单）
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 {pinStatus && <span role="status">{pinStatus}</span>}
-                <button type="button" onClick={() => setRefresh(v => v + 1)}>刷新简表与收藏</button>
+                <button type="button" onClick={() => { reload(); setRefresh(v => v + 1); }}>刷新简表与收藏</button>
                 <select aria-label="收藏目标页" value={targetTab} onChange={e => setTargetTab(Number(e.target.value))}>
                   {Array.from({ length: 13 }, (_, i) => <option key={i} value={i}>收藏 {i + 1}</option>)}
                 </select>
@@ -515,7 +468,7 @@ export function B4ReadOnlyWorkspace() {
                 </button>
               </div>
             </div>
-            <nav aria-label="六大业务入口" className="flex flex-wrap gap-3 rounded border px-3 py-2 text-xs">
+            <nav style={{display: panel !== "all" ? "none" : undefined}} aria-label="六大业务入口" className="flex flex-wrap gap-3 rounded border px-3 py-2 text-xs">
               <a className="underline" href="#b5-student-work">学生与 POP</a>
               <a className="underline" href="#b5-class-overview">班级与课堂</a>
               <a className="underline" href="#b5-teaching-tools">教学工作台</a>
@@ -523,71 +476,32 @@ export function B4ReadOnlyWorkspace() {
               <a className="underline" href="#b5-renewal">客户与续班</a>
               <Link className="underline" href="/system/configuration">偏好与设置</Link>
             </nav>
-            <HomeFavoriteGrid tabs={tabs} reportsById={reportsById} liveMetaByReportId={liveMetaByReportId}
+            <div hidden={panel !== "all" && panel !== "teaching"}><HomeFavoriteGrid tabs={tabs} reportsById={reportsById} liveMetaByReportId={liveMetaByReportId}
               activeTabId={activeTab} onSelectTab={setActiveTab}
               onRemovePlacement={activeTab.startsWith("saved-") && tabs.some(t => t.tabId === activeTab)
                 ? (_, id) => updateWorkspace({ action: "remove_tile", id }, "已移除收藏")
-                : undefined} />
-            <section id="b5-teaching-tools" className="rounded border p-3 space-y-2 text-xs">
+                : undefined} /></div>
+            <section hidden={panel !== "all" && panel !== "teaching"} id="b5-teaching-tools" className="rounded border p-3 space-y-2 text-xs">
               <h3 className="font-medium">教学工作台 · 复用现有工具</h3>
-              <div className="flex flex-wrap gap-3"><Link className="underline" href="/questions">试卷分析与作答</Link><Link className="underline" href="/feedback">反馈与落实</Link><Link className="underline" href="/step-inbox">课堂证据</Link><Link className="underline" href="/report">确定性报表</Link><button type="button" className="underline" onClick={copyScopedTask}>复制教学范围给 Agent</button></div>
+              <div className="flex flex-wrap gap-3"><Link className="underline" href="/questions">试卷分析与作答</Link><Link className="underline" href="/feedback">反馈与落实</Link><Link className="underline" href="/step-inbox">课堂证据</Link><Link className="underline" href="/report">确定性报表</Link></div>
               <p>教学方法：VPS、断点四判据、停钉探递退、ChemReview。具体步骤与 Skill 由教师维护，未登记不自动执行。</p>
             </section>
-            <B4LessonPrepSlice
+            <div hidden={panel !== "all" && panel !== "teaching"} id="lesson-prep"><B4LessonPrepSlice
               semesterId={semesterId}
               sessions={prepSources.sessions}
               selectionSnapshots={prepSources.selectionSnapshots}
-            />
-            {popResult?.popProps ? (
+            /></div>
+            <div id="b5-pop" hidden={panel !== "all" && panel !== "students"}>{popResult?.popProps ? (
               <StudentPopOverview {...popResult.popProps} />
-            ) : (
+            ) : failedReports.includes("学生概览") ? null : (
               <p className="rounded border border-[var(--color-border)] p-4 text-sm opacity-75">
                 当前班级暂无可选学生。
               </p>
             )}
-            <B5LedgerAndApprovalPanels key={semesterId+":"+studentId} semesterId={semesterId} studentId={studentId} classId={classId} />
-          </div>
-          {showOutliner && (
-            <div className="lg:col-span-1">
-              <B4OutlinerPanel itemsByGroup={outlinerItems} disabled={saving || !workspaceState}
-                prefs={workspaceState && restoreOutlinerPrefs(workspaceState.outlinerPrefs) || undefined}
-                onSave={prefs => updateWorkspace({
-                  action: "save_outliner_prefs",
-                  prefs: { groupOrder: prefs.order, collapsedGroups: prefs.collapsed, hiddenGroups: prefs.hidden },
-                }, "简表偏好已保存")} />
             </div>
-          )}
-        </div>
+            <div hidden={panel === "teaching"}><B5LedgerAndApprovalPanels key={semesterId+":"+studentId} semesterId={semesterId} studentId={studentId} classId={classId} /></div>
+          </div>
       )}
-
-      <footer
-        data-region="bottom-quick-bar"
-        className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--color-border)] px-3 py-2 text-xs"
-      >
-        <div className="flex flex-wrap gap-3">
-          <Link href="/questions" className="underline">
-            题库与矩阵
-          </Link>
-          <Link href="/questions/library" className="underline">
-            题库维护
-          </Link>
-          <Link href="/students" className="underline">
-            学生档案
-          </Link>
-          <Link href="/feedback" className="underline">
-            课后反馈工作台
-          </Link>
-          <Link href="/step-inbox" className="underline">
-            STEP 接收台
-          </Link>
-          <Link href="/system/configuration" className="underline">
-            系统设置
-          </Link>
-        </div>
-        <button type="button" onClick={copyScopedTask} className="rounded border px-2 py-1">
-          {copiedPrompt ? "已复制作用域任务（未发送）" : "复制当前作用域给 Agent"}
-        </button>
-      </footer>
     </div>
   );
 }

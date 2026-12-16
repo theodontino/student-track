@@ -62,6 +62,10 @@ export default function Library() {
     [busy, B] = useState(false);
   const [basket, S] = useState<PickedPaperQuestion[]>([]);
   const [scope,setScope]=useState<PaperCatalogFilter>(initialPaperCatalogFilter);
+  useEffect(() => {
+    const capability = new URLSearchParams(window.location.search).get("capability")?.trim();
+    if (capability) setScope((current) => ({ ...current, capabilityTags: [capability] }));
+  }, []);
   const [evidenceId,setEvidenceId]=useState<string|null>(null);
   useEffect(() => {
     let live = true;

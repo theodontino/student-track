@@ -9,7 +9,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
   });
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
-  const emptyClassResponse = await request.post(`/api/semesters/${TEST_FIXTURE.semester.id}/classes`, { data: { code: "B4-EMPTY", name: "合成空班" } });
+  const emptyClassResponse = await request.post(`/api/semesters/${TEST_FIXTURE.semester.id}/classes`, { data: { code: "B4-EMPTY-" + test.info().project.name, name: "合成空班" } });
   expect(emptyClassResponse.ok()).toBe(true);
   const emptyClass = await emptyClassResponse.json();
 
@@ -17,7 +17,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
     `/b4-workspace?semesterId=${TEST_FIXTURE.semester.id}&classId=${TEST_FIXTURE.class.id}&studentId=${TEST_FIXTURE.students[0].id}`,
   );
 
-  await expect(page.getByRole("heading", { name: "Beta 4 只读数据工作台" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "教学与学生工作台" })).toBeVisible();
   await expect(page.locator('[data-region="top-resource-alert-bar"]')).toBeVisible();
   await expect(page.locator('[data-region="outliner"]')).toBeVisible();
   await expect(page.locator('[data-region="bottom-quick-bar"]')).toBeVisible();
@@ -41,7 +41,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
   await page.getByRole("button", { name: "展开右侧简表" }).click();
   await expect(page.locator('[data-region="outliner"]')).toBeVisible();
 
-  await page.getByRole("tab", { name: "学生 POP 纵切" }).click();
+  await page.getByRole("tab", { name: "学生 POP" }).click();
   await expect(page.getByText(`${TEST_FIXTURE.students[0].name} · POP 概览`)).toBeVisible();
   await expect(page.locator('[data-testid="pop-six-dimensions"]')).toBeVisible();
   await expect(page.locator('[data-resource-kind="element_points"]')).toBeVisible();

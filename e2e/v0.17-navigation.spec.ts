@@ -10,7 +10,7 @@ test.describe.serial("v0.17.0 information architecture", () => {
       await defaultResponseAllowed;
       await route.continue();
     });
-    await page.goto("/");
+    await page.goto("/dashboard/students");
     await expect(page.getByRole("heading", { name: "学生仪表" })).toBeVisible();
     await page.getByLabel("查看学期").selectOption(TEST_FIXTURE.semester.id);
     const delayedDefaultResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/alerts" && !new URL(response.url()).search);
@@ -22,13 +22,16 @@ test.describe.serial("v0.17.0 information architecture", () => {
   });
 
   test("dashboard navigation separates student and class views", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/dashboard/students");
+    await page.getByRole("button",{name:"学生",exact:true}).click();
     await expect(page.getByRole("link", { name: "学生仪表", exact: true })).toHaveAttribute("aria-current", "page");
+    await page.getByRole("button",{name:"班级",exact:true}).click();
     await expect(page.getByRole("link", { name: "班级仪表", exact: true })).toBeVisible();
     await page.getByLabel("查看学期").selectOption(TEST_FIXTURE.semester.id);
     await page.getByRole("link", { name: "班级仪表", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/dashboard/classes\\?semesterId=${TEST_FIXTURE.semester.id}`));
     await expect(page.getByRole("heading", { name: "班级仪表" })).toBeVisible();
+    await page.getByRole("button",{name:"班级",exact:true}).click();
     await expect(page.getByRole("link", { name: "班级仪表", exact: true })).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("heading", { name: "学生仪表" })).toHaveCount(0);
     const classUrl = new URL(page.url());
@@ -38,7 +41,7 @@ test.describe.serial("v0.17.0 information architecture", () => {
 
     await page.setViewportSize({ width: 720, height: 900 });
     await expect(page.locator(".app-mobile-bar strong")).toHaveText("班级仪表");
-    await page.goto("/");
+    await page.goto("/dashboard/students");
     await expect(page.locator(".app-mobile-bar strong")).toHaveText("学生仪表");
   });
 
@@ -98,6 +101,7 @@ test.describe.serial("v0.17.0 information architecture", () => {
     const classroomInput = page.getByPlaceholder("例如：今天张三测验氧化还原全对，但上课走神。李四作业没交，情绪低落。给王五的妈妈打了电话讨论近况。");
     await classroomInput.fill("E2E 未提交课堂回顾");
 
+    await page.locator(".command-rail").getByRole("button",{name:"教学",exact:true}).click();
     await page.getByRole("link", { name: "教学总结" }).click();
     await expect(page).toHaveURL(new RegExp(`semesterId=${TEST_FIXTURE.semester.id}`));
     await expect(page.getByLabel(/班级选择班级/)).toHaveValue(TEST_FIXTURE.class.id);
@@ -147,8 +151,10 @@ test.describe.serial("v0.17.0 information architecture", () => {
     await studentCard.getByText("学习", { exact: true }).locator("..").getByRole("button", { name: "4", exact: true }).click();
     await expect(page.getByText("已修改 1/", { exact: false })).toBeVisible();
 
+    await page.locator(".command-rail").getByRole("button",{name:"客户",exact:true}).click();
     await page.getByRole("link", { name: "反馈历史" }).click();
     await expect(page.getByRole("heading", { name: "反馈历史" })).toBeVisible();
+    await page.locator(".command-rail").getByRole("button",{name:"教学",exact:true}).click();
     await page.getByRole("link", { name: "手动评分" }).click();
     const restoredCard = page.getByText(TEST_FIXTURE.students[1].name, { exact: true }).locator("..").locator("..");
     await expect(restoredCard.getByText("学习", { exact: true }).locator("..").getByRole("button", { name: "4", exact: true })).toHaveClass(/scale-110/);
@@ -179,7 +185,7 @@ test.describe.serial("v0.17.0 information architecture", () => {
 
   test("narrow windows use the accessible navigation drawer", async ({ page }) => {
     await page.setViewportSize({ width: 720, height: 900 });
-    await page.goto("/");
+    await page.goto("/dashboard/students");
     await page.getByRole("button", { name: "打开导航" }).click();
     await expect(page.getByRole("dialog", { name: "主导航抽屉" })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
@@ -198,8 +204,9 @@ test.describe.serial("v0.17.0 information architecture", () => {
   });
 
   test("student navigation keeps the selected semester without unrelated class parameters", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/dashboard/students");
     await page.getByLabel("查看学期").selectOption(TEST_FIXTURE.semester.id);
+    await page.locator(".command-rail").getByRole("button",{name:"学生",exact:true}).click();
     await page.getByRole("link", { name: "学生档案" }).click();
     await expect(page).toHaveURL(new RegExp(`/students\\?semesterId=${TEST_FIXTURE.semester.id}`));
     expect(new URL(page.url()).searchParams.has("class")).toBe(false);
