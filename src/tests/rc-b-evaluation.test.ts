@@ -71,7 +71,7 @@ describe("RC B1-B4 real evaluation production",()=>{
     await expect(evaluateFormalSource(prisma,first,s.access,agent)).rejects.toThrow("修订");
     const llm=async(n:number,more:Record<string,unknown>={})=>{
       const e=await s.event(n),payload={...await selector("event",e.id,"initiative"),method:"llm",teacherAcknowledgedExternalProcessing:true};
-      return evaluateFormalSource(prisma,payload,s.access,agent,async()=>({model:"example-local-model",result:{
+      return evaluateFormalSource(prisma,payload,s.access,teacher,async()=>({model:"example-local-model",result:{
         grade:2,multiplier:1.4,confidence:.99,reason:"合成规则明确行为",quote:e.description,conflict:false,...more}}));
     };
     const x=await llm(1);
@@ -95,8 +95,12 @@ describe("RC B1-B4 real evaluation production",()=>{
     await prisma.event.update({where:{id:e.id},data:{description:"合成来源更正"}});
     await expect(approveAssessmentCandidate(prisma,{assessmentId:candidate.id,approvalRef:"example",actor:teacher})).rejects.toThrow("失效");
     const stale=await s.event(8);
-    await expect(evaluateFormalSource(prisma,{...await selector("event",stale.id,"initiative"),method:"llm"},s.access,agent,
-      async()=>{throw new Error("should not call external model");})).rejects.toThrow("外发");
+    const request={...await selector("event",stale.id,"initiative"),method:"llm"};
+    const evaluator=vi.fn(async()=>{throw new Error("unexpected model call");});
+    await expect(evaluateFormalSource(prisma,request,s.access,teacher,evaluator)).rejects.toThrow("外发");
+    await expect(evaluateFormalSource(prisma,{...request,teacherAcknowledgedExternalProcessing:true},
+      s.access,agent,evaluator)).rejects.toThrow("仅教师本人");
+    expect(evaluator).not.toHaveBeenCalled();
   });
   it("freezes same-data comparison and records actual activation history/rollback without rewriting grades",async()=>{
     vi.setSystemTime(T);
