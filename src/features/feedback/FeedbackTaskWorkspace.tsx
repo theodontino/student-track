@@ -582,6 +582,7 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
   const rebuildingRestoredSourceSummaries = useRef(false);
   const loadedGroupRosterKey = useRef("");
   const loadedSingleRosterKey = useRef("");
+  const newlyCreatedSession = useRef("");
   const materialContextKey = useRef("");
   const operationScopeTokenRef = useRef("");
   const documentSaveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -960,6 +961,22 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
       dispatch({ type: "entries", entries });
     }
   }, [runs, state.draft.entries, state.stage, studentsBySession]);
+
+  // A new follower joins an existing common lesson. Resolve its confirmed
+  // revision after scope hydration, before an automatic library suggestion.
+  useEffect(() => {
+    const session = context.data?.session;
+    if (!session || session.code !== newlyCreatedSession.current || !taskScopeCurrent ||
+        state.stage !== "prepare" || draftPersistenceReadyScopeKey !== currentDraftScopeKey) return;
+    newlyCreatedSession.current = "";
+    if (context.data?.sessionCommonMaterialSelection === "explicit_none" || !confirmedGroupRevisionId ||
+        context.data?.groupProgress?.status !== "linked" || state.draft.revisionSource) return;
+    dispatch({ type: "draft", patch: {
+      materialSelection: {mode:"linked_revision", revisionId:confirmedGroupRevisionId},
+      pendingMaterialLessonNumber:null, materialSelectionInitialized:true,
+    }});
+  }, [context.data, taskScopeCurrent, state.stage, state.draft.revisionSource, draftPersistenceReadyScopeKey,
+    currentDraftScopeKey, confirmedGroupRevisionId]);
 
   useEffect(() => {
     if (!restoredScopeKey.current || restoredFromStorage.current || !context.data || state.stage === "studio" || state.draft.materialSelectionInitialized) return;
@@ -2328,6 +2345,7 @@ function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPl
       className={context.context.className}
       onClose={() => setSessionDialogOpen(false)}
       onSaved={(session) => {
+        newlyCreatedSession.current = session.code;
         context.setSessionCode(session.code);
         context.refresh();
       }}

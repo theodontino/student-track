@@ -1,5 +1,6 @@
 "use client";
 
+import { OperationHistory } from "./OperationHistory";
 import { B5BusinessPanels } from "./B5BusinessPanels";
 
 import { B5ConfirmedEvidencePanel, type ConfirmedEvidenceData, type EvaluationRuleOption } from "./B5ConfirmedEvidencePanel";
@@ -332,9 +333,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId, view
         <h3 className="font-semibold text-sm">运行与授权</h3>
         <p>教师凭据 {health?.teacherConfigured?"已配置":"未配置，正式写入关闭"} · 自动清算 {health?.scheduler?"已启动，仍需教师授权计划":"未启用，授权计划不会自动执行"} · 模型用量及订阅费用未知</p>
         <a className="underline" href="/system/integrations">连接与设备</a> · <a className="underline" href="/system/configuration">模型与配置</a>
-        <details><summary>最近操作轨迹 · 输入输出仅显示摘要</summary>
-          {health?.traces.map(t=>{const detail=JSON.parse(t.detail);return <details key={t.id} className="border-t py-1"><summary>{new Date(t.createdAt).toLocaleString()} · {detail.operation} · {detail.stage} · {detail.elapsedMs} ms</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(detail,null,2)}</pre></details>;})}
-        </details>
+        {health&&<OperationHistory rows={health.traces}/>}
       </section>}
       {view==="reset" && <ElementResetPanel key={classId} classId={classId} stage={stage}/>}
       {view==="queue"&&batches && <section className={panel} id="b5-approvals">

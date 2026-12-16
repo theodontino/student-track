@@ -86,6 +86,7 @@ export function createIsolatedTestEnvironment(): IsolatedTestEnvironment {
     LLM_SETTINGS_PATH: path.join(rootDir, "llm-settings.json"),
     DIARIZE_DATA_DIR: path.join(rootDir, "diarize"),
     STUDENT_TRACK_RUNTIME_ROOT: rootDir,
+    STUDENT_TRACK_MEDIA_ROOT: path.join(rootDir, "student-media"),
     STUDENT_TRACK_DATA_ROOT: path.join(rootDir, "data"),
     STUDENT_TRACK_ARCHIVES_ROOT: path.join(rootDir, "archives"),
     STUDENT_TRACK_FEEDBACK_ATTACHMENTS_ROOT: path.join(rootDir, "feedback-attachments"),
