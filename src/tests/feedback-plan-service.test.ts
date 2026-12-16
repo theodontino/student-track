@@ -128,7 +128,7 @@ async function createQueueControlPlan(studentCount: number) {
   });
   const students = await Promise.all(Array.from({ length: studentCount }, (_, index) => prisma.student.create({
     data: {
-      name: `调度学生${index + 1}`,
+      name: studentCount===27 ? "合成学员"+String(index+1).padStart(2,"0") : `调度学生${index + 1}`,
       studentId: `${studentNumber}-QUEUE-${index + 1}`,
       gender: index % 2 ? "女" : "男",
       enrollments: { create: { semesterId: semester.id, classId: classRecord.id } },
@@ -1955,3 +1955,25 @@ describe("feedback plan service", () => {
     expect(await prisma.feedbackAttachment.findUnique({ where: { id: attachment.id } })).toBeNull();
   });
 });
+
+it("freezes 27 synthetic feedback items and approves only unchanged revisions exactly once",async()=>{
+  const {freezePersistedApprovalBatch,decideApprovalBatch,executeApprovedBatch}=await import("@/services/evaluation/formal-approval-service");
+  const {plan}=await createQueueControlPlan(27);
+  const teacher={role:"teacher" as const,actorId:"test-teacher"};
+  const items=[];
+  for(const item of plan.items){
+    const {composition}=queueControlComposition(JSON.parse(item.evidenceSnapshot));
+    const patched=await patchFeedbackPlanItem(item.id,{composition,finalText:composition.draftFeedback});
+    items.push({itemId:item.id,summary:"合成反馈",payload:{itemId:item.id,hash:patched.finalTextHash,revision:patched.itemRevision}});
+  }
+  const batch=await freezePersistedApprovalBatch(prisma,{batchType:"feedback_approval",title:"合成内部审批",items},teacher);
+  const ref={batchId:batch.id,expectedBatchHash:batch.batchHash};
+  const action={...ref,actor:{role:"agent" as const,actorId:"test-agent"},executionKey:"test-feedback-"+batch.id};
+  await expect(executeApprovedBatch(prisma,action)).rejects.toThrow("尚未获教师批准");
+  await decideApprovalBatch(prisma,{...ref,decision:"approve",actor:teacher});
+  await prisma.feedbackPlanItem.update({where:{id:items[0]!.itemId},data:{itemRevision:{increment:1}}});
+  const result=await executeApprovedBatch(prisma,action);
+  expect(result.results.filter(i=>i.status==="invalidated")).toHaveLength(1);
+  expect(await prisma.feedbackPlanItem.count({where:{planId:plan.id,status:"approved"}})).toBe(26);
+  expect((await executeApprovedBatch(prisma,action)).idempotentReplay).toBe(true);
+},60000);

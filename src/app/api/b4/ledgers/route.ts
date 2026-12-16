@@ -1,3 +1,4 @@
+import { traceOperation } from "@/services/b4-ui/operation-trace";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireB5Actor } from "@/lib/b5-teacher-access";
@@ -119,6 +120,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
     const parsed = ledgerActionSchema.parse(body);
+    return await traceOperation("ledgers."+parsed.action,parsed,async()=>{
     const actor = await requireB5Actor(request.headers);
 
     switch (parsed.action) {
@@ -178,6 +180,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(result);
       }
     }
+      });
   } catch (error) {
     return questionBankRouteError(error, "处理正式账本操作失败");
   }

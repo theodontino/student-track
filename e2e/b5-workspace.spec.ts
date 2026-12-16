@@ -162,6 +162,15 @@ test("RC B 教师评价配置与只读规则回测",async({page,request})=>{
   test.setTimeout(90_000);
   const {productionCalibrationCandidate}=await import("../src/config/evaluation");
   const headers={"x-st-teacher-confirmation":TEST_TEACHER_CONFIRMATION};
+  if(process.env.STUDENT_TRACK_INTERNAL_CALIBRATION !== "1"){
+    await page.goto(url);
+    await expect(page.getByTestId("rc-b-evaluation")).toBeVisible();
+    await expect(page.getByText("规则历史与只读回测")).toHaveCount(0);
+    await expect(page.getByLabel("候选规则 JSON")).toHaveCount(0);
+    const result=await request.post("/api/b4/assessments",{headers,data:{action:"register_rules",rules:productionCalibrationCandidate}});
+    expect(result.status()).toBe(403);
+    return;
+  }
   const register=async(version:string)=>{
     const res=await request.post("/api/b4/assessments",{headers,data:{action:"register_rules",rules:{...productionCalibrationCandidate,version}}});
     expect(res.status()).toBe(201);

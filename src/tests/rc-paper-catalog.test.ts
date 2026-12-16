@@ -61,3 +61,23 @@ describe("RC A4 real catalog",()=>{
     expect((await readPaperCatalog(filter,0)).summary.papers-before.papers).toBe(1);
   });
 });
+
+it("paginates and replays a synthetic 1000-question catalog",async()=>{
+  const prefix=P+"scale";
+  for(let group=0;group<10;group++){
+    const ids=Array.from({length:100},(_,index)=>prefix+(100*group+index));
+    await prisma.question.createMany({data:ids.map(id=>({id,currentVersionId:id+"v",subject:"chemistry",level:"L2"}))});
+    await prisma.questionVersion.createMany({data:ids.map(id=>({id:id+"v",questionId:id,versionNumber:1,
+      changeKind:"initial_capture",stemText:id,answerText:"合成",analysisText:"解析",createdBy:"teacher"}))});
+  }
+  const pages:string[][]=[];
+  for(const offset of [0,30,0]){
+    const start=performance.now();
+    const result=await readPaperCatalog({searchText:prefix,subject:"chemistry"},offset);
+    console.info("RC catalog",offset,Math.round(performance.now()-start),"ms",Buffer.byteLength(JSON.stringify(result)),"bytes");
+    expect(result.total).toBe(1000);
+    pages.push(result.items.map(row=>row.id));
+  }
+  expect(new Set([...pages[0],...pages[1]]).size).toBe(60);
+  expect(pages[2]).toEqual(pages[0]);
+},30000);

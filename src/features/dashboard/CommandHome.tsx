@@ -114,7 +114,7 @@ export function CommandHome() {
           <CommandReports key={semesterId + "-" + revision} data={alerts} />
         )
       ) : saved?.index === index && saved.revision === revision ? (
-        <HomeFavoriteGrid tabs={[tab]} reportsById={definitions} liveMetaByReportId={meta} hideTabs />
+        <HomeFavoriteGrid presentation={workspaceState?.presentation} tabs={[tab]} reportsById={definitions} liveMetaByReportId={meta} hideTabs />
       ) : (
         <p role="status">正在刷新实时报表…</p>
       )}

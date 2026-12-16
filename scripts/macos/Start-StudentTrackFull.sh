@@ -14,6 +14,19 @@ student_track_require_macos
 student_track_initialize_full_environment
 
 runtime_root="$(student_track_runtime_root)"
+if [ -f "$runtime_root/teacher.verifier" ]; then
+  IFS= read -r STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER < "$runtime_root/teacher.verifier"
+  export STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER
+fi
+if [ -s "$runtime_root/automation.settings" ]; then
+  {
+    IFS= read -r mode
+    IFS= read -r rule
+  } < "$runtime_root/automation.settings"
+  export STUDENT_TRACK_RESET_SCHEDULER=0
+  unset STUDENT_TRACK_AGENT_EVALUATION_RULE_ID
+  if [ "$mode" = ENABLE ]; then export STUDENT_TRACK_RESET_SCHEDULER=1; fi
+fi
 app_root="$runtime_root/app"
 node_root="$runtime_root/node"
 student_track_assert_portable_node "$node_root"

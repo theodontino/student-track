@@ -216,3 +216,68 @@ export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
     agent_tasks: [] as Array<{id:string;title:string;meta:string}>,
   };
 }
+
+export async function moveFavorite(db:PrismaClient,id:string,direction:-1|1,wholeTab:boolean){
+  return db.$transaction(async tx=>{
+    const ownerKey="local_teacher";
+    const rows=await tx.workspaceDashboardTile.findMany({where:{ownerKey},orderBy:[{tabIndex:"asc"},{slotIndex:"asc"}]});
+    const tile=rows.find(t=>t.id===id);
+    if(!tile)throw new ServiceError("收藏已变化",409);
+    const tabs=[...new Set(rows.map(t=>t.tabIndex))];
+    const tab=rows.filter(t=>t.tabIndex===tile.tabIndex);
+    if(wholeTab){
+      const dest=tabs[tabs.indexOf(tile.tabIndex)+direction];
+      if(dest===undefined)throw new ServiceError("已到页签边界",409);
+      await tx.workspaceDashboardTile.updateMany({where:{ownerKey,tabIndex:dest},data:{tabIndex:tile.tabIndex}});
+      await tx.workspaceDashboardTile.updateMany({where:{ownerKey,id:{in:tab.map(t=>t.id)}},data:{tabIndex:dest}});
+      return;
+    }
+    const index=tab.indexOf(tile);
+    if(!tab[index+direction])throw new ServiceError("已到卡片边界",409);
+    tab.splice(index,1);
+    tab.splice(index+direction,0,tile);
+    const packed=packTabPlacements(tab.map(t=>({placementId:t.id,reportId:t.id,title:t.title,mode:"live",
+      layoutSize:(t.width+"x"+t.height) as HomePlacement["layoutSize"]})));
+    if(!packed.fits)throw new ServiceError("该顺序无法放入 2×2 页签",409);
+    for(const [i,t] of tab.entries()){
+      const {row,col}=packed.positioned[i]!;
+      await tx.workspaceDashboardTile.update({where:{id:t.id},data:{slotIndex:(row-1)*2+col-1}});
+    }
+  });
+}
+
+export const presentationSchema=z.strictObject({
+  density:z.enum(["chat","dashboard","outliner"]).default("dashboard"),
+  preference:z.enum(["minimal","auto","rich"]).default("auto"),
+  alerts:z.array(z.strictObject({key:z.string().max(512),state:z.enum(["seen","deferred","false_positive","handled"]),at:z.number()})).max(200).default([]),
+});
+export async function workspacePresentation(db:PrismaClient){
+  const existing=await db.workspaceOutlinerPreference.findUnique({where:{ownerKey:"local_teacher:presentation"}});
+  return presentationSchema.parse(existing?JSON.parse(existing.prefsJson):{});
+}
+export async function updatePresentation(db:PrismaClient,patch:{density?:"chat"|"dashboard"|"outliner";preference?:"minimal"|"auto"|"rich";alert?:{key:string;state:"seen"|"deferred"|"false_positive"|"handled"}}){
+  const ownerKey="local_teacher:presentation";
+  return db.$transaction(async tx=>{
+    const row=await tx.workspaceOutlinerPreference.findUnique({where:{ownerKey}});
+    const prev=presentationSchema.parse(row?JSON.parse(row.prefsJson):{});
+    const {alert,...view}=patch;
+    const alerts=alert?[{...alert,at:Date.now()},...prev.alerts.filter(a=>a.key!==alert.key)].slice(0,200):prev.alerts;
+    const prefsJson=JSON.stringify(presentationSchema.parse({...prev,...view,alerts}));
+    await tx.workspaceOutlinerPreference.upsert({where:{ownerKey},create:{ownerKey,prefsJson},update:{prefsJson}});
+  });
+}
+
+export async function workspaceResources(db:PrismaClient){
+  const [bank,tasks,feedback]=await Promise.all([
+    db.$queryRaw<{total:bigint;annotated:bigint;teacher:bigint}[]>`SELECT COUNT(DISTINCT q.id) AS total,
+      COUNT(DISTINCT a.questionId) AS annotated,
+      COUNT(DISTINCT CASE WHEN a.source='teacher' THEN q.id END) AS teacher
+      FROM Question q LEFT JOIN QuestionAnnotation a ON a.questionId=q.id AND a.isActive=1
+      AND (a.questionVersionId IS NULL OR a.questionVersionId=q.currentVersionId)
+      AND a.dimension NOT IN ('prerequisite_check','image_semantics') WHERE q.currentVersionId IS NOT NULL`,
+    db.teacherTask.groupBy({by:["status"],where:{class:{deletedAt:null,semester:{deletedAt:null}}},_count:true}),
+    db.feedbackPlanItem.count({where:{status:"needs_review",plan:{archivedAt:null,semester:{deletedAt:null},OR:[{classId:null},{class:{deletedAt:null}}]}}}),
+  ]);
+  return {total:Number(bank[0]?.total??0),annotated:Number(bank[0]?.annotated??0),teacher:Number(bank[0]?.teacher??0),
+    pending:tasks.find(t=>t.status==="pending")?._count??0,completed:tasks.find(t=>t.status==="completed")?._count??0,feedback,asOf:Date.now()};
+}

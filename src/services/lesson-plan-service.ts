@@ -1,3 +1,4 @@
+import { currentPolicy } from "./evaluation/teaching-decisions";
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { PlanInput } from "@/lib/contracts/lesson-plan";
@@ -60,6 +61,7 @@ type SlotConflict = {
   reason: string;
 };
 type Lesson = {
+  teachingPolicy?: Awaited<ReturnType<typeof currentPolicy>>;
   title: string;
   brief: LessonInput;
   studentIds: string[];
@@ -518,7 +520,7 @@ export async function planLesson(input: PlanInput) {
       semester: { deletedAt: null },
       class: { deletedAt: null },
     },
-    select: { classId: true, semesterId: true },
+    select: { classId: true, semesterId: true, date:true },
   });
   if (!session?.classId)
     throw new ApiError("目标班级课次不可用", 404, "not_found");
@@ -569,7 +571,11 @@ export async function planLesson(input: PlanInput) {
     targetSessionId,
   };
   if (input.minutes) brief.minutes = input.minutes;
-  const draft = await prepareLesson(brief, true);
+  const teachingPolicy = await currentPolicy(prisma,session.classId,session.date);
+  const effectiveBrief = teachingPolicy ? {...brief,
+    excludedKnowledgeTags:[...new Set([...(brief.excludedKnowledgeTags??[]), ...teachingPolicy.excluded])],
+  } : brief;
+  const draft = await prepareLesson(effectiveBrief,true);
   if (
     prev &&
     JSON.stringify(prev.studentIds) !== JSON.stringify(draft.studentIds)
@@ -723,7 +729,7 @@ export async function planLesson(input: PlanInput) {
       ? []
       : [{ questionId: a.questionId, versionId: a.versionId, number: idx + 1 }],
   );
-  const pinnedCheck = await verifyPinnedLessonActivities(retainedSlots, brief);
+  const pinnedCheck = await verifyPinnedLessonActivities(retainedSlots, effectiveBrief);
   const pinnedConflictByNumber = new Map(
     pinnedCheck.slotConflicts.map((c) => [c.number, c]),
   );
@@ -884,6 +890,7 @@ export async function planLesson(input: PlanInput) {
               : null,
         }))
       : [];
+  lesson.teachingPolicy = teachingPolicy;
   const previewHash = createHash("sha256")
     .update(JSON.stringify(lesson))
     .digest("hex");
@@ -933,6 +940,8 @@ export async function planLesson(input: PlanInput) {
   return prisma.$transaction(async (tx) => {
     const saved = await findPriorSave(tx, jobId, requestKey!, hash);
     if (saved) return saved;
+    if (JSON.stringify(await currentPolicy(tx,lesson.classId,session.date)) !== JSON.stringify(teachingPolicy))
+      conflict("政策已变化，请重新预演");
     const current = await tx.agentCheckpoint.findFirst({
       where: { jobId },
       orderBy: { revision: "desc" },
@@ -983,13 +992,20 @@ export async function exportLesson(
   mode: "student" | "teacher",
   revision?: number,
 ) {
-  const { lesson } = await planLesson({
+  const { lesson, revision: savedRevision } = await planLesson({
     operation: "plan_lesson",
     action: "read",
     targetSessionId,
     revision,
   });
-  const brief = lesson.brief;
+  const session = await prisma.classSession.findUniqueOrThrow({where:{id:targetSessionId},select:{date:true}});
+  const active = await currentPolicy(prisma,lesson.classId,session.date);
+  if(JSON.stringify(active)!==JSON.stringify(lesson.teachingPolicy??null)) conflict("政策已变化，请重新预演并审批");
+  if(active){
+    const decision=await prisma.teachingDecision.findFirst({where:{kind:"lesson",scopeKey:targetSessionId},orderBy:{revision:"desc"}});
+    if(!decision||JSON.parse(decision.factsJson).request.revision!==savedRevision) conflict("请先审批当前教案版本");
+  }
+  const brief = {...lesson.brief,excludedKnowledgeTags:[...new Set([...(lesson.brief.excludedKnowledgeTags??[]),...(active?.excluded??[])])]};
   const pinnedCheck = await verifyPinnedLessonActivities(
     lesson.activities,
     brief,
@@ -1043,7 +1059,7 @@ export async function exportLesson(
     mode,
     lesson: {
       title: lesson.title,
-      goal: lesson.brief.semesterGoal,
+      goal: [lesson.brief.semesterGoal,lesson.teachingPolicy?.goal,lesson.teachingPolicy?.constraint,lesson.teachingPolicy?.method].filter(Boolean).join(" · "),
       walkMinutes: lesson.walkMinutes,
       carryMinutes: lesson.carryMinutes,
       activities: lesson.activities.map(({ role, minutes, instruction }) => ({

@@ -1,3 +1,4 @@
+import { traceOperation } from "@/services/b4-ui/operation-trace";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { confirmSchoolIdentity, confirmSchoolExam, revokeSchoolExam, previewOpportunityWindow, confirmOpportunityWindow, revokeOpportunityWindow, listConfirmedEvaluationFacts } from "@/services/evaluation/confirmed-evidence";
@@ -71,6 +72,9 @@ function serializeAssessment(row: Record<string, unknown>) {
   );
 }
 
+// Only internal calibration builds expose the experimental controls.
+const experiments = process.env.STUDENT_TRACK_INTERNAL_CALIBRATION === "1";
+
 export async function GET(request: NextRequest) {
   try {
     const studentId = request.nextUrl.searchParams.get("studentId")?.trim();
@@ -91,6 +95,7 @@ export async function GET(request: NextRequest) {
       const rows=active?await prisma.communicationAssessment.findMany({where:{studentId,rulesId:active.rulesId},orderBy:{revision:"desc"}}):[];
       return NextResponse.json({...identity,rulesId:active?.rulesId??null,communicationAssessments:rows},{headers:{"Cache-Control":"no-store"}});
     }
+    if(!experiments && (mode==="rule_comparison" || mode==="rule_history")) throw new ServiceError("当前版本未开放实验评分配置",403);
     if(mode==="rule_comparison"){
       const params=request.nextUrl.searchParams;
       return NextResponse.json(await runScoringComparison(prisma,{
@@ -118,11 +123,11 @@ export async function GET(request: NextRequest) {
         take: 50,
       }),
       listConfirmedEvaluationFacts(prisma,studentId,{...auth,semesterId}),
-      prisma.scoringRuleVersion.findMany({select:{id:true,version:true,contentHash:true,configJson:true},orderBy:{createdAt:"desc"}}),
+      experiments ? prisma.scoringRuleVersion.findMany({select:{id:true,version:true,contentHash:true,configJson:true},orderBy:{createdAt:"desc"}}) : [],
     ]);
     return NextResponse.json(
       {
-        effective,evidence,rules,
+        effective,evidence,rules,experiments,
         assessments: candidates.map((c) => serializeAssessment(c as unknown as Record<string, unknown>)),
       },
       { headers: { "Cache-Control": "no-store" } },
@@ -136,6 +141,8 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
     const parsed = postActionSchema.parse(body);
+    if(!experiments && (parsed.action==="register_rules" || parsed.action==="activate_rules")) throw new ServiceError("当前版本未开放实验评分配置",403);
+    return await traceOperation("assessments."+parsed.action,parsed,async()=>{
     const actor = await requireB5Actor(request.headers, parsed.action === "submit_candidate"||parsed.action==="evaluate_source");
 
     switch (parsed.action) {
@@ -221,6 +228,7 @@ export async function POST(request: NextRequest) {
         });
       }
     }
+    });
   } catch (error) {
     return questionBankRouteError(error, "处理正式评价操作失败");
   }

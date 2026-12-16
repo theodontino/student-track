@@ -688,19 +688,19 @@
 .command-workspace[data-panel="students"]
   [data-testid="b5-ledger-approval-panels"]
   > .grid
-  > :is(#b5-renewal, #b5-commitments, #b5-class-overview, #b5-approvals, #b5-reset),
+  > :is(#rc-operations, #rc-policy, #rc-feedback, #b5-renewal, #b5-commitments, #b5-class-overview, #b5-approvals, #b5-reset),
 .command-workspace[data-panel="classes"]
   [data-testid="b5-ledger-approval-panels"]
   > .grid
-  > section:not(#b5-class-overview),
+  > section:not(#b5-class-overview, #rc-policy),
 .command-workspace[data-panel="business"]
   [data-testid="b5-ledger-approval-panels"]
   > .grid
-  > section:not(#b5-renewal, #b5-commitments, #b5-credit),
+  > section:not(#rc-feedback, #b5-student-work, #b5-renewal, #b5-commitments, #b5-credit),
 .command-workspace[data-panel="approvals"]
   [data-testid="b5-ledger-approval-panels"]
   > .grid
-  > section:not(#b5-approvals, #b5-reset) {
+  > section:not(#rc-operations, #b5-approvals, #b5-reset) {
   display: none;
 }
 .command-workspace[data-panel="classes"] #b5-class-overview {

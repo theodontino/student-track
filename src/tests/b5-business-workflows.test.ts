@@ -89,3 +89,22 @@ describe("B5 business workflows",()=>{
     expect(overview.dimensions.every(d=>d.eligible===2&&d.covered<=2)).toBe(true);
   });
 });
+
+it("limits class policy to the reviewed revision, effective dates and class",async()=>{
+  const {semester,a,b}=await seed();
+  const {freezePersistedApprovalBatch,decideApprovalBatch}=await import("@/services/evaluation/formal-approval-service");
+  const {currentPolicy}=await import("@/services/evaluation/teaching-decisions");
+  const payload={kind:"policy",semesterId:semester.id,classId:a.id,expectedRevision:0,
+    goal:"独立完成",denominator:"在读全班",method:"分层练习",constraint:"先备核实",excluded:["示例"],
+    start:"2026-10-01",end:"2026-11-30",review:"2026-11-01",enabled:true};
+  const batch=await freezePersistedApprovalBatch(prisma,{batchType:"teaching_decision",title:"合成政策",
+    items:[{itemId:P+"policy",summary:"合成政策",payload}]},teacher);
+  const ref={batchId:batch.id,expectedBatchHash:batch.batchHash};
+  await decideApprovalBatch(prisma,{...ref,decision:"approve",actor:teacher});
+  expect(await currentPolicy(prisma,a.id,payload.start)).toBeNull();
+  await runAgentOperation({operation:"rc_execute_approved",...ref,executionKey:P+"activate-policy"});
+  expect(await currentPolicy(prisma,a.id,payload.start)).toMatchObject({goal:payload.goal,revision:1});
+  expect(await currentPolicy(prisma,b.id,payload.start)).toBeNull();
+  expect(await currentPolicy(prisma,a.id,"2026-12-01")).toBeNull();
+  await prisma.teachingDecision.deleteMany({where:{batchId:batch.id}});
+});

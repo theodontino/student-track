@@ -38,6 +38,7 @@ function prepareE2EServerWorkspace(projectRoot: string, rootDir: string) {
   for (const file of [
     "LICENSE",
     "package.json",
+    "instrumentation.ts",
     "next.config.ts",
     "postcss.config.mjs",
     "tsconfig.json",

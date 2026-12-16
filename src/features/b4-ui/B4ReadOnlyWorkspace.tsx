@@ -8,6 +8,7 @@ import {
   type LessonPrepSessionOption,
   type SelectionSnapshotOption,
 } from "@/features/b4-ui/B4LessonPrepSlice";
+import { workspacePanel } from "./workspace-links";
 import { useCommand } from "@/features/dashboard/CommandContext";
 import { B5LedgerAndApprovalPanels } from "@/features/b4-ui/B5LedgerAndApprovalPanels";
 import { HomeFavoriteGrid } from "@/features/b4-ui/HomeFavoriteGrid";
@@ -37,8 +38,7 @@ export function B4ReadOnlyWorkspace() {
   const [panel, setPanel] = useState("all");
   useEffect(() => {
     const sync = () => {
-      const destinations:Record<string,string>={"#b5-pop":"students","#b5-student-work":"students","#b5-class-overview":"classes","#b5-renewal":"business","#b5-commitments":"business","#b5-approvals":"approvals","#b5-teaching-tools":"teaching","#lesson-prep":"teaching"};
-      const value = destinations[window.location.hash]??new URLSearchParams(window.location.search).get("panel");
+      const value = workspacePanel(window.location.hash) ?? new URLSearchParams(window.location.search).get("panel");
       setPanel(value && ["teaching","students","classes","business","approvals"].includes(value) ? value : "all");
     };
     // Next can navigate between fragments without remounting the workspace.
@@ -91,9 +91,10 @@ export function B4ReadOnlyWorkspace() {
   const [classId, setClassId] = useState("");
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [studentId, setStudentId] = useState("");
-  const { workspaceState, reload } = useCommand();
+  const { workspaceState, reload, alerts, clock } = useCommand();
   const [pinStatus, setPinStatus] = useState("");
 
+  const [size,setSize]=useState("2x1");
   const [targetTab, setTargetTab] = useState(0);
   const [activeTab, setActiveTab] = useState("tab-metrics");
   const [saving, setSaving] = useState(false);
@@ -342,6 +343,19 @@ export function B4ReadOnlyWorkspace() {
     [students, classId],
   );
 
+  const resources=workspaceState?.resources;
+
+  const presentation=workspaceState?.presentation;
+  const flags=[
+    ...(alerts?.studentRisks??[]).map(r=>({key:JSON.stringify([semesterId,r.studentId,r.level,r.lastActivityAt,r.signals.map(s=>s.type)]),title:r.studentName+" · "+r.signals.map(s=>s.label).join(" / "),evidence:r.signals.map(s=>s.evidence).join("；"),href:"/students/"+encodeURIComponent(r.studentId)})),
+    ...(workspaceState?.outlinerFeed.commitments??[]).filter(c=>c.dueAt!==null&&c.dueAt<clock).map(c=>({key:"due:"+c.id+":"+c.dueAt,title:"承诺到期 · "+c.title,evidence:c.meta,href:"/students/"+encodeURIComponent(c.studentId)})),
+  ];
+  const scopedTaskText = JSON.stringify({operation:"rc_report",semesterId,classId,...(studentId?{studentId}:{})});
+
+  function copyScopedTask() {
+    void navigator.clipboard?.writeText(scopedTaskText).catch(() => setPinStatus("复制失败"));
+  }
+
   useEffect(() => {
     if (loading || !semesterId || loadedSemesterId !== semesterId || error) return;
     const url = new URL(window.location.href);
@@ -355,6 +369,7 @@ export function B4ReadOnlyWorkspace() {
     if(!url.hash) return;
     const scroll = () => {
       const el = document.getElementById(url.hash.slice(1));
+      if(el instanceof HTMLDetailsElement) el.open = true;
       if(el) el.scrollIntoView({block:"start"});
       return !!el;
     };
@@ -367,6 +382,17 @@ export function B4ReadOnlyWorkspace() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-4 command-workspace" data-panel={panel}>
+      {resources&&<details className="rounded border px-3 py-2 text-xs">
+        <summary>全库 · 题目 {resources.total}　待核反馈 {resources.feedback}　待办 {resources.pending}　已完成 {resources.completed}　当前关注 {flags.length}</summary>
+        <p className="py-2">截至 {new Date(resources.asOf).toLocaleString()} · 当前有版本的题目 · 有效语义标注 {resources.annotated}/{resources.total||"不适用"} · 教师来源标注 {resources.teacher}/{resources.total||"不适用"}（独立核实结果见题库）</p>
+        <div className="flex flex-wrap gap-3"><Link href="/questions/library">查看题库证据</Link><Link href="/feedback">打开反馈计划</Link><Link href="#rc-operations">操作轨迹</Link></div>
+        <p className="py-2">以下是学期关注信号与简表中的到期承诺。处理标记不修改原始事实，不改变评价。</p>
+        {flags.map(f=>{const previous=presentation?.alerts.find(a=>a.key===f.key);const deferred=previous?.state==="deferred"&&previous.at+86400000>clock;
+          return <details key={f.key} className="border-t py-1"><summary>{f.title} · {deferred?"暂缓一天":previous?.state==="handled"?"已处理":previous?.state==="false_positive"?"已标误报":previous?.state==="seen"?"已看":"待看"}</summary>
+            <p>{f.evidence}</p><Link className="underline" href={f.href}>核对学生记录</Link>
+            {Object.entries({seen:"已看",deferred:"暂缓一天",false_positive:"误报",handled:"已处理"}).map(([state,label])=><button className="ml-2 rounded border px-2 py-1" key={state} disabled={saving} onClick={()=>updateWorkspace({action:"presentation",patch:{alert:{key:f.key,state}}},"已更新处理标记")}>{label}</button>)}
+          </details>;})}
+      </details>}
       <PageHeader
         title="教学与学生工作台"
         description="实时看板与教学简表。正式写入需教师确认，外部消息由教师手动发送。"
@@ -449,6 +475,15 @@ export function B4ReadOnlyWorkspace() {
               <div className="flex flex-wrap items-center gap-2">
                 {pinStatus && <span role="status">{pinStatus}</span>}
                 <button type="button" onClick={() => { reload(); setRefresh(v => v + 1); }}>刷新简表与收藏</button>
+                <select aria-label="报表密度" disabled={saving} value={presentation?.density??"dashboard"} onChange={e=>updateWorkspace({action:"presentation",patch:{density:e.target.value}},"已保存密度")}>
+                  <option value="chat">对话 · 宽松</option><option value="dashboard">看板 · 紧凑</option><option value="outliner">简表 · 极紧凑</option>
+                </select>
+                <select aria-label="生成偏好" disabled={saving} value={presentation?.preference??"auto"} onChange={e=>updateWorkspace({action:"presentation",patch:{preference:e.target.value}},"已保存展示偏好")}>
+                  <option value="minimal">最小</option><option value="auto">自动</option><option value="rich">丰富</option>
+                </select>
+                <select aria-label="收藏尺寸" value={size} onChange={e=>setSize(e.target.value)}>
+                  {["1x1","2x1","1x2","2x2"].map(v=><option key={v}>{v}</option>)}
+                </select>
                 <select aria-label="收藏目标页" value={targetTab} onChange={e => setTargetTab(Number(e.target.value))}>
                   {Array.from({ length: 13 }, (_, i) => <option key={i} value={i}>收藏 {i + 1}</option>)}
                 </select>
@@ -459,7 +494,7 @@ export function B4ReadOnlyWorkspace() {
                     action: "pin_tile", tile: {
                       title: `${classes.find(c => c.id === classId)?.name || "班级"} 实时指标`,
                       queryId: "b4.metrics.overview", tabIndex: targetTab,
-                      scopeParams: { semesterId, classIds: [classId] }, width: 2, height: 1,
+                      scopeParams: { semesterId, classIds: [classId] }, width:Number(size[0]), height:Number(size[2]),
                     },
                   }, "已收藏到服务端实时网格")}
                   className="rounded border border-[var(--color-border)] px-2 py-1 disabled:opacity-50"
@@ -476,16 +511,29 @@ export function B4ReadOnlyWorkspace() {
               <a className="underline" href="#b5-renewal">客户与续班</a>
               <Link className="underline" href="/system/configuration">偏好与设置</Link>
             </nav>
-            <div hidden={panel !== "all" && panel !== "teaching"}><HomeFavoriteGrid tabs={tabs} reportsById={reportsById} liveMetaByReportId={liveMetaByReportId}
+            <div hidden={panel !== "all" && panel !== "teaching"}>
+            {!!tiles?.length&&<details className="text-xs"><summary>排列收藏页与卡片</summary>
+              {tiles.map(t=><div key={t.id} className="flex flex-wrap gap-2 border-b py-2"><span>第 {t.tabIndex+1} 页 · {t.title} · {t.width}×{t.height}</span>
+                {["前移","后移","整页前移","整页后移"].map((label,i)=><button type="button" className="underline" disabled={saving} key={label} onClick={()=>updateWorkspace({action:"move",id:t.id,direction:i%2?1:-1,wholeTab:i>1},"排列已保存")}>{label}</button>)}
+              </div>)}
+            </details>}
+            <HomeFavoriteGrid presentation={presentation} tabs={tabs} reportsById={reportsById} liveMetaByReportId={liveMetaByReportId}
               activeTabId={activeTab} onSelectTab={setActiveTab}
               onRemovePlacement={activeTab.startsWith("saved-") && tabs.some(t => t.tabId === activeTab)
                 ? (_, id) => updateWorkspace({ action: "remove_tile", id }, "已移除收藏")
                 : undefined} /></div>
             <section hidden={panel !== "all" && panel !== "teaching"} id="b5-teaching-tools" className="rounded border p-3 space-y-2 text-xs">
-              <h3 className="font-medium">教学工作台 · 复用现有工具</h3>
-              <div className="flex flex-wrap gap-3"><Link className="underline" href="/questions">试卷分析与作答</Link><Link className="underline" href="/feedback">反馈与落实</Link><Link className="underline" href="/step-inbox">课堂证据</Link><Link className="underline" href="/report">确定性报表</Link></div>
-              <p>教学方法：VPS、断点四判据、停钉探递退、ChemReview。具体步骤与 Skill 由教师维护，未登记不自动执行。</p>
+              <h3 className="font-medium">教学工具</h3>
+              <div className="flex flex-wrap gap-3"><Link className="underline" href="/questions">试卷分析与作答</Link><Link className="underline" href="/feedback">反馈与落实</Link><Link className="underline" href="/step-inbox">课堂证据</Link><Link className="underline" href="/report">确定性报表</Link><button type="button" className="underline" onClick={copyScopedTask}>复制教学范围给 Agent</button></div>
+              <details><summary>教学方法与可信 Skill</summary>
+                <p>选择教学方法，复制讨论任务。教师可以在班级政策中记录适用条件、具体步骤和复查日期。</p>
+                {["VPS","断点四判据","停钉探递退","ChemReview"].map(method=><button key={method} className="mr-2 rounded border p-1" onClick={()=>navigator.clipboard.writeText(JSON.stringify({method,semesterId,classId,task:"请基于已确认教学方法与本班政策提出教学安排，列出证据、时间预算与待核实事项。缺少方法说明时不要猜测。仅讨论，不写入。"})).then(()=>setPinStatus("已复制教学安排任务"),()=>setPinStatus("无法访问剪贴板"))}>{method}</button>)}
+                <h4>student-track-after-class · 版本 1 · 本地 Agent</h4>
+                <p>输入为学期、班级、课次与教师选定材料。仅可在已授权班级使用 st-agent catalog 和 call。先核对名单与课次，整理材料，生成待审计划，交给教师核实。外部模型处理前说明数据去向并取得许可。产物为计划与草稿，审批、实际交付和发送另行确认。</p>
+                <button className="underline" onClick={()=>navigator.clipboard.writeText(JSON.stringify({skill:"student-track-after-class",semesterId,classId,task:"仅列出本班待处理课次与阻塞，等待教师选择"})).then(()=>setPinStatus("已复制 Skill 输入"),()=>setPinStatus("无法访问剪贴板"))}>复制 Skill 输入</button>
+              </details>
             </section>
+            <div id="rc-prep" className="scroll-mt-24"/>
             <div hidden={panel !== "all" && panel !== "teaching"} id="lesson-prep"><B4LessonPrepSlice
               semesterId={semesterId}
               sessions={prepSources.sessions}

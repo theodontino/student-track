@@ -326,7 +326,13 @@ export async function createTeacherTask(input: {
 }
 
 export async function approveFeedbackPlanItems(input: { planId: string; itemIds?: string[]; expectedHashes?: Record<string, string> }, db: PrismaClient = prisma) {
-  const approved = await db.$transaction(async (tx) => {
+  const approved = await db.$transaction(tx=>approveFeedbackInTransaction(tx,input));
+  const detail = await getFeedbackPlan(approved.id, db);
+  if (!detail) throw new Error("反馈计划批准后无法读取");
+  return detail;
+}
+
+export async function approveFeedbackInTransaction(tx:Prisma.TransactionClient,input:Parameters<typeof approveFeedbackPlanItems>[0]) {
     const plan = await tx.feedbackPlan.findUnique({ where: { id: input.planId }, include: { items: { include: { tasks: true, student: true } } } });
     if (!plan) throw new ApiError("反馈计划不存在", 404, "not_found", false);
     assertStudentPlanWritable(plan);
@@ -389,10 +395,6 @@ export async function approveFeedbackPlanItems(input: { planId: string; itemIds?
     const status = derivePlanStatus(nextItems);
     const allApproved = nextItems.every((item) => item.status === "approved" || item.status === "exported");
     return tx.feedbackPlan.update({ where: { id: plan.id }, data: { status, approvedAt: allApproved ? new Date() : null }, include: { items: true } });
-  });
-  const detail = await getFeedbackPlan(approved.id, db);
-  if (!detail) throw new Error("反馈计划批准后无法读取");
-  return detail;
 }
 
 export async function updateTeacherTaskStatus(id: string, status: "pending" | "completed" | "cancelled", db: PrismaClient = prisma, expectedUpdatedAt?: Date) {

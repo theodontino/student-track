@@ -1,3 +1,4 @@
+import { currentPolicy } from "./evaluation/teaching-decisions";
 import { ApiError } from "@/lib/api-errors";
 import { readTranscriptFacts } from "@/lib/classroom-transcript";
 import {
@@ -294,6 +295,7 @@ export async function getLessonContext(input: LessonContextInput) {
   });
   return {
     session,
+    teachingPolicy: await currentPolicy(prisma,scope.classId,session.date),
     schedule,
     participants: roster
       .filter((r) => ids.includes(r.student.id))

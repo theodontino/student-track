@@ -20,6 +20,8 @@ import type { LessonPrepSessionOption } from "@/features/b4-ui/B4LessonPrepSlice
 import type { SavedOutlinerPrefs, OutlinerGroupKey } from "@/lib/b4-ui/home-grid";
 import type { B4OutlinerEntry } from "@/features/b4-ui/B4OutlinerPanel";
 type WorkspaceStateResponse = {
+  presentation:{density:"chat"|"dashboard"|"outliner";preference:"minimal"|"auto"|"rich";alerts:{key:string;state:string;at:number}[]};
+  resources:{total:number;annotated:number;teacher:number;pending:number;completed:number;feedback:number;asOf:number};
   tiles: Array<{
     id: string;
     title: string;
@@ -357,6 +359,7 @@ function useCommandData() {
     updatePrefs: (outlinerPrefs: SavedOutlinerPrefs) =>
       setWorkspace((prev) => (prev ? { ...prev, outlinerPrefs } : prev)),
     board,
+    clock,
     boardError,
     workspaceState,
     scope,

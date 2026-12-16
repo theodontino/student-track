@@ -104,7 +104,7 @@ export async function prepareReset(tx: Prisma.TransactionClient, raw: unknown) {
 }
 
 export async function settleFrozenReset(tx: Prisma.TransactionClient, raw: Record<string, unknown>,
-  approval: { id: string; approvedAt: Date; approvedBy: string }) {
+  approval: { id: string; approvedAt: Date; approvedBy: string; scheduled?:boolean }) {
   if (!raw.schedule || !raw.nodeId) throw new ServiceError("缺少冻结计划，未执行任何清算", 409);
   const { payload, scopeKey, studentIds, entries, preview } = await prepareReset(tx,
     { schedule: raw.schedule, nodeId: raw.nodeId, balancePolicy: raw.balancePolicy });
@@ -130,17 +130,18 @@ export async function settleFrozenReset(tx: Prisma.TransactionClient, raw: Recor
     if (!result.executable) throw new ServiceError("手动清算阻断: " + result.reason, 409);
   }
   // Approval state and every ledger row commit together in the caller's transaction.
+  const key="batch-reset:"+approval.id+(approval.scheduled?":"+nodeId:"");
   return tx.elementResetExecution.create({
     data: {
       quarterKey: schedule.quarterKey, nodeId, scopeKey, mode:schedule.mode,
       cutoffAt:new Date(preview.cutoffAt), completedAt:now, configHash:preview.configHash,
-      previewHash:preview.previewHash, idempotencyKey:"batch-reset:"+approval.id,
+      previewHash:preview.previewHash, idempotencyKey:key,
       authorizedBy:approval.approvedBy, authorizedAt:approval.approvedAt, approvalBatchId:approval.id,
       entries: { create:preview.items.map(i => ({
         studentId:i.studentId, entryKind:i.clearPoints > 0 ? "reset_clear" : "zero_balance_complete",
         balanceBefore:i.availableBalance, clearedAmount:i.clearPoints,
         balanceAfter:i.availableBalance-i.clearPoints,
-        idempotencyKey:"batch-reset:"+approval.id+":"+i.studentId,
+        idempotencyKey:key+":"+i.studentId,
       })) },
     }, include:{ entries:true },
   });

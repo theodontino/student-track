@@ -884,6 +884,20 @@ async function verifyAssessmentUpgrade(projectRoot: string, temporaryDirectory: 
   const after = await inspect(databasePath, columns);
   assertPreserved(before, after, "评分版本后续升级");
   assertColumnsAvailable(after, columns, "评分版本后续升级");
+  // SQLite inserts ADD COLUMN fields immediately before the original table constraints.
+  if (laterMigrations.includes("20261216020000_rc_evaluation_production")) {
+    const table = "table:EventAssessment";
+    const anchor = '"invalidated" BOOLEAN NOT NULL DEFAULT false,';
+    expectedSchema.set(table, expectedSchema.get(table)!.replace(anchor,
+      anchor + ' "productionJson" TEXT, "effectiveReason" TEXT,'));
+    expectedSchema.set("trigger:assessment_production_immutable", normalizeSchemaSql(
+      `CREATE TRIGGER assessment_production_immutable BEFORE UPDATE OF productionJson ON EventAssessment
+       BEGIN SELECT RAISE(ABORT,'immutable production provenance'); END;`));
+    expectedSchema.set("trigger:assessment_effective_reason_immutable", normalizeSchemaSql(
+      `CREATE TRIGGER assessment_effective_reason_immutable BEFORE UPDATE OF effectiveReason ON EventAssessment
+       WHEN OLD.status!='pending' OR NEW.status!='effective'
+       BEGIN SELECT RAISE(ABORT,'immutable effective reason'); END;`));
+  }
   assertAssessmentSchema(expectedSchema, await assessmentSchema(databasePath), "评分版本后续升级");
 
   const archiveDir = path.join(temporaryDirectory, "assessment-archives");

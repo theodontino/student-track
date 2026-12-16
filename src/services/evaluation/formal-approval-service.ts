@@ -1,3 +1,4 @@
+import { businessFacts, executeBusiness } from "./business-approval";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { ApprovalBatch, Prisma, PrismaClient } from "@/generated/prisma/client";
@@ -9,7 +10,7 @@ import { ServiceError } from "@/services/service-error";
 
 export type ApprovalActor = { role: "teacher" | "agent"; actorId: string };
 export const APPROVAL_BATCH_TYPES = [
-  "assessment_publish", "credit_settlement", "element_reset", "wcg_prefill", "external_send",
+  "teaching_decision", "feedback_approval", "intervention", "assessment_publish", "credit_settlement", "scheduled_reset", "element_reset", "wcg_prefill", "external_send",
 ] as const;
 export type ApprovalBatchType = (typeof APPROVAL_BATCH_TYPES)[number];
 const id = z.string().trim().min(1);
@@ -59,7 +60,7 @@ function hashBatch(batch: Pick<ApprovalBatch,"id"|"batchType"|"title"|"frozenBy"
     frozenBy:batch.frozenBy,frozenAt:+batch.frozenAt,
     items:items.map(i=>({itemId:i.itemId,itemHash:i.itemHash}))});
 }
-function verifyFrozen(batch:ApprovalBatch) {
+export function verifyFrozen(batch:ApprovalBatch) {
   const items=z.array(frozenItemSchema).min(1).max(100).parse(JSON.parse(batch.frozenItemsJson));
   if(items.length!==batch.itemCount || new Set(items.map(i=>i.itemId)).size!==items.length ||
       items.some(i=>itemHash(i)!==i.itemHash) || hashBatch(batch,items)!==batch.batchHash)
@@ -72,13 +73,16 @@ export async function freezePersistedApprovalBatch(db:PrismaClient,rawInput:unkn
   const input=freezeBatchSchema.parse(rawInput);
   if(new Set(input.items.map(i=>i.itemId)).size!==input.items.length)
     throw new ServiceError("审批批次存在重复 itemId",400);
-  if(input.batchType==="element_reset" && input.items.length!==1)
+  if((input.batchType==="element_reset"||input.batchType==="scheduled_reset") && input.items.length!==1)
     throw new ServiceError("每个清算批次只能包含一个计划节点",400);
   return db.$transaction(async tx=>{
     const items:FrozenApprovalItem[]=[];
     for(const item of input.items) {
       let payload:Record<string,unknown>=item.payload;
-      if(input.batchType==="assessment_publish") {
+      if(["teaching_decision","feedback_approval","intervention"].includes(input.batchType)){
+        payload=await businessFacts(tx,input.batchType,item.payload);
+        if(items.some(i=>canonicalSha256(i.payload)===canonicalSha256(payload)))throw new ServiceError("重复业务对象",400);
+      } else if(input.batchType==="assessment_publish") {
         const request=assessmentRequest.parse(item.payload);
         payload={...request,reviewedFacts:await assessmentFacts(tx,request.assessmentId)};
       } else if(input.batchType==="credit_settlement") {
@@ -86,12 +90,17 @@ export async function freezePersistedApprovalBatch(db:PrismaClient,rawInput:unkn
         const facts=await commitmentFacts(tx,request.commitmentId);
         if(!facts) throw new ServiceError("承诺不存在",404);
         payload={...request,reviewedFacts:facts};
-      } else if(input.batchType==="element_reset") {
+      } else if(input.batchType==="element_reset"||input.batchType==="scheduled_reset") {
         const {payload:live}=await prepareReset(tx,{
           schedule:item.payload.schedule,nodeId:item.payload.nodeId,balancePolicy:item.payload.balancePolicy,
         });
         if(canonicalSha256(live)!==canonicalSha256(item.payload))
           throw new ServiceError("请先读取服务端完整清算预览，禁止自报余额/名单/哈希",409);
+        if(input.batchType==="scheduled_reset"){
+          const a=live.schedule.preauthorization;
+          if(live.schedule.mode!=="preauthorized_auto"||!a||live.schedule.nodes.some(n=>n.cutoffAt>a.validUntil))
+            throw new ServiceError("自动计划需明确授权至末节点",409);
+        }
         payload=live;
       }
       const frozen={itemId:item.itemId,summary:item.summary,payload};
@@ -119,7 +128,7 @@ export async function decideApprovalBatch(db:PrismaClient,input:{
     const now=new Date();
     if(input.decision==="approve") {
       const items=verifyFrozen(batch);
-      if(batch.batchType==="element_reset") {
+      if(batch.batchType==="element_reset"||batch.batchType==="scheduled_reset") {
         const p=items[0]!.payload;
         const {payload:live,preview}=await prepareReset(tx,{schedule:p.schedule,nodeId:p.nodeId,balancePolicy:p.balancePolicy});
         if(canonicalSha256(live)!==canonicalSha256(p))
@@ -160,6 +169,7 @@ export async function executeApprovedBatch(db:PrismaClient,input:{
     if(batch.status!=="approved" || !batch.approvedBy || !batch.approvedAt)
       throw new ServiceError("审批批次尚未获教师批准，或已执行",403);
     if(batch.batchHash!==input.expectedBatchHash) throw new ServiceError("执行请求 batchHash 不一致",409);
+    if(batch.batchType==="scheduled_reset")throw new ServiceError("周期计划仅按已授权的到期节点调度",409);
     const items=verifyFrozen(batch);
     const results:BatchExecutionItemResult[]=[];
     const teacher:ApprovalActor={role:"teacher",actorId:batch.approvedBy};
@@ -175,7 +185,9 @@ export async function executeApprovedBatch(db:PrismaClient,input:{
         results.push({itemId:item.itemId,status:"executed",detail:`实际清算 ${execution.entries.length} 人 · ${execution.id}`});
       } else {
         try {
-          if(batch.batchType==="assessment_publish") {
+          if(["teaching_decision","feedback_approval","intervention"].includes(batch.batchType)){
+            await executeBusiness(tx,batch.batchType,p,{batchId:batch.id,approvedAt:batch.approvedAt,approvedBy:batch.approvedBy});
+          } else if(batch.batchType==="assessment_publish") {
             const req=assessmentRequest.parse({assessmentId:p.assessmentId,revokePrevious:p.revokePrevious,effectiveMultiplier:p.effectiveMultiplier,effectiveReason:p.effectiveReason});
             const live=await assessmentFacts(tx,req.assessmentId);
             if(!live || canonicalSha256(live)!==canonicalSha256(p.reviewedFacts))

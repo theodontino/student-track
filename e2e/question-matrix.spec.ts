@@ -25,6 +25,7 @@ test("逐题矩阵按状态筛选、生成引用并打开原答", async ({ page 
         args: [id, id, id, versionId, TEST_FIXTURE.students[0].id, TEST_FIXTURE.class.id, TEST_FIXTURE.sessions[0].id] },
     ], "write");
     await page.goto("/questions");
+    await page.getByLabel("学期范围", {exact:true}).selectOption(TEST_FIXTURE.semester.id);
     await page.getByLabel("按题目筛选").selectOption(id);
     await page.getByLabel("按作答状态筛选").selectOption("prompted_correct");
     const cell = page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[0].name }).getByRole("button");
@@ -68,6 +69,7 @@ test("离线导入后，无学生作答也能检索题目、答案和配图", as
     "--db", source, "--archive", root, "--target-db", target, "--media-root", media, "--apply"], { encoding: "utf8" });
   expect(JSON.parse(output).inserted).toBe(1);
   await page.goto("/questions");
+    await page.getByLabel("学期范围", {exact:true}).selectOption(TEST_FIXTURE.semester.id);
   await page.getByLabel("搜索题库").fill(name);
   const choices = page.getByLabel("按题目筛选");
   await expect(choices.locator("option").first()).toContainText("共 1 条");
@@ -104,6 +106,7 @@ test("逐题矩阵按学生筛选、生成受控 sel_ 引用并解析范围与�
     ], "write");
 
     await page.goto("/questions");
+    await page.getByLabel("学期范围", {exact:true}).selectOption(TEST_FIXTURE.semester.id);
     await page.getByLabel("按题目筛选").selectOption(id);
     await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[0].name })).toHaveCount(1);
     await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[1].name })).toHaveCount(1);

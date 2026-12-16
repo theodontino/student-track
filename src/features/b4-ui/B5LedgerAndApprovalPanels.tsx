@@ -24,6 +24,7 @@ type Batch = {
 };
 type AssessmentData = {
   evidence: ConfirmedEvidenceData;
+  experiments: boolean;
   rules: EvaluationRuleOption[];
   effective: { dimensions: DimensionEntry[]; ruleVersion: string | null };
   assessments: Array<{
@@ -196,6 +197,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
   const [assessments, setAssessments] = useState<AssessmentData | null>(null);
   const [batches, setBatches] = useState<Batch[] | null>(null);
   const [failedPanels, setFailedPanels] = useState<string[]>([]);
+  const [health,setHealth]=useState<{scheduler:boolean;teacherConfigured:boolean;traces:{id:string;createdAt:string;detail:string}[]}|null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -209,7 +211,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
     Promise.allSettled([
       requestJson<Ledger>("/api/b4/ledgers?" + query),
       requestJson<AssessmentData>("/api/b4/assessments?" + query),
-      requestJson<{ batches: Batch[] }>("/api/b4/approvals"),
+      requestJson<{ batches: Batch[] } & NonNullable<typeof health>>("/api/b4/approvals"),
     ]).then(([l,a,b]) => {
       if (!live) return;
       setLedger(l.status === "fulfilled" ? l.value : null);
@@ -221,6 +223,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
         ...(b.status === "rejected" ? ["审批"] : []),
       ]);
       setLoadedScope(scopeKey);
+      setHealth(b.status === "fulfilled" ? b.value : null);
     });
     return () => { live = false; };
   }, [semesterId, studentId, refresh, scopeKey]);
@@ -306,9 +309,17 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
           </form>}
         </details>)}
       </section>}
-      {assessments && <B5ConfirmedEvidencePanel facts={assessments.evidence} rules={assessments.rules}
+      {assessments && <B5ConfirmedEvidencePanel experiments={assessments.experiments} facts={assessments.evidence} rules={assessments.rules}
         activeVersion={assessments.effective.ruleVersion} semesterId={semesterId} studentId={studentId} classId={classId} stage={stage}/>}
       <B5BusinessPanels key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} stage={stage} refresh={refresh}/>
+      <section className={panel} id="rc-operations">
+        <h3 className="font-semibold text-sm">运行与授权</h3>
+        <p>教师凭据 {health?.teacherConfigured?"已配置":"未配置，正式写入关闭"} · 自动清算 {health?.scheduler?"已启动，仍需教师授权计划":"未启用，授权计划不会自动执行"} · 模型用量及订阅费用未知</p>
+        <a className="underline" href="/system/integrations">连接与设备</a> · <a className="underline" href="/system/configuration">模型与配置</a>
+        <details><summary>最近操作轨迹 · 输入输出仅显示摘要</summary>
+          {health?.traces.map(t=>{const detail=JSON.parse(t.detail);return <details key={t.id} className="border-t py-1"><summary>{new Date(t.createdAt).toLocaleString()} · {detail.operation} · {detail.stage} · {detail.elapsedMs} ms</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(detail,null,2)}</pre></details>;})}
+        </details>
+      </section>
       {ledger && <ElementResetPanel key={classId} classId={classId} stage={stage}/>}
       {batches && <section className={panel} id="b5-approvals">
         <h3 className="text-sm font-semibold">冻结教师审批批次与执行门禁</h3>
@@ -324,7 +335,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
             <button className={button} onClick={() => stage("approvals",{action:"reject",batchId:b.id,expectedBatchHash:b.batchHash},"驳回批次")}>驳回</button>
           </div>}
           {b.status === "approved" && <div className="flex flex-wrap gap-2">
-            <button className={button} onClick={() => stage("approvals",{action:"execute",batchId:b.id,expectedBatchHash:b.batchHash,executionKey:"teacher:batch:"+b.id},"执行已批准批次",JSON.parse(b.frozenItemsJson))}>执行已批准批次</button>
+            {b.batchType==="scheduled_reset"?<span>已授权自动调度</span>:<button className={button} onClick={() => stage("approvals",{action:"execute",batchId:b.id,expectedBatchHash:b.batchHash,executionKey:"teacher:batch:"+b.id},"执行已批准批次",JSON.parse(b.frozenItemsJson))}>执行已批准批次</button>}
             <button className={button} onClick={() => stage("approvals",{action:"reject",batchId:b.id,expectedBatchHash:b.batchHash,reason:"教师撤回尚未执行的批准"},"撤回批准")}>撤回批准</button>
           </div>}
           {b.executionResultJson && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all">{b.executionResultJson}</pre>}
@@ -347,9 +358,9 @@ function ElementResetPanel({classId,stage}:{classId:string;stage:PostAction}) {
   const timezone=Intl.DateTimeFormat().resolvedOptions().timeZone;
   return <section className={panel} id="b5-reset">
     <h3 className="text-sm font-semibold">元素分双节点清算</h3>
-    <p>先由服务端核对当前在籍名单及既有流水，再冻结为教师审批批次。按实际入账时间结转，保留原始流水。预授权仅允许执行被冻结的节点，不代表已设置自动定时任务。</p>
+    <p>先由服务端核对当前在籍名单及既有流水，再冻结为教师审批批次。按实际入账时间结转，保留原始流水。选择自动模式并批准后，服务运行时按分钟检查剩余节点，按各截止时间重新计算余额。名单变化将阻断。可在审批列表撤回后续授权。</p>
     <details>
-      <summary>配置并预览自然季度清算</summary>
+      <summary>配置并预览季度清算</summary>
       <form className="space-y-2 mt-2" onChange={()=>setPreview(null)} onSubmit={async e=>{
         e.preventDefault(); const form=new FormData(e.currentTarget);
         const secret=read(form,"credential");
@@ -358,12 +369,12 @@ function ElementResetPanel({classId,stage}:{classId:string;stage:PostAction}) {
         setBusy(true);setError("");setPreview(null);
         try {
           const first=new Date(read(form,"first"));const second=new Date(read(form,"second"));
-          const quarterKey=first.getFullYear()+"-Q"+Math.ceil((first.getMonth()+1)/3);
+          const quarterKey=read(form,"quarter")||first.getFullYear()+"-Q"+Math.ceil((first.getMonth()+1)/3);
           const all=read(form,"scope")==="all";
           const scope=all?{kind:"all_students"}:{kind:"class_ids",classIds:[classId]};
           if(!all && !classId) throw new Error("请选择班级");
           const schedule={scheduleId:"element:"+quarterKey+":"+(all?"all":classId),ruleVersion:"example-element-reset-v1",
-            timezone,scope,quarterKey,nodes:[{nodeId:"mid",cutoffAt:+first},{nodeId:"end",cutoffAt:+second}],
+            timezone,scope,quarterKey,...(read(form,"quarter")?{customPeriod:{start:+new Date(read(form,"start")),endExclusive:+new Date(read(form,"end"))}}:{}),nodes:[{nodeId:"mid",cutoffAt:+first},{nodeId:"end",cutoffAt:+second}],
             mode,lateEntryPolicy:"next_period_carry"};
           const response=await requestJson<{payload:ResetPreview}>("/api/b4/ledgers",{
             method:"POST",headers:{"Content-Type":"application/json","X-ST-Teacher-Confirmation":secret},
@@ -377,7 +388,10 @@ function ElementResetPanel({classId,stage}:{classId:string;stage:PostAction}) {
         finally {setBusy(false);}
       }}>
         <label className="block">范围<select name="scope" className={field}><option value="class">当前班级</option><option value="all">全部当前在籍学生</option></select></label>
-        <p>浏览器时区：{timezone}。两个节点必须在同一自然季度，第二节点沿用同一配置。</p>
+        <p>浏览器时区：{timezone}。默认使用自然季度。自定义时同时填写季度编号与起止时刻，结束时刻不含在内。第二节点沿用同一配置。</p>
+        <label>自定义季度编号<input className={field} name="quarter" placeholder="2030-Q1" pattern="[0-9]{4}-Q[1-4]"/></label>
+        <label>季度起始<input className={field} name="start" type="datetime-local"/></label>
+        <label>季度结束<input className={field} name="end" type="datetime-local"/></label>
         <label className="block">节点一<input required name="first" type="datetime-local" className={field}/></label>
         <label className="block">节点二<input required name="second" type="datetime-local" className={field}/></label>
         <label className="block">本次节点<select name="node" className={field}><option value="mid">节点一</option><option value="end">节点二</option></select></label>
@@ -395,7 +409,7 @@ function ElementResetPanel({classId,stage}:{classId:string;stage:PostAction}) {
         <p>在籍 {preview.items.length} 人 · 本次待清算 {preview.items.reduce((n,i)=>n+i.clear,0)} 分</p>
         <div className="max-h-56 overflow-auto">{preview.items.map(i=><p key={i.studentId}>{i.name}：余额 {i.balance}，清算 {i.clear}，累计 {i.cumulativeEarned}</p>)}</div>
         <button className={button} onClick={()=>stage("approvals",{action:"freeze",payload:{
-          batchType:"element_reset",title:"元素分清算节点",items:[{itemId:preview.previewHash,summary:"教师核对清算名单与余额",payload:preview}],
+          batchType:mode==="preauthorized_auto"?"scheduled_reset":"element_reset",title:mode==="preauthorized_auto"?"自动清算 · 授权剩余节点按到期余额结算":"元素分清算节点",items:[{itemId:preview.previewHash,summary:"教师核对清算名单与余额",payload:preview}],
         }},"冻结当前清算预览",preview)}>冻结清算审批</button>
       </div>}
     </details>

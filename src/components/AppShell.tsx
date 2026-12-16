@@ -1,5 +1,6 @@
 "use client";
 
+import { workspacePanel } from "@/features/b4-ui/workspace-links";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -19,6 +20,7 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
     items: [
       ["学生仪表", "/dashboard/students"],
       ["学生档案", "/students"],
+      ["学情与证据", "/b4-workspace#rc-profile"],
       ["学生与 POP", "/b4-workspace#b5-pop"],
     ],
   },
@@ -28,6 +30,7 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
     items: [
       ["班级仪表", "/dashboard/classes"],
       ["学期 / 课次", "/semesters"],
+      ["教学政策", "/b4-workspace#rc-policy"],
       ["班级与课堂", "/b4-workspace#b5-class-overview"],
     ],
   },
@@ -59,6 +62,8 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
     items: [
       ["客户与续班", "/b4-workspace#b5-renewal"],
       ["服务承诺", "/b4-workspace#b5-commitments"],
+      ["客户关系", "/b4-workspace#rc-relationship"],
+      ["反馈审核", "/b4-workspace#rc-feedback"],
       ["反馈历史", "/history"],
       ["企微家校", "/wecom", "wecomIntegration"],
     ],
@@ -68,6 +73,7 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
     icon: "system",
     items: [
       ["系统中心", "/system/configuration"],
+      ["运行与授权", "/b4-workspace#rc-operations"],
       ["数据导出", "/export"],
     ],
   },
@@ -108,6 +114,7 @@ function Frame({ children }: { children: ReactNode }) {
             students: "/b4-workspace#b5-pop",
             classes: "/b4-workspace#b5-class-overview",
             business: "/b4-workspace#b5-renewal",
+            approvals: "/b4-workspace#rc-operations",
           } as Record<string, string>
         )[scope?.panel ?? ""] ?? path)
       : path;
@@ -180,15 +187,7 @@ function Frame({ children }: { children: ReactNode }) {
       return href;
     const params = new URLSearchParams({ semesterId });
     if (url === "/b4-workspace") {
-      const panel =
-        hash === "b5-pop"
-          ? "students"
-          : hash === "b5-renewal" || hash === "b5-commitments"
-            ? "business"
-            : hash === "b5-class-overview"
-              ? "classes"
-              : "teaching";
-      params.set("panel", panel);
+      params.set("panel", workspacePanel("#" + hash) ?? "teaching");
     }
     if (scope && ["/feedback", "/quick-score", "/daily-report", "/b4-workspace"].includes(url)) {
       if (scope.classId) params.set("classId", scope.classId);

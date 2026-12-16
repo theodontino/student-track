@@ -224,13 +224,13 @@ function RulePanel({rules,activeVersion,stage}:{rules:EvaluationRuleOption[];act
     </>}
   </section>;
 }
-export function B5ConfirmedEvidencePanel({facts,rules,activeVersion,studentId,semesterId,classId,stage}:{
-  facts:ConfirmedEvidenceData;rules:EvaluationRuleOption[];activeVersion:string|null;studentId:string;semesterId:string;classId:string;stage:PostAction;
+export function B5ConfirmedEvidencePanel({experiments,facts,rules,activeVersion,studentId,semesterId,classId,stage}:{
+  experiments:boolean;facts:ConfirmedEvidenceData;rules:EvaluationRuleOption[];activeVersion:string|null;studentId:string;semesterId:string;classId:string;stage:PostAction;
 }) {
   return <>
     <SchoolFacts facts={facts} studentId={studentId} semesterId={semesterId} stage={stage}/>
     <OpportunityFacts key={classId} facts={facts} studentId={studentId} semesterId={semesterId} classId={classId} stage={stage}/>
-    <RulePanel rules={rules} activeVersion={activeVersion} stage={stage}/>
-    <RCBEvaluationPanel key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} rules={rules} activeVersion={activeVersion} stage={stage}/>
+    {experiments && <RulePanel rules={rules} activeVersion={activeVersion} stage={stage}/>}
+    <RCBEvaluationPanel experiments={experiments} key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} rules={rules} activeVersion={activeVersion} stage={stage}/>
   </>;
 }

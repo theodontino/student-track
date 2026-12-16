@@ -131,8 +131,7 @@ export async function listConfirmedSchoolFacts(db:Database,studentId:string,asOf
   return {identities,exams};
 }
 
-export async function projectExternalEvidence(db:Database,studentId:string,asOf:Date,rules:Rules,onReplay?:(input:unknown,roster:unknown,result:ReturnType<typeof replay>|null)=>void):Promise<DimensionEntry> {
-  const meta={key:"external" as const,label:"外部表现",group:"lower" as const};
+export async function comparableChemistryExams(db:Database,studentId:string,asOf:Date){
   const facts=await listConfirmedSchoolFacts(db,studentId,asOf);
   const rows=facts.exams.filter(r=>r.status==="confirmed"&&evidenceTimeAtOrBefore(r.examDate,asOf)&&
     +r.identity.confirmedAt<=+asOf&&r.identity.studentId===studentId&&
@@ -140,16 +139,23 @@ export async function projectExternalEvidence(db:Database,studentId:string,asOf:
   // Only an explicitly identified subject is comparable. ST is a chemistry
   // product; other subject results remain available facts but are not chemistry ranks.
   const latest=rows.find(r=>r.subject==="化学");
-  const unavailable=(reason:string,status:"unknown"|"provisional"="unknown")=>({...meta,score:null,status,
-    evidenceCount:0,explanation:reason});
-  if(!latest) return unavailable("缺少教师确认的学校化学考试事实");
-  if(latest.rank===null||latest.participantCount===null) return unavailable("最近化学考试无可靠排名，仅展示原始/赋分成绩");
+  if(!latest||latest.rank===null||latest.participantCount===null)return {latest,comparable:[],cohortKey:""};
   const cohort=(r:typeof latest)=>JSON.stringify([
     r.identity.schoolId,r.identity.grade,r.subject,r.examType,r.cohortScope,r.cohortKey,r.rankConvention,
     r.cohortScope==="administrative_class"?r.identity.administrativeClass:null,
   ]);
   const cohortKey=cohort(latest);
   const comparable=rows.filter(r=>r.rank!==null&&r.participantCount!==null&&cohort(r)===cohortKey);
+  return {latest,comparable,cohortKey};
+}
+
+export async function projectExternalEvidence(db:Database,studentId:string,asOf:Date,rules:Rules,onReplay?:(input:unknown,roster:unknown,result:ReturnType<typeof replay>|null)=>void):Promise<DimensionEntry> {
+  const meta={key:"external" as const,label:"外部表现",group:"lower" as const};
+  const {latest,comparable,cohortKey}=await comparableChemistryExams(db,studentId,asOf);
+  const unavailable=(reason:string,status:"unknown"|"provisional"="unknown")=>({...meta,score:null,status,
+    evidenceCount:0,explanation:reason});
+  if(!latest) return unavailable("缺少教师确认的学校化学考试事实");
+  if(latest.rank===null||latest.participantCount===null) return unavailable("最近化学考试无可靠排名，仅展示原始/赋分成绩");
   const events=comparable.map(r=>({
     key:r.id,studentId,time:Date.parse(r.examDate+"T23:59:59.999Z"),score:null,
     rank:r.rank!,size:r.participantCount!,cohort:cohortKey,sessionId:"school_exam:"+r.examKey,

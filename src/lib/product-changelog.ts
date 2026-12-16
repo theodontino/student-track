@@ -6,6 +6,11 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version:"2.0.0-rc.1",
+    title:"教学工作台候选版",
+    changes:["按班级核对教学政策和教案版本，查看学生观察与承诺。","反馈可冻结为批次，教师审批和实际发送分开记录。","自动清算默认关闭，需要单独授权。"],
+  },
+  {
     version: "1.4.0-beta.2",
     title: "Agent 课后业务入口试验版",
     changes: [

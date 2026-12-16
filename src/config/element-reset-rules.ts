@@ -57,6 +57,7 @@ export const elementResetScheduleSchema = z
     timezone: id.refine(isValidTimeZone, "Invalid IANA timezone"),
     scope: elementResetScopeSchema,
     quarterKey: quarterKeySchema,
+    customPeriod:z.strictObject({start:instant,endExclusive:instant}).optional(),
     nodes: z.array(elementResetNodeSchema).length(2),
     mode: z.enum(["manual_confirm", "preauthorized_auto"]),
     lateEntryPolicy: z.enum(["next_period_carry", "flag_for_review"]),
@@ -68,6 +69,7 @@ export const elementResetScheduleSchema = z
   )
   .refine(
     (s) =>
+      s.customPeriod ? s.customPeriod.start<=s.nodes[0]!.cutoffAt && s.customPeriod.endExclusive>s.nodes[1]!.cutoffAt :
       quarterKeyAt(s.nodes[0]!.cutoffAt, s.timezone) === s.quarterKey &&
       quarterKeyAt(s.nodes[1]!.cutoffAt, s.timezone) === s.quarterKey,
     "Reset nodes must fall inside the configured quarterKey in schedule.timezone",
@@ -83,6 +85,7 @@ export function computeElementResetConfigHash(rawSchedule: unknown): string {
     timezone: s.timezone,
     scope: s.scope,
     quarterKey: s.quarterKey,
+    ...(s.customPeriod?{customPeriod:s.customPeriod}:{}),
     nodes: s.nodes,
     mode: s.mode,
     lateEntryPolicy: s.lateEntryPolicy,

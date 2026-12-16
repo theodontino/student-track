@@ -463,13 +463,16 @@ export async function queryStudentElementPointsSummary(
     }),
     db.elementResetStudentEntry.findMany({
       where: { studentId: input.studentId, createdAt: { lte: asOf } },
-      select: { clearedAmount: true, execution: { select: { approvalBatch: { select: { status: true, batchType: true } } } } },
+      select: { clearedAmount: true, execution: { select: { approvalBatch: { select: { status: true, batchType: true,approvedAt:true,approvedBy:true } } } } },
     }),
   ]);
 
   const legacyNet = rewardEntries.reduce((sum, r) => sum + r.points, 0);
-  if (resetEntries.length === 0 || resetEntries.some(e => e.execution.approvalBatch?.status !== "executed" ||
-      e.execution.approvalBatch.batchType !== "element_reset")) {
+  if (resetEntries.length === 0 || resetEntries.some(e => {
+    const b=e.execution.approvalBatch;
+    if(b?.batchType==="scheduled_reset")return !b.approvedAt||!b.approvedBy;
+    return b?.status!=="executed"||b.batchType!=="element_reset";
+  })) {
     return {
       availableBalance: null,
       cumulativeEarned: null,

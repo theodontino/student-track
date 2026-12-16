@@ -26,7 +26,7 @@ type Comparison={inputFingerprint:string;input:unknown;historyBoundary:string;pa
 type History={id:string;rulesId:string;activatedAt:string;activatedBy:string;note:string|null;rules:{version:string;contentHash:string}};
 const score=(n:number|null)=>n===null?"未知":n.toFixed(2);
 const api="/api/b4/assessments";
-export function RCBEvaluationPanel({scope,stage,rules,activeVersion}:{scope:Scope;stage:PostAction;rules:EvaluationRuleOption[];activeVersion:string|null}){
+export function RCBEvaluationPanel({experiments,scope,stage,rules,activeVersion}:{experiments:boolean;scope:Scope;stage:PostAction;rules:EvaluationRuleOption[];activeVersion:string|null}){
   const [production,setProduction]=useState<Production|null>(null);
   const [identity,setIdentity]=useState<Identity|null>(null);
   const [history,setHistory]=useState<History[]|null>(null);
@@ -48,7 +48,7 @@ export function RCBEvaluationPanel({scope,stage,rules,activeVersion}:{scope:Scop
   const groupFacts=identity?.facts.filter(f=>checked.includes(f.key))??[];
   const sameSession=groupFacts.length>1&&new Set(groupFacts.map(f=>f.sessionId)).size===1;
   return <section className={card} id="rc-b-evaluation" data-testid="rc-b-evaluation">
-    <h3 className="text-sm font-semibold">评价生产、证据身份与规则回测</h3>
+    <h3 className="text-sm font-semibold">评价与证据核对</h3>
     <p>正式自动评价仅来自教师已激活的具体规则；未启用时不调用模型、不自动发布。自动准入不是教师逐项签名；低置信、重要负向、越界或不明归并须待审。</p>
     <button className={btn} disabled={busy} onClick={()=>void run(async()=>setProduction(await load<Production>("production_sources")))}>读取可评价事实</button>
     {production&&<div className={row}>
@@ -107,7 +107,7 @@ export function RCBEvaluationPanel({scope,stage,rules,activeVersion}:{scope:Scop
           </details>;})}
       </>}
     </div>
-    <div className={row}>
+    {experiments && <div className={row}>
       <h4 className="font-medium">规则历史与只读回测</h4>
       <button className={btn} disabled={busy} onClick={()=>void run(async()=>setHistory(await load<History[]>("rule_history")))}>读取激活历史</button>
       {history?.map(h=><details key={h.id} className={row}><summary>{new Date(h.activatedAt).toLocaleString("zh-CN")} · {h.rules.version}</summary>
@@ -142,7 +142,7 @@ export function RCBEvaluationPanel({scope,stage,rules,activeVersion}:{scope:Scop
         <button className={btn} onClick={()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(comparison,null,2)],{type:"application/json"}));
           a.download="scoring-comparison.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}}>导出本机冻结输入与对照结果（含内部学生标识）</button>
       </div>}
-    </div>
+    </div>}
     {error&&<p role="alert">{error}</p>}
   </section>;
 }

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { createRequire } from "node:module";
+import { uri, mimeType, html } from "./st-report-app.mjs";
 import { createInterface } from "node:readline";
 
 const endpoint = (() => {
@@ -27,6 +29,7 @@ async function request(method, body) {
       ...(method === "POST" ? { "Content-Type": "application/json", "X-ST-Agent-Data-Disclosure": "acknowledged" } : {}),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    redirect:"error",
     signal: AbortSignal.timeout(60_000),
   });
   const data = await response.json();
@@ -88,6 +91,10 @@ async function mcp() {
         required: ["planId", "requestKey", "drafts"],
       } },
   ];
+  const reportTool={name:"student_track_report",description:"Read a scoped, deterministic Student Track report. No writes.",
+    _meta:{ui:{resourceUri:uri}},inputSchema:{type:"object",additionalProperties:false,properties:{
+      semesterId:{type:"string"},classId:{type:"string"},studentId:{type:"string"}},required:["semesterId","classId"]}};
+  let apps=false;
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     let message;
     try { message = JSON.parse(line); } catch { continue; }
@@ -96,13 +103,30 @@ async function mcp() {
     const fail = (code, text) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id,
       error: { code, message: text } })}\n`);
     try {
-      if (message.method === "initialize") respond({ protocolVersion: "2025-06-18", capabilities: { tools: {} },
-        serverInfo: { name: "student-track", version: "1.4.0-beta.2" } });
+      if (message.method === "initialize") {
+        apps=message.params?.capabilities?.extensions?.["io.modelcontextprotocol/ui"]?.mimeTypes?.includes(mimeType)===true;
+        respond({ protocolVersion: "2025-06-18", capabilities: { tools: {},resources:{} },
+        serverInfo: { name: "student-track", version: createRequire(import.meta.url)("../package.json").version } });}
+      else if(message.method==="resources/list")respond({resources:[{uri,mimeType,name:"教学报表"}]});
+      else if(message.method==="resources/read"){
+        if(message.params?.uri!==uri)fail(-32602,"Unknown resource");
+        else respond({contents:[{uri,mimeType,text:html,_meta:{ui:{csp:{connectDomains:[],resourceDomains:[]}}}}]});
+      }
       else if (message.method === "ping") respond({});
-      else if (message.method === "tools/list") respond({ tools });
+      else if (message.method === "tools/list") respond({ tools:apps?[...tools,reportTool]:tools });
       else if (message.method === "tools/call") {
         const { name, arguments: args = {} } = message.params || {};
-        if (name === "student_track_catalog") respond(mcpResult(await catalog(args.name)));
+        if(name===reportTool.name&&apps){
+          const value=await request("POST",{semesterId:args.semesterId,classId:args.classId,studentId:args.studentId,operation:"rc_report"});
+          if(!value.ok)respond(mcpResult(value));
+          else {
+            const {href,summary,task}=value.data.resource;
+            const link=new URL(href,endpoint.origin).href;
+            const surface={version:"1.0",createSurface:{surfaceId:"report",catalogId:"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+              components:[{id:"root",component:"Text",text:summary}]}};
+            respond({structuredContent:{surface,link},content:[{type:"text",text:[summary,link,task].join("\n")}]});
+          }
+        }else if (name === "student_track_catalog") respond(mcpResult(await catalog(args.name)));
         else if (name === "student_track_call" && isPlainObject(args.request)) {
           respond(mcpResult(await request("POST", args.request)));
         } else if (

@@ -36,6 +36,10 @@ const studentRosterRow = z.object({
 }).strict();
 
 export const AgentOperationSchema = z.discriminatedUnion("operation", [
+  z.strictObject({operation:z.literal("rc_metric_selection"),selectionId:id}),
+  z.strictObject({operation:z.literal("rc_report"),semesterId:id,classId:id,studentId:id.optional()}),
+  z.strictObject({operation:z.literal("rc_execute_approved"),batchId:id,expectedBatchHash:z.string().regex(/^[a-f0-9]{64}$/),executionKey:id}),
+  z.strictObject({operation:z.literal("rc_evaluate_batch"),semesterId:id,payloads:z.array(z.record(z.string(),z.unknown())).min(1).max(100)}),
   z.strictObject({operation:z.literal("b5_evaluation_sources"),semesterId:id,studentId:id}),
   z.strictObject({operation:z.literal("b5_evaluate_source"),semesterId:id,payload:z.unknown()}),
   z.strictObject({operation:z.literal("b5_class_overview"),semesterId:id,classId:id}),
@@ -175,6 +179,10 @@ export const agentCapabilities = {
     internal_error: "read the current resource by ID before deciding whether to retry; report diagnosticId if present",
   },
   operations: [
+    {name:"rc_metric_selection",input:{selectionId:"required"},effect:"Recheck report scope, compare selected metrics to teacher snapshot",next:["rc_report"]},
+    {name:"rc_report",input:{semesterId:"required",classId:"required",studentId:"optional"},effect:"Read a registered report and return the same frozen view with a workspace link",next:["b5_class_overview"]},
+    {name:"rc_execute_approved",input:{batchId:"required",expectedBatchHash:"required",executionKey:"required"},effect:"Execute only a teacher-approved immutable batch, never send",next:["list_work"]},
+    {name:"rc_evaluate_batch",input:{semesterId:"required",payloads:"1..100 versioned evaluation requests"},effect:"Evaluate bounded sources under active policy; model access requires local teacher grant",next:["b5_evaluation_sources"]},
     {name:"b5_evaluation_sources",input:{semesterId:"required",studentId:"required"},effect:"read current teacher-authorized evaluation facts and revision/hash",next:["b5_evaluate_source"]},
     {name:"b5_evaluate_source",input:{semesterId:"required",payload:"source/rulesId/dimension/expectedRevision/expectedSourceHash/method=deterministic only; agents cannot authorize LLM disclosure"},effect:"evaluate real source under active teacher rule; only verified routine facts auto-post, others remain candidates",next:["b5_evaluation_sources"]},
     {name:"b5_class_overview",input:{semesterId:"required",classId:"required"},effect:"read comparable class dimension coverage, credit and actual session evidence",next:["b5_student_work"]},

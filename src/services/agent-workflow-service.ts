@@ -1,3 +1,8 @@
+import {resolveMetricSelection} from "./b4-ui/metric-selections";
+import { traceOperation } from "./b4-ui/operation-trace";
+import { executeApprovedBatch } from "./evaluation/formal-approval-service";
+import { runRegisteredB4ReportQuery } from "./b4-ui/report-query-registry";
+import { renderReportDefinitionToMarkdown } from "./b4-ui/agent-host-adapter";
 import { evaluateFormalSource,listProductionSources } from "@/services/evaluation/formal-assessment-service";
 import { resolveLocalTeacherB4Authorization } from "@/services/b4-ui/report-query-registry";
 import { readClassBusinessOverview, listTeachingWork, reviseTeachingWork } from "@/services/evaluation/business-workflows";
@@ -201,7 +206,41 @@ async function audit(operation: string, targetType: string, targetId: string) {
 }
 
 export async function runAgentOperation(input: AgentOperation) {
+  return traceOperation(input.operation,input,()=>dispatchOperation(input));
+}
+
+async function dispatchOperation(input:AgentOperation){
   switch (input.operation) {
+    case "rc_metric_selection":return response(input.operation,"completed",await resolveMetricSelection(input.selectionId),["rc_report"]);
+    case "rc_report":{
+      const {semesterId,classId,studentId}=input;
+      const semester=await prisma.semester.findFirst({where:{id:semesterId,deletedAt:null,classes:{some:{id:classId,deletedAt:null}}}});
+      if(!semester)throw new ApiError("报表范围不可用",403,"invalid_request",false);
+      const auth=await resolveLocalTeacherB4Authorization(semesterId);
+      const report=await runRegisteredB4ReportQuery(studentId?
+        {queryId:"b4.pop.student_live",params:{semesterId,classId,studentId,from:semester.startDate,through:semester.endDate}}:
+        {queryId:"b4.metrics.overview",params:{semesterId,classIds:[classId]}},auth);
+      const text=renderReportDefinitionToMarkdown(report.definition);
+      const href="/b4-workspace?"+new URLSearchParams({semesterId,classId,...(studentId?{studentId}:{})});
+      return response(input.operation,"completed",{...report,href,summary:text.ok?text.markdown:report.definition.title,
+        task:JSON.stringify(input)},["b5_class_overview"]);
+    }
+    case "rc_execute_approved":{
+      const result=await executeApprovedBatch(prisma,{...input,actor:{role:"agent",actorId:"local_agent"}});
+      return response(input.operation,result.batch.status==="executed"?"completed":"needs_attention",
+        {batchId:result.batch.id,results:result.results,idempotentReplay:result.idempotentReplay},["list_work"]);
+    }
+    case "rc_evaluate_batch":{
+      const access={...await resolveLocalTeacherB4Authorization(input.semesterId),semesterId:input.semesterId};
+      const items=[];
+      for(const [index,payload] of input.payloads.entries()){
+        try{
+          const r=await evaluateFormalSource(prisma,payload,access,{role:"agent",actorId:"local_agent"});
+          items.push({index,id:r.id,status:r.status});
+        }catch{items.push({index,status:"blocked"});}
+      }
+      return response(input.operation,items.every(i=>i.status==="effective")?"completed":"needs_attention",{items},["b5_evaluation_sources"]);
+    }
     case "b5_evaluation_sources": {
       const access={...await resolveLocalTeacherB4Authorization(input.semesterId),semesterId:input.semesterId};
       return response(input.operation,"completed",await listProductionSources(prisma,input.studentId,access),["b5_evaluate_source"]);
