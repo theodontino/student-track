@@ -87,3 +87,73 @@ it("paginates and replays a synthetic 1000-question catalog",async()=>{
   expect(new Set([...pages[0],...pages[1]]).size).toBe(60);
   expect(pages[2]).toEqual(pages[0]);
 },30000);
+
+import {editNetwork,network,researchBank} from "@/services/question-network";
+import {POST as updateNetwork} from "@/app/api/questions/network/route";
+
+it("searches current question links without merging distinct parts or AI and teacher evidence",async()=>{
+  const a=await seed(41,true),b=await seed(42,false);
+  const method={dimension:"solution_method",tag:P+"守恒"};
+  const pattern={dimension:"exam_pattern",tag:P+"SO₂ 转化"};
+  const terms=[method,pattern];
+  for(const q of [a,b]){
+    await editNetwork({action:"annotate",...q,...method,part:"1"});
+    await editNetwork({action:"annotate",...q,...pattern,part:q===a?"1":"2"});
+  }
+  expect((await network({terms,match:"same_part"})).ids).toEqual([a.questionId]);
+  expect((await network({terms})).total).toBe(2);
+  expect((await network({terms:[method,{dimension:"exam_pattern",tag:"test-missing"}],match:"any"})).total).toBe(2);
+  expect((await network({terms,similarTo:a.questionId})).ids).toEqual([b.questionId]);
+  expect((await network({terms:[method,{dimension:"capability",tag:capability}],teacherOnly:true})).total).toBe(1);
+  expect((await readPaperCatalog({network:{search:P+"SO2"}},0)).total).toBe(2);
+  const edit={action:"define",...method,aliases:[P+"别名"],definition:"合成",revision:0};
+  try{
+    await editNetwork(edit);
+    await expect(editNetwork(edit)).rejects.toMatchObject({status:409});
+    expect((await researchBank({search:P+"别名"})).total).toBe(2);
+    await prisma.question.update({where:{id:a.questionId},data:{currentVersionId:null}});
+    expect((await researchBank({terms})).total).toBe(1);
+    expect((await updateNetwork(new Request("http://localhost",{method:"POST",headers:{authorization:"Bearer test"},body:JSON.stringify(edit)}))).status).toBe(403);
+  }finally{await prisma.questionConcept.deleteMany({where:method})}
+});
+
+it("keeps exam metadata on the correct appearance within a combined PDF",async()=>{
+  const a=await seed(61,true),b=await seed(62,true);
+  const materialId=P+"collection",mimeType="application/pdf";
+  await prisma.questionAsset.create({data:{id:materialId,sha256:materialId,mimeType,assetKind:"source_material",relativeLocator:"test",sizeBytes:1}});
+  try{
+    await prisma.sourceMaterial.create({data:{id:materialId,fileAssetId:materialId,sha256:materialId,mimeType,title:"合成合订卷",sourceKind:"pdf"}});
+    for(const q of [a,b]){
+      const {id}=await prisma.questionSourceAppearance.create({data:{materialId,questionId:q.questionId,locatorFingerprint:q.questionId,questionNo:"1"}});
+      const data={action:"exam",appearanceId:id,versionId:q.versionId,year:2025,school:q===a?"test-A":"test-B",district:P,kind:"月考",paperKey:"合成卷",revision:0};
+      await editNetwork(data);
+      await expect(editNetwork(data)).rejects.toMatchObject({status:409});
+    }
+    const res=await network({district:P,school:"test-A",from:2025,to:2025});
+    expect(res.ids).toEqual([a.questionId]);
+    expect(res.papers).toHaveLength(1);
+    expect((await network({district:P,to:2024})).total).toBe(0);
+  }finally{
+    await prisma.sourceMaterial.deleteMany({where:{id:materialId}});
+    await prisma.questionAsset.deleteMany({where:{id:materialId}});
+  }
+});
+
+it("bulk registers only unassigned occurrences fully inside the selected pages",async()=>{
+  const materialId=P+"pages",mimeType="application/pdf";
+  await prisma.questionAsset.create({data:{id:materialId,sha256:materialId,mimeType,assetKind:"source_material",relativeLocator:"test",sizeBytes:1}});
+  try{
+    await prisma.sourceMaterial.create({data:{id:materialId,fileAssetId:materialId,sha256:materialId,mimeType,title:"合成合订卷",sourceKind:"pdf"}});
+    for(let i=1;i<=4;i++){
+      const q=await seed(70+i,true);
+      await prisma.questionSourceAppearance.create({data:{id:q.questionId,materialId,questionId:q.questionId,locatorFingerprint:q.questionId,questionNo:String(i),pageStart:i,pageEnd:i===3?4:i}});
+    }
+    const data={action:"exam",appearanceId:P+"q71",versionId:P+"v71",year:2025,school:"test-A",district:P,kind:"月考",paperKey:"合成卷",revision:0,pages:{first:1,last:3}};
+    expect(await editNetwork(data)).toMatchObject({count:2});
+    expect((await network({district:P})).ids).toEqual([P+"q71",P+"q72"]);
+    await expect(editNetwork({...data,revision:1,pages:{first:2,last:4}})).rejects.toMatchObject({status:400});
+  }finally{
+    await prisma.sourceMaterial.deleteMany({where:{id:materialId}});
+    await prisma.questionAsset.deleteMany({where:{id:materialId}});
+  }
+});

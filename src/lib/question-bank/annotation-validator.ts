@@ -5,6 +5,7 @@ export const DEFAULT_ANNOTATION_DIMENSIONS = [
   "cognitive_level",
   "common_pitfall",
   "context_familiarity",
+  "exam_pattern","solution_method","response_format","integration","difficulty",
 ] as const;
 
 export const EXTENDED_ANNOTATION_DIMENSIONS = [

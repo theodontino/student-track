@@ -93,7 +93,7 @@ async function mcp() {
     researchTool,
     { name: "student_track_catalog", description: "List available Student Track operations or inspect one operation's schema and recovery guidance.",
       inputSchema: { type: "object", properties: { name: { type: "string" } } } },
-    { name: "student_track_call", description: "Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
+    { name: "student_track_call", description: "题库关联、考试来源与相似题用 research_question_bank。Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
     { name: "student_track_get_feedback_items", description: "Fetch deduplicated common materials, per-session teaching facts, and per-student evidence/revisions for a feedback plan so an external agent can draft feedback without calling Student Track's internal LLM.",
       inputSchema: {

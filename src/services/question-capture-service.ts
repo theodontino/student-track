@@ -946,6 +946,7 @@ export async function reviseQuestionVersion(
 }
 
 const VERSION_BOUND_ANNOTATION_DIMENSIONS = new Set([
+  "exam_pattern","solution_method","response_format","integration","difficulty",
   "prerequisite_check",
   "image_semantics",
   "prerequisite_knowledge",

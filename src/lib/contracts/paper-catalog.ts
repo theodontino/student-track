@@ -1,3 +1,4 @@
+import {networkFilter} from "./question-network";
 import { z } from "zod";
 const id=z.string().trim().min(1).max(200);
 const tags=z.array(z.string().trim().min(1).max(120)).max(50);
@@ -9,7 +10,7 @@ export const PaperSelectionSchema=z.strictObject({
 });
 export type PaperSelection=z.infer<typeof PaperSelectionSchema>;
 export const PaperCatalogFilterSchema=PaperSelectionSchema.extend({
-  usableOnly:z.boolean().default(false),
+  network:networkFilter.optional(),usableOnly:z.boolean().default(false),
 });
 export type PaperCatalogFilter=z.infer<typeof PaperCatalogFilterSchema>;
 export const initialPaperCatalogFilter:PaperCatalogFilter={searchText:"",subject:"chemistry",focusTags:[],capabilityTags:[],

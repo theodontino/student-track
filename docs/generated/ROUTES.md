@@ -54,6 +54,7 @@
 | `/api/questions/materials/[id]` | `GET`, `POST` |
 | `/api/questions/materials` | `GET`, `POST` |
 | `/api/questions/matrix` | `GET` |
+| `/api/questions/network` | `GET`, `POST` |
 | `/api/questions/paper-assets` | `GET`, `POST` |
 | `/api/questions` | `GET` |
 | `/api/questions/selections/[id]` | `GET` |

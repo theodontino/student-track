@@ -78,6 +78,8 @@ export async function scopedRequest(scope:SkillScope,base:SkillId,raw:Record<str
         ...(op==="get_student_profile_analytics"?{studentId:ids?.[0],mode:"profile"}:{studentIds:ids})});
     }
     case "resolve_report_selection":return parse({selectionId:raw.selectionId});
+    case "research_question_bank":
+      return parse(pick(["terms","match","teacherOnly","school","district","kind","from","to","paperKey","questionId","search","similarTo","offset","limit"]));
     case "query_questions":
       return parse({...pick(["subject","level","searchText","requiredTags","excludedKnowledgeTags","materialIds","offset","limit","questionId","detailLevel"]),
         requireVerifiedPrerequisites:true,verificationMode:"teacher_only",includeResponses:false,

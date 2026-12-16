@@ -1,3 +1,4 @@
+import {network} from "./question-network";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { PaperCatalogFilterSchema,type CatalogItemStatus,type PaperCatalogSummary,type TagCount } from "@/lib/contracts/paper-catalog";
@@ -25,6 +26,7 @@ function accumulate(map:Map<string,TagCount>,annotations:A[],dimension:string){
 }
 async function collectPaperCatalog(raw:unknown){
   const scope=PaperCatalogFilterSchema.parse(raw);
+  const rank=scope.network?new Map((await network(scope.network,0,0,scope.subject)).ids.map((id,i)=>[id,i])):null;
   const now=new Date(),since=new Date(+now-30*86400000);
   const [questions,submittedResponses,actualUsage,pending,paperKeys,paperRevisions,materials]=await Promise.all([
     prisma.question.findMany({orderBy:[{updatedAt:"desc"},{id:"asc"}],select:{id:true,subject:true,level:true,currentVersionId:true,createdAt:true,
@@ -68,7 +70,7 @@ async function collectPaperCatalog(raw:unknown){
       const matchesTag=(dimension:string,tags:string[])=>tags.every(tag=>anns.some(a=>a.dimension===dimension&&norm(a.tag)===norm(tag)));
       const text=[v?.sharedStemText,v?.stemText,v?.optionsJson,v?.answerText,v?.analysisText,
         ...anns.flatMap(a=>[a.tag,a.description]),...q.appearances.flatMap(a=>[a.material.title,a.questionNo,a.sectionTitle])];
-      if(q.subject!==scope.subject||scope.level&&q.level!==scope.level||
+      if(rank&&!rank.has(q.id)||q.subject!==scope.subject||scope.level&&q.level!==scope.level||
         scope.materialIds&&!q.appearances.some(a=>scope.materialIds!.includes(a.materialId))||
         !matchesTag("knowledge_point",scope.focusTags)||!matchesTag("capability",scope.capabilityTags)||
         scope.searchText&&!text.some(t=>t&&norm(t).includes(norm(scope.searchText))))continue;
@@ -92,6 +94,7 @@ async function collectPaperCatalog(raw:unknown){
   summary.knowledge=[...knowledge.values()].sort(byTag);
   summary.capability=[...capability.values()].sort(byTag);
   summary.coverage=[...coverage.values()].sort((a,b)=>b.count-a.count||a.knowledge.localeCompare(b.knowledge,"zh-CN")||a.capability.localeCompare(b.capability,"zh-CN"));
+  if(rank)matching.sort((a,b)=>rank.get(a.id)!-rank.get(b.id)!);
   return {summary,scope,matching};
 }
 

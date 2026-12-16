@@ -304,6 +304,18 @@ erDiagram
     TEXT productionJson
     TEXT effectiveReason
   }
+  ExamAttribution {
+    TEXT id PK
+    TEXT appearanceId FK
+    INTEGER revision
+    TEXT versionId
+    TEXT paperKey
+    TEXT school
+    TEXT district
+    INTEGER year
+    TEXT kind
+    DATETIME createdAt
+  }
   FeedbackAttachment {
     TEXT id PK
     TEXT planId FK
@@ -635,6 +647,15 @@ erDiagram
     TEXT reason
     DATETIME createdAt
     DATETIME updatedAt
+  }
+  QuestionConcept {
+    TEXT id PK
+    TEXT dimension
+    TEXT tag
+    TEXT definition
+    TEXT aliasesJson
+    INTEGER revision
+    DATETIME createdAt
   }
   QuestionSourceAppearance {
     TEXT id PK
@@ -1418,6 +1439,7 @@ erDiagram
   QuestionBasketRevision ||--o{ PaperSetRevision : "basketRevisionId"
   QuestionBasketRevision ||--o{ QuestionBasketItem : "basketRevisionId"
   QuestionSourceAppearance o|--o{ StudentQuestionResponse : "sourceAppearanceId"
+  QuestionSourceAppearance ||--o{ ExamAttribution : "appearanceId"
   QuestionVersion o|--o{ LessonQuestionShortlistItem : "pinnedVersionId"
   QuestionVersion o|--o{ QuestionAnnotation : "questionVersionId"
   QuestionVersion o|--o{ QuestionUsageRecord : "questionVersionId"
@@ -1899,6 +1921,23 @@ erDiagram
 
 复合唯一约束：`id + studentId + episodeKey + dimension + rulesId + revision`、`studentId + episodeKey + dimension + rulesId + revision`。
 
+### ExamAttribution
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `appearanceId` | `TEXT` | 是 | FK |
+| `revision` | `INTEGER` | 是 |  |
+| `versionId` | `TEXT` | 是 |  |
+| `paperKey` | `TEXT` | 是 |  |
+| `school` | `TEXT` | 是 |  |
+| `district` | `TEXT` | 是 |  |
+| `year` | `INTEGER` | 是 |  |
+| `kind` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`appearanceId + revision`。
+
 ### FeedbackAttachment
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -2342,6 +2381,20 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 | `updatedAt` | `DATETIME` | 是 |  |
 
+
+### QuestionConcept
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `dimension` | `TEXT` | 是 |  |
+| `tag` | `TEXT` | 是 |  |
+| `definition` | `TEXT` | 是 |  |
+| `aliasesJson` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`dimension + tag + revision`。
 
 ### QuestionSourceAppearance
 

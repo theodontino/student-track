@@ -1,3 +1,4 @@
+import {networkOperation} from "./contracts/question-network";
 import {researchOps,researchCatalog} from "./contracts/research";
 import {skillOps,skillCatalog} from "./contracts/skill-runs";
 import { LessonPlanSchema } from "@/lib/contracts/lesson-plan";
@@ -147,7 +148,7 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("pause_generation"), planId: id }),
   z.object({ operation: z.literal("continue_generation"), planId: id, teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("retry_generation"), planId: id, itemIds: z.array(id).min(1).max(200).optional(), teacherAcknowledgedExternalProcessing: z.literal(true) }),
-  ...researchOps,...skillOps,
+  networkOperation,...researchOps,...skillOps,
   ...afterClassOps,
   LessonContextSchema, LessonPlanSchema, ReviewLessonSchema,
   PrepareLessonSchema,
@@ -191,6 +192,8 @@ export const agentCapabilities = {
     {name:"b5_class_overview",input:{semesterId:"required",classId:"required"},effect:"read comparable class dimension coverage, credit and actual session evidence",next:["b5_student_work"]},
     {name:"b5_student_work",input:{semesterId:"required",classId:"required",studentId:"required"},effect:"read independent teaching and intervention history",next:["b5_propose_intervention"]},
     {name:"b5_propose_intervention",input:{semesterId:"required",classId:"required",studentId:"required",workKey:"stable candidate identity",title:"required",plan:"required",dueAt:"optional ISO instant"},effect:"record an unapproved candidate only; teacher must approve and confirm execution/effect",next:["b5_student_work"]},
+    {name:"research_question_bank",input:z.toJSONSchema(networkOperation,{io:"input"}).properties,
+      effect:"按知识、考法 exam_pattern、解题方法 solution_method、学校、地区、考试年份组合查题。search 搜标签与别名，terms 传 dimension/tag，match 可取 all、any、same_part。similarTo 按共有标签排序，仅供比较。",next:["get_question_detail"]},
     ...researchCatalog,...skillCatalog,
     ...afterClassCatalog,
     { name: "list_semesters", input: {}, effect: "read", next: ["create_semester", "get_semester", "list_classes", "list_students", "list_sessions", "list_work"] },

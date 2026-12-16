@@ -72,6 +72,7 @@ const inputs:Record<string,string>={
   get_student_profile_analytics:"studentId 必填，仅个人画像。",
   list_session_facts:"sessionId，kind 选 attendance / scores / events / communications。",
   get_lesson_context:"自动绑定目标课次，支持 focusTags、coveredPrerequisites。",
+  research_question_bank:"按 search、school、district、kind、from、to、terms、match、similarTo 查询题库关系。共有标签不代表教学等价，不替代教师先备核验。",
   query_questions:"可选 requiredTags、excludedKnowledgeTags、searchText、limit、detailLevel，仅教师核实先备。题库含公共题，返回不含学生原答。",
   get_question_detail:"questionId，detailLevel 可选 L2，按需 includeAnswerAnalysis。",
   get_question_lineage:"questionId",

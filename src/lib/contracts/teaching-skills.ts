@@ -26,7 +26,7 @@ export const presets:Record<SkillId,Preset> = {
     name:"题库选题",input:"知识主题、能力组合、题量、排除条件",
     steps:"按能力分组检索，查重并核对图表、题干、答案、先备和使用历史。保留不能选用的具体原因。",
     output:"可用题与备选题清单、版本和缺口",gate:"不改题、不冻结试卷、不登记使用。",
-    tools:["query_questions","get_question_detail","get_question_lineage","get_session_shortlist","get_fixed_report"],session:false,version:"1.0.0",
+    tools:["research_question_bank","query_questions","get_question_detail","get_question_lineage","get_session_shortlist","get_fixed_report"],session:false,version:"1.0.0",
   },
   "st-class-review":{
     name:"课后复核",input:"已完成课次、待核实材料或已有反馈计划",

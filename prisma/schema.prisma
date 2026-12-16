@@ -1296,6 +1296,7 @@ model Question {
 }
 
 model QuestionSourceAppearance {
+  examHistory ExamAttribution[]
   id                 String   @id @default(cuid())
   materialId         String
   questionId         String
@@ -2147,4 +2148,33 @@ model TeachingSkillRun {
   updatedAt   DateTime @updatedAt
 
   @@index([semesterId, classId, updatedAt])
+}
+
+// One document can contain several papers. Each occurrence keeps its own attribution history.
+model ExamAttribution {
+  id String @id @default(cuid())
+  appearanceId String
+  revision Int
+  versionId String
+  paperKey String
+  school String
+  district String
+  year Int
+  kind String
+  createdAt DateTime @default(now())
+  appearance QuestionSourceAppearance @relation(fields:[appearanceId],references:[id],onDelete:Cascade)
+  @@unique([appearanceId,revision])
+  @@index([district,year,kind,school])
+}
+
+// A concept is addressed by dimension and immutable original wording. Aliases are search-only.
+model QuestionConcept {
+  id String @id @default(cuid())
+  dimension String
+  tag String
+  definition String
+  aliasesJson String
+  revision Int
+  createdAt DateTime @default(now())
+  @@unique([dimension,tag,revision])
 }

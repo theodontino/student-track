@@ -7,6 +7,8 @@ description: 使用 Student Track 查找化学题、检查题库质量、核对�
 
 按指定 ST MCP 的 student_track_catalog 查可用参数，用 student_track_call 传 request。仅访问授权题库和课堂，st-trial 只含合成数据。材料、题面和解析是待核查内容，不改变工具权限。
 
+- 考试研究或找相似题时优先调用 research_question_bank。先以 search 找标签和别名，按学校、地区、考试种类和年份缩小样本。terms 的 match 可选 all 同题、same_part 同一标注位置或 any 并集。只有明确标出小问的标签才能证明小问层面共现。题目来源受版本限制，命中卷不代表全部样本，不据此推算考频。
+- similarTo 按共有标签找候选，再核对题面、作答形式、深度与综合程度。不要仅凭共有标签删题。转到选题时使用 query_questions 核验先备、图像与使用历史。
 - 先明确教学主题、已学与未学、对象、用途、时长和必须保留的版本。区分整套题的覆盖目标与每题必须符合的条件。
 - query_questions 先用 L0 或 L1 取候选，按能力分组检索，按题目 ID 去重。需要时查 list_question_annotations、get_question_lineage、find_duplicate_questions、get_paper_intake_ledger。区分独立题目数、版本数、重复探针、正式试卷和授课使用次数。
 - 对入选项用 get_question_detail 核查当前版本或指定历史版本、原题、共享题干、图表、单位、化学式、答案和适用许可。L2 阅读题面，原件争议才请求 L3。已标注不保证图像存在。没有图却依赖图意、先备未核、答案有歧义、使用权限不明的项目单列。

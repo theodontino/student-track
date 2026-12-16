@@ -12,6 +12,8 @@ import QuestionAreaHeader, { type QuestionAreaView } from "./QuestionAreaHeader"
 import { QuestionAssetImage, QuestionContent, QuestionText } from "./QuestionContent";
 import { QuestionEvidenceDrawer } from "./QuestionEvidenceDrawer";
 import QuestionIntakeReview from "./QuestionIntakeReview";
+import {NetworkFilters,EditLinks,toggleTerm} from "./QuestionNetwork";
+import type {Term} from "@/lib/contracts/question-network";
 import styles from "./QuestionArea.module.css";
 
 type Annotation = { id: string; dimension: string; tag: string; description: string | null; evidence: string | null; source: string };
@@ -76,7 +78,8 @@ function libraryLocation(params: URLSearchParams) {
   };
 }
 
-function QuestionCard({ item, pickedVersion, onToggle, onEvidence, onEdit, onConfirmTag, busy }: {
+function QuestionCard({ onTag,onSimilar,refresh,item, pickedVersion, onToggle, onEvidence, onEdit, onConfirmTag, busy }: {
+  onTag:(t:Term)=>void;onSimilar:()=>void;refresh:()=>void;
   item: Item;
   pickedVersion: string | undefined;
   onToggle: () => void;
@@ -87,7 +90,7 @@ function QuestionCard({ item, pickedVersion, onToggle, onEvidence, onEdit, onCon
 }) {
   const status = item.catalog;
   const annotations = item.annotations ?? [];
-  const ordinaryTags = annotations.filter((row) => ["knowledge_point", "capability"].includes(row.dimension));
+  const ordinaryTags = annotations.filter((row) => !["image_semantics","prerequisite_check"].includes(row.dimension));
   const stemBlocks = item.semantic?.blocks.filter((block) => block.kind === "image_ref" || ["shared_stem", "stem", "options"].includes(block.sourcePart));
   const answerBlocks = item.semantic?.blocks.filter((block) => block.kind !== "image_ref" && ["answer", "analysis"].includes(block.sourcePart));
   return <article className={styles.question}>
@@ -106,10 +109,10 @@ function QuestionCard({ item, pickedVersion, onToggle, onEvidence, onEdit, onCon
           : <p>{item.version ? "当前版本缺少可显示题面" : "暂无题面版本"}</p>}
       </div>
       {ordinaryTags.length > 0 && <div className={`${styles.tagList} ${styles.bodyTags}`}>
-        {ordinaryTags.slice(0, 5).map((tag) => <span className={styles.tag} key={tag.id} data-type={tag.dimension} title={`${tag.tag} · ${tag.source === "teacher" ? "教师确认" : tag.source === "ai" ? "AI 候选" : "课堂标注"}`}>
+        {ordinaryTags.map((tag) => <button type="button" onClick={()=>onTag(tag)} className={styles.tag} key={tag.id} data-type={tag.dimension} title={`${tag.tag} · ${tag.source === "teacher" ? "教师确认" : tag.source === "ai" ? "AI 候选" : "课堂标注"}`}>
           {tag.source === "teacher" && <Check size={10} aria-hidden="true" />}{leafTag(tag.tag)}
-        </span>)}
-        {ordinaryTags.length > 5 && <span className={styles.tag}>+{ordinaryTags.length - 5}</span>}
+        </button>)}
+
       </div>}
     </div>
     <div className={styles.questionDrawer}>
@@ -137,7 +140,9 @@ function QuestionCard({ item, pickedVersion, onToggle, onEvidence, onEdit, onCon
         </div>
       </details>
     </div>
+    {item.version&&<EditLinks id={item.id} version={item.version} refresh={refresh}/>}
     <footer className={styles.questionFoot}>
+      {ordinaryTags.length>0&&<button type="button" className={styles.quiet} onClick={onSimilar}>找相似题</button>}
       <button type="button" className={styles.quiet} onClick={onEvidence}><ListChecks size={14} aria-hidden="true" />版本与作答证据</button>
       <button type="button" className={pickedVersion ? styles.button : styles.primary} disabled={!item.version && !pickedVersion} aria-pressed={Boolean(pickedVersion)} onClick={onToggle}>
         {pickedVersion ? <Check size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}{pickedVersion && pickedVersion !== item.version ? "已选固定版本" : pickedVersion ? "已加入题篮" : "加入题篮"}
@@ -303,10 +308,12 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
         <KnowledgeTree summary={catalogSummary} scope={scope} onChange={changeScope} />
         <section className={styles.list} aria-label="选题结果">
           <PaperCatalogControls summary={catalogSummary} scope={scope} onChange={changeScope} />
+          <NetworkFilters filter={scope.network??{}} epoch={tick} refresh={refresh} apply={network=>changeScope({...scope,network:Object.keys(network).length?network:undefined})}/>
           <div className={styles.resultBar}><h2>选题结果</h2><p>{data ? `${data.total.toLocaleString("zh-CN")} 道题` : ""}</p></div>
           {!maintenance && <>{loading}{failed}
             {data && data.items.length === 0 && <div className={`${styles.question} ${styles.empty}`}><BookOpen size={23} aria-hidden="true" /><strong>{offset ? "这一页已无题目" : "当前范围没有题目"}</strong><p>{offset ? "返回第一页查看筛选结果" : "试试调整搜索或教学筛选"}</p>{offset > 0 && <button className={styles.button} type="button" onClick={() => setOffset(0)}>返回第一页</button>}</div>}
-            {data?.items.map((item) => <QuestionCard key={`${item.id}:${item.version ?? ""}`} item={item} busy={busy} pickedVersion={basket.find((pick) => pick.questionId === item.id)?.versionId}
+            {data?.items.map((item) => <QuestionCard refresh={refresh} onSimilar={()=>changeScope({...scope,network:{...scope.network,similarTo:item.id}})}
+              onTag={t=>{const network=toggleTerm(scope.network??{},t);if((network.terms?.length??0)<=12)changeScope({...scope,network})}} key={`${item.id}:${item.version ?? ""}`} item={item} busy={busy} pickedVersion={basket.find((pick) => pick.questionId === item.id)?.versionId}
               onToggle={() => {
                 setBasket((current) => current.some((pick) => pick.questionId === item.id) ? current.filter((pick) => pick.questionId !== item.id) : item.version ? [...current, {
                   questionId: item.id, versionId: item.version, versionNumber: item.versionNumber,

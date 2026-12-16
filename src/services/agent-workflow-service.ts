@@ -1,3 +1,4 @@
+import {researchBank} from "./question-network";
 import {researchContext} from "./research-context";
 import {skillOperation} from "./skill-runs";
 import {resolveMetricSelection} from "./b4-ui/metric-selections";
@@ -213,6 +214,7 @@ export async function runAgentOperation(input: AgentOperation) {
 
 async function dispatchOperation(input:AgentOperation){
   switch (input.operation) {
+    case "research_question_bank":return response(input.operation,"completed",await researchBank(input,input.offset,input.limit),["get_question_detail"]);
     case "get_research_context":
     case "get_research_dataset":return response(input.operation,"completed",await researchContext(input),["get_question_matrix","get_question_detail"]);
     case "list_teaching_skills":
