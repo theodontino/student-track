@@ -1,0 +1,3 @@
+interface:
+  display_name: "ST · 智能备课"
+  short_description: "按学情与已学范围安排课程，验证题目版本、教学顺序和时间预算"

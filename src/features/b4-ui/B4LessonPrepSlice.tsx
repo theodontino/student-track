@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { SkillLibrary } from "@/features/teaching/SkillLibrary";
 import { requestJson } from "@/lib/api-client";
 
 export type LessonPrepSessionOption = {
@@ -60,10 +61,11 @@ type PreviewResponse = {
 };
 
 export function B4LessonPrepSlice({
-  semesterId,
+  semesterId, classId,
   sessions,
   selectionSnapshots, initialSession, initialSelection,
 }: {
+  classId?:string;
   initialSession?:string|null; initialSelection?:string|null;
   semesterId?: string;
   sessions: readonly LessonPrepSessionOption[];
@@ -144,6 +146,12 @@ export function B4LessonPrepSlice({
           {loading ? "预览计算中…" : "预览备课方案（只读）"}
         </button>
       </header>
+      {classId&&semesterId&&<details>
+        <summary>调用教学方法与 Skill · 沿用当前课次</summary>
+        <SkillLibrary semesterId={semesterId} classId={classId} sessions={sessions}
+          initialSession={selectedSessionId} fixedSession
+          selectionId={selectedSnapshotId} budget={{minutes,walkMinutes}}/>
+      </details>}
 
       <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-5">
         <label className="space-y-1">

@@ -1,0 +1,3 @@
+interface:
+  display_name: "ST · 题库选题"
+  short_description: "按教学用途筛选现有题目，检查先备、缺图、重复与版本变化"

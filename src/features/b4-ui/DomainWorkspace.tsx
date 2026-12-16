@@ -2,11 +2,12 @@
 import { useEffect, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { BookOpenCheck, CalendarClock, GraduationCap, ListChecks, MessagesSquare, SlidersHorizontal, Copy } from "lucide-react";
+import { BookOpenCheck, CalendarClock, GraduationCap, ListChecks, MessagesSquare, SlidersHorizontal } from "lucide-react";
 import { requestJson } from "@/lib/api-client";
 import { B5LedgerAndApprovalPanels } from "./B5LedgerAndApprovalPanels";
 import { B4LessonPrepSlice, type LessonPrepSessionOption, type SelectionSnapshotOption } from "./B4LessonPrepSlice";
 import { ClassResearch } from "./ClassResearch";
+import { SkillLibrary } from "@/features/teaching/SkillLibrary";
 import "./DomainWorkspace.css";
 
 const sections = {
@@ -106,7 +107,7 @@ export function DomainWorkspace({domain}:{domain:keyof typeof sections}){
     {domain==="classes"&&<Link href={"/semesters/"+encodeURIComponent(semesterId)}>课次记录 ↗</Link>}
     {domain==="clients"&&<Link href={"/history?"+normalized}>反馈历史 ↗</Link>}
     </nav>
-    {waiting??(!global&&!term?<Link href="/semesters">创建学期</Link>:!global&&!classId?<Link href={"/semesters/"+semesterId}>管理班级</Link>:
+    {waiting??(view==="methods"&&!classId?<SkillLibrary semesterId={semesterId} classId="" sessions={[]} initialSession={null}/>:!global&&!term?<Link href="/semesters">创建学期</Link>:!global&&!classId?<Link href={"/semesters/"+semesterId}>管理班级</Link>:
      <div key={[view,semesterId,classId,studentId].join(":")}>
       {view==="research"&&term?<ClassResearch {...scope} classes={groups} activeSemester={term}/>:
         domain==="teaching"&&view!=="interventions"?<Teaching view={view} semesterId={semesterId} classId={classId}/>:
@@ -119,7 +120,7 @@ export function DomainWorkspace({domain}:{domain:keyof typeof sections}){
 function Teaching({view,classId,semesterId}:{view:string;classId:string;semesterId:string}){
   const params=useSearchParams();
   const base=new URLSearchParams({semesterId,classId});
-  const {data,status}=useResource<Sources>(view==="methods"?"":"/api/b4/lesson-prep/preview?"+base);
+  const {data,status}=useResource<Sources>(classId?"/api/b4/lesson-prep/preview?"+base:"");
   const [message,notify]=useState("");
   async function copy(task:string,sessionId?:string){
     try{
@@ -129,15 +130,13 @@ function Teaching({view,classId,semesterId}:{view:string;classId:string;semester
   }
   const tools=[["课后处理","/feedback"],["STEP 接收","/step-inbox"],["试卷分析","/questions"],["手动评分","/quick-score"],["教学总结","/daily-report"]];
   const task="请用 student-track-after-class 核对本班课后材料、归档证据、生成待审反馈并列出未决事项。外部披露须有授权，未经批准不执行正式操作，不发送。";
-  if(view==="prep")return <div id="lesson-prep">{status}{data&&<B4LessonPrepSlice semesterId={semesterId} {...data} initialSession={params.get("sessionId")} initialSelection={params.get("selectionId")}/>}</div>;
+  if(view==="prep")return <div id="lesson-prep">{status}{data&&<B4LessonPrepSlice classId={classId} semesterId={semesterId} {...data} initialSession={params.get("sessionId")} initialSelection={params.get("selectionId")}/>}</div>;
   return <>
     <div className="domain-actions">{tools.map(([label,path])=><Link key={path} href={path+"?"+base}>{label} ↗</Link>)}</div>
     <p role="status" aria-live="polite">{message}</p>
-    {view==="methods"?<div id="b5-teaching-tools" className="domain-stack">
-      <section><h3>教学方法库</h3><p>选择方法，交给助教结合本班证据与时间预算讨论教学安排。</p>
-       {["VPS","断点四判据","停钉探递退","ChemReview"].map(method=><div className="domain-row" key={method}><strong>{method}</strong><button onClick={()=>copy("请按已确认的 "+method+" 方法和本班政策拟定教学安排，列出依据、时间预算和待核实事项。未提供方法定义时请询问，不要自行推测。仅讨论。")}><Copy size={14}/>复制讨论任务</button></div>)}</section>
-      <section><h3>可信 Skill · 课后助教</h3><p>student-track-after-class · v1 · 本地 Agent</p><p>使用所选班级和课次的已授权材料，核查记录并生成待审反馈。对外披露另行授权，实际发送由教师完成。</p><button onClick={()=>copy(task)}>复制 Skill 输入</button></section>
-    </div>:<section><h3><BookOpenCheck size={17}/>课次安排</h3>{status}
+    {view==="methods"&&status}
+    {view==="methods"?<SkillLibrary semesterId={semesterId} classId={classId} initialSession={params.get("sessionId")} sessions={data?.sessions??[]}/>
+    :<section><h3><BookOpenCheck size={17}/>课次安排</h3>{status}
       {data&&!data.sessions.length&&<p>本班暂无可备课课次。<Link href={"/semesters/"+semesterId}>查看学期安排</Link></p>}
       {data?.sessions.map(s=><div key={s.id} className="domain-row">
         <time>{s.date}</time><Link href={"/semesters/"+semesterId+"?sessionId="+encodeURIComponent(s.id)}>{s.displayLabel||s.code}</Link>

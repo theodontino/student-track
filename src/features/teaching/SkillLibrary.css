@@ -1,0 +1,24 @@
+.skill-library {display:grid;grid-template-columns:clamp(172px,22%,260px) minmax(0,1fr);gap:14px;align-items:start}
+.skill-library aside {display:grid;gap:3px;background:var(--st-panel);border:1px solid var(--st-line);border-radius:8px;padding:9px;max-height:70vh;overflow:auto}
+.skill-library aside h3 {padding:8px 7px 0;font-size:13px}
+.skill-library aside h3:not(:first-child){border-top:1px solid var(--st-line);margin-top:10px;padding-top:14px}
+.skill-library aside button {display:flex;justify-content:space-between;text-align:left;border-color:transparent;background:transparent;padding:9px}
+.skill-library aside button[aria-pressed=true],.skill-library button.skill-copy {background:var(--st-tint);color:var(--st-accent)}
+.skill-library :is(small,dt) {font-size:12px;color:var(--st-muted)}
+.skill-header {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.skill-header h3 {margin:0 auto 0 0;font-size:18px}
+.skill-library dl {display:grid;grid-template-columns:68px 1fr;gap:10px;border-block:1px solid var(--st-line);padding-block:14px;margin-block:14px}
+.skill-library :is(dd,pre,.skill-diff div){white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}
+.skill-library pre {font:inherit;padding:12px;background:var(--st-bg)}
+.skill-library label {display:block;margin-block:10px}
+.skill-library textarea {display:block;width:100%;margin:5px 0;resize:vertical}
+.skill-library :is(input,select){margin-inline:5px}
+.skill-library details {margin-block:9px}
+.skill-library .skill-diff {padding:10px 0;border-bottom:1px solid var(--st-line)}
+.skill-library .skill-diff div:first-of-type {color:var(--st-muted)}
+.skill-library [role=status] {position:sticky;bottom:5px;background:var(--st-raised);color:var(--st-text);padding:10px;border-radius:6px}
+@container dscope (max-width:650px){.skill-library{grid-template-columns:minmax(0,1fr)}.skill-library aside{max-height:175px;grid-template-columns:repeat(2,minmax(0,1fr))}.skill-library aside h3{grid-column:1/-1}.skill-library label select{max-width:90%}}
+.skill-budget {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.skill-budget label:last-child{grid-column:1/-1}
+.skill-budget input[type=number]{display:block;width:100%;margin:6px 0}
+.skill-library input[hidden]{display:none}
