@@ -208,6 +208,33 @@ function buildSampleDocx(pngBuffer: Buffer): Buffer {
   ]);
 }
 describe("question-capture & chem-qb import", () => {
+  it("keeps bracketed handout exercises distinct from numbered teaching notes", async () => {
+    const pdf = buildTestPdf([[
+      { x: 60, y: 730, text: "1．道尔顿提出原子学说。" },
+      { x: 60, y: 680, text: "【例题 1-1】判断原子结构模型。" },
+      { x: 60, y: 650, text: "A．模型甲" },
+      { x: 60, y: 620, text: "B．模型乙" },
+      { x: 60, y: 590, text: "【答案】A" },
+      { x: 60, y: 520, text: "【练习 1-1】判断核外电子数。" },
+      { x: 60, y: 490, text: "A．选项甲" },
+      { x: 60, y: 460, text: "B．选项乙" },
+      { x: 60, y: 430, text: "【答案】B" },
+    ]]);
+    const parsed = await parseSourceMaterial({ buffer: pdf, mimeType: "application/pdf", title: "合成讲义" });
+    expect(parsed.questions.map((question) => question.questionNo)).toEqual(["例题 1-1", "练习 1-1"]);
+    expect(parsed.questions.map((question) => question.answerText)).toEqual(["A", "B"]);
+    expect(parsed.questions[0].stemText).not.toContain("道尔顿提出原子学说");
+    expect(parsed.questions[0].regions).toHaveLength(1);
+    const answerLine = parsed.pages[0].textLines.find((line) => line.text.includes("【答案】A"));
+    expect(answerLine).toBeDefined();
+    expect(parsed.questions[0].regions[0].y + parsed.questions[0].regions[0].h).toBeLessThan(answerLine!.y);
+    const pageImage = await makePng(1200, 1600, { r: 255, g: 255, b: 255 });
+    const ingested = await ingestSourceMaterial({ title: "合成讲义", mimeType: "application/pdf", buffer: pdf, pageImages: [pageImage] });
+    const agentAttempt = await captureQuestionFromMaterial({ materialId: ingested.material.id, questionNo: "例题 1-1", createdBy: "agent" });
+    expect(agentAttempt.status).toBe("needs_manual_region");
+    const teacherCapture = await captureQuestionFromMaterial({ materialId: ingested.material.id, questionNo: "例题 1-1", createdBy: "teacher" });
+    expect(teacherCapture.status).toBe("captured");
+  });
   it("parses PDF with shared stem, cross-page Q3 stitching, missing analysis status, and SHA-256 deduplication", async () => {
     const pdfBuffer = buildTestPdf([
       [

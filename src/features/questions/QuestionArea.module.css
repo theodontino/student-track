@@ -179,6 +179,41 @@
 .maintenanceTabs { display: flex; gap: 6px; margin-bottom: 9px; }
 .maintenanceTabs [aria-pressed="true"] { color: var(--question-accent); background: var(--question-tint); }
 .maintenance .question { margin-top: 8px; }
+.intakeReview { min-width: 0; }
+.intakeHeader { display: flex; align-items: center; gap: 18px; padding: 4px 0 16px; border-bottom: 1px solid var(--question-line); }
+.intakeHeader h2 { margin: 0; font-size: 20px; }
+.intakeHeader p { margin: 4px 0 0; color: var(--question-muted); font-size: 13px; }
+.intakeLayout { display: grid; grid-template-columns: 205px minmax(0, 1fr); gap: 14px; padding-top: 14px; }
+.intakeList { display: flex; flex-direction: column; align-self: start; max-height: 75vh; overflow-y: auto; border: 1px solid var(--question-line); border-radius: 10px; background: var(--question-raised); }
+.intakeList button { display: flex; flex-direction: column; gap: 4px; padding: 11px 12px; color: inherit; text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--question-line); cursor: pointer; }
+.intakeList button:last-child { border-bottom: 0; }
+.intakeList button[aria-current="true"] { background: var(--question-tint); box-shadow: inset 3px 0 var(--question-accent); }
+.intakeList button span, .intakeWarnings span { display: flex; align-items: center; gap: 6px; }
+.intakeList small { color: var(--question-muted); font-size: 11px; }
+.intakeMain { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr); grid-template-rows: auto minmax(560px, 1fr); gap: 10px; min-width: 0; }
+.intakeSourceBar { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.intakeSourceBar > span { display: flex; align-items: center; gap: 8px; }
+.intakeSourceBar a { display: inline-flex; align-items: center; gap: 4px; color: var(--question-accent); }
+.intakePageViewer { height: min(75vh, 850px); min-height: 560px; overflow: auto; border: 1px solid var(--question-line); border-radius: 8px; background: #e5e8ef; }
+.intakePage { min-width: 0; width: 100%; margin-bottom: 12px; color: #344055; }
+.intakePageViewer[data-zoom="true"] .intakePage { width: max(100%, 630px); }
+.intakePage > span { display: block; padding: 5px 10px; font-size: 11px; }
+.intakePageCanvas { position: relative; }
+.intakePage img { display: block; width: 100%; height: auto; }
+.intakeCropOutline { position: absolute; pointer-events: none; border: 2px solid #127bd5; background: rgb(18 123 213 / 12%); box-sizing: border-box; }
+.intakeReviewBody { min-width: 0; max-height: 75vh; overflow-y: auto; padding: 14px; border: 1px solid var(--question-line); border-radius: 8px; background: var(--question-raised); }
+.intakeWarnings { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.intakeWarnings span { padding: 4px 7px; border-radius: 4px; color: var(--question-gold); background: var(--question-tint); font-size: 12px; }
+.intakeForm { display: flex; flex-direction: column; align-items: flex-start; gap: 11px; }
+.intakeForm > label, .intakeFields label { display: flex; flex-direction: column; gap: 5px; width: 100%; color: var(--question-muted); font-size: 12px; }
+.intakeForm textarea { width: 100%; resize: vertical; padding: 9px; border: 1px solid var(--question-line); border-radius: 6px; color: var(--question-ink); background: var(--question-panel); font: inherit; font-size: 13px; line-height: 1.5; }
+.intakeFields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+.intakeForm .intakeConfirm { flex-direction: row; align-items: center; color: var(--question-ink); }
+.intakeForm .intakeConfirm input { accent-color: var(--question-accent); }
+.intakeManualForm { display: flex; gap: 8px; justify-content: center; margin-top: 12px; }
+.intakeManualForm input { min-width: 180px; padding: 7px 9px; border: 1px solid var(--question-line); border-radius: 6px; color: var(--question-ink); background: var(--question-panel); }
+@media (max-width: 1050px) { .intakeMain { grid-template-columns: 1fr; grid-template-rows: auto; } .intakeSourceBar { grid-column: auto; } .intakePageViewer { height: 500px; min-height: 0; } .intakeReviewBody { max-height: none; } }
+@media (max-width: 650px) { .intakeLayout { grid-template-columns: 1fr; } .intakeList { max-height: 190px; } .intakeFields { grid-template-columns: 1fr; } }
 .matrixStack { display: grid; gap: 12px; }
 .matrixPanel { border: 1px solid var(--question-line); border-radius: 8px; background: var(--question-panel); padding: 10px; }
 .matrixPanel :is(input, select) { max-width: 100%; }

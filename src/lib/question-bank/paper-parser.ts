@@ -2,6 +2,7 @@ import { getDocument, GlobalWorkerOptions } from "pdfjs-dist/legacy/build/pdf.mj
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import sharp from "sharp";
+import { doclingAvailable, extractDoclingLayout } from "@/lib/question-bank/docling-layout";
 import type {
   QuestionAnalysisStatus,
   RegionRect,
@@ -16,6 +17,7 @@ export interface ParsedTextLine {
   y: number;
   width: number;
   height: number;
+  kind?: string;
 }
 
 export interface ParsedDiagramHint {
@@ -52,6 +54,9 @@ export interface ParsedQuestionCandidate {
   regions: RegionRect[];
   diagramRefs: string[];
   hasLeakMarkers: boolean;
+  visualCount?: number;
+  reviewRequired?: boolean;
+  requiresManualCrop?: boolean;
 }
 
 export interface ParsedSourceMaterial {
@@ -64,6 +69,7 @@ export interface ParsedSourceMaterial {
   questions: ParsedQuestionCandidate[];
   embeddedImages: DocxEmbeddedImage[];
   leakedMarkersFound: string[];
+  generatedPageImages?: Buffer[];
 }
 
 export interface ParseSourceMaterialInput {
@@ -251,7 +257,52 @@ async function extractPdfPages(buffer: Buffer, pageImages?: Buffer[]): Promise<P
   }
 }
 
+async function extractDoclingPdfPages(buffer: Buffer, pageImages?: Buffer[]): Promise<{ pages: ParsedPageInfo[]; generatedPageImages: Buffer[] }> {
+  const layout = await extractDoclingLayout(buffer, !pageImages?.length);
+  if (layout.status !== "success") throw new Error("PDF 版面解析不完整");
+  const generatedPageImages = layout.pageImages?.map((encoded) => Buffer.from(encoded, "base64")) ?? [];
+  const rasters = pageImages?.length ? pageImages : generatedPageImages;
+  const pages = await Promise.all(layout.pages.map(async (page) => {
+    const raster = await probePageRasterSize(rasters[page.pageNumber - 1]);
+    const width = raster?.width ?? Math.round(page.width);
+    const height = raster?.height ?? Math.round(page.height);
+    const scaleX = width / page.width;
+    const scaleY = height / page.height;
+    const textLines = layout.lines.filter((line) => line.page === page.pageNumber).map((line) => ({
+      ...line,
+      x: Math.round(line.x * scaleX),
+      y: Math.round(line.y * scaleY),
+      width: Math.max(1, Math.round(line.width * scaleX)),
+      height: Math.max(1, Math.round(line.height * scaleY)),
+    }));
+    return {
+      pageNumber: page.pageNumber,
+      width,
+      height,
+      hasText: textLines.length > 0,
+      textLines,
+      diagramHints: textLines.filter((line) => DIAGRAM_HINT_RE.test(line.text)).map((line) => ({
+        page: page.pageNumber,
+        label: line.text.slice(0, 60),
+        rect: { page: page.pageNumber, x: line.x, y: line.y, w: line.width, h: line.height },
+      })).concat(layout.visuals.filter((item) => item.page === page.pageNumber).map((item) => ({
+        page: page.pageNumber,
+        label: item.kind,
+        rect: {
+          page: page.pageNumber,
+          x: Math.round(item.x * scaleX),
+          y: Math.round(item.y * scaleY),
+          w: Math.max(1, Math.round(item.width * scaleX)),
+          h: Math.max(1, Math.round(item.height * scaleY)),
+        },
+      }))),
+    };
+  }));
+  return { pages, generatedPageImages };
+}
+
 const MAJOR_ANCHOR_RE = /^\s*(?:第\s*(\d{1,3})\s*题(?:[：:．.、\s]|$)|(\d{1,3})\s*[．.、]\s*(?=[^\d]|$))/;
+const BRACKET_EXERCISE_RE = /^\s*【\s*(例题|练习)\s*(\d{1,3}(?:\s*[-－—–]\s*\d{1,3})?)\s*】/;
 const PAREN_ANCHOR_RE = /^\s*[（(](\d{1,3})[）)]\s*(?=\S)/;
 const SECTION_RE = /^\s*(考点\s*\d+|[一二三四五六七八九十]+、)\s*\S/;
 const SHARED_HEADER_RE = /^\s*【\s*(?:阅读|共用题干|材料)\s*】/;
@@ -532,6 +583,65 @@ function splitLinesIntoQuestions(lines: ParsedTextLine[], pages: ParsedPageInfo[
   return { questions, leakedMarkersFound };
 }
 
+function splitBracketExercises(lines: ParsedTextLine[], pages: ParsedPageInfo[]): {
+  questions: ParsedQuestionCandidate[];
+  leakedMarkersFound: string[];
+} {
+  const anchors = lines.flatMap((line, idx) => {
+    const match = line.text.match(BRACKET_EXERCISE_RE);
+    return match ? [{ idx, match }] : [];
+  });
+  const seen = new Map<string, number>();
+  const leakedMarkersFound: string[] = [];
+  const questions = anchors.map(({ idx, match }, pos): ParsedQuestionCandidate => {
+    const label = `${match[1]} ${match[2].replace(/\s+/g, "")}`;
+    const occurrence = (seen.get(label) ?? 0) + 1;
+    seen.set(label, occurrence);
+    const questionNo = occurrence === 1 ? label : `${label} #${occurrence}`;
+    const chunk = lines.slice(idx, anchors[pos + 1]?.idx ?? lines.length);
+    const raw = chunk.map((line) => line.text).join("\n").replace(BRACKET_EXERCISE_RE, "").trim();
+    const clean = sanitizeStudentAnswerLeak(raw);
+    leakedMarkersFound.push(...clean.leakedMarkers);
+    const split = presplitBlock(clean.cleanText);
+    const answerIndex = chunk.findIndex((line) => ANSWER_RE.test(line.text) || ANALYSIS_RE.test(line.text));
+    const requiresManualCrop = answerIndex >= 0 && !/^\s*(?:【\s*(?:答\s*案|详解|分析|解析|解答|点评|点睛)\s*】|(?:答案|解析|详解|分析)[：:])/.test(chunk[answerIndex].text);
+    const stemLines = answerIndex >= 0 ? chunk.slice(0, answerIndex) : chunk;
+    const pageNumbers = (stemLines.length ? stemLines : chunk).map((line) => line.page);
+    const pageStart = Math.min(...pageNumbers);
+    const pageEnd = Math.max(...pageNumbers);
+    const regions = requiresManualCrop ? [] : buildRegionsForLines(stemLines, pages);
+    const visualCount = regions.reduce((count, region) => count + (pages[(region.page ?? pageStart) - 1]?.diagramHints ?? [])
+      .filter((hint) => (hint.label === "picture" || hint.label === "table") && hint.rect &&
+        Math.max(0, Math.min(region.x + region.w, hint.rect.x + hint.rect.w) - Math.max(region.x, hint.rect.x)) *
+        Math.max(0, Math.min(region.y + region.h, hint.rect.y + hint.rect.h) - Math.max(region.y, hint.rect.y)) > 0).length, 0);
+    const diagramRefs = DIAGRAM_HINT_RE.test(split.stemText) && visualCount === 0 ? ["inline_diagram_hint"] : [];
+    return {
+      qSeq: pos + 1,
+      questionNo,
+      rawLabel: match[0].trim(),
+      sectionIdx: 0,
+      sectionTitle: null,
+      sharedStemText: null,
+      stemText: split.stemText,
+      options: split.options,
+      answerText: split.answerText,
+      analysisText: split.analysisText,
+      analysisStatus: split.analysisStatus,
+      pageStart,
+      pageEnd,
+      hasCrossPage: pageEnd > pageStart,
+      hasSharedStem: false,
+      regions,
+      diagramRefs,
+      hasLeakMarkers: clean.leakedMarkers.length > 0,
+      visualCount,
+      reviewRequired: true,
+      requiresManualCrop,
+    };
+  });
+  return { questions, leakedMarkersFound };
+}
+
 export async function parseSourceMaterial(input: ParseSourceMaterialInput): Promise<ParsedSourceMaterial> {
   const sourceKind = inferSourceKindFromMime(input.mimeType);
   if (sourceKind === "image") {
@@ -572,7 +682,10 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
       leakedMarkersFound,
     };
   }
-  const pages = await extractPdfPages(input.buffer, input.pageImages);
+  const docling = doclingAvailable()
+    ? await extractDoclingPdfPages(input.buffer, input.pageImages).catch(() => null)
+    : null;
+  const pages = docling?.pages ?? await extractPdfPages(input.buffer, input.pageImages);
   const allLines = pages.flatMap((p) => p.textLines);
   if (allLines.length === 0) {
     return {
@@ -587,7 +700,9 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
       leakedMarkersFound: [],
     };
   }
-  const { questions, leakedMarkersFound } = splitLinesIntoQuestions(allLines, pages);
+  const { questions, leakedMarkersFound } = allLines.some((line) => BRACKET_EXERCISE_RE.test(line.text))
+    ? splitBracketExercises(allLines, pages)
+    : splitLinesIntoQuestions(allLines, pages);
   return {
     title: input.title,
     sourceKind,
@@ -598,5 +713,6 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
     questions,
     embeddedImages: [],
     leakedMarkersFound,
+    generatedPageImages: docling?.generatedPageImages,
   };
 }

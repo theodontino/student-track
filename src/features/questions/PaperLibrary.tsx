@@ -11,6 +11,7 @@ import PaperCatalogOverview, { PaperCatalogMetrics } from "./PaperCatalogOvervie
 import QuestionAreaHeader, { type QuestionAreaView } from "./QuestionAreaHeader";
 import { QuestionAssetImage, QuestionContent, QuestionText } from "./QuestionContent";
 import { QuestionEvidenceDrawer } from "./QuestionEvidenceDrawer";
+import QuestionIntakeReview from "./QuestionIntakeReview";
 import styles from "./QuestionArea.module.css";
 
 type Annotation = { id: string; dimension: string; tag: string; description: string | null; evidence: string | null; source: string };
@@ -150,6 +151,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
   const [view, setView] = useState<LibraryView>(starting.view);
   const [maintenanceView, setMaintenanceView] = useState<MaintenanceView>("pending");
   const [maintenanceSearch, setMaintenanceSearch] = useState("");
+  const [reviewMaterialId, setReviewMaterialId] = useState<string | null>(null);
   const [offset, setOffset] = useState(starting.offset);
   const [maintenanceOffset, setMaintenanceOffset] = useState(0);
   const [scope, setScope] = useState<PaperCatalogFilter>(starting.initialScope);
@@ -204,7 +206,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
   useEffect(() => { if (editing) editHeading.current?.focus(); }, [editing]);
 
   function refresh() { setTick((value) => value + 1); }
-  function changeView(next: LibraryView) { setView(next); setEditing(undefined); setMessage(""); }
+  function changeView(next: LibraryView) { setView(next); setEditing(undefined); setReviewMaterialId(null); setMessage(""); }
   function changeScope(next: PaperCatalogFilter) { setScope(next); setOffset(0); }
 
   async function perform(action: () => Promise<void>) {
@@ -235,22 +237,11 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
     await perform(async () => {
       const body = new FormData();
       body.append("file", file);
-      const result = await requestJson<{ material?: { title?: string } }>("/api/questions/materials", { method: "POST", body });
+      const result = await requestJson<{ material?: { id: string; title?: string } }>("/api/questions/materials", { method: "POST", body });
       setView("maintenance"); setMaintenanceView("materials"); setMaintenanceOffset(0);
       setMaintenanceSearch(result.material?.title || "");
-      setMessage("材料已保存，可按题号收题");
-      refresh();
-    });
-  }
-
-  async function capture(id: string) {
-    const no = window.prompt("输入原卷题号");
-    if (!no) return;
-    await perform(async () => {
-      const result = await requestJson<{ status: string }>("/api/questions/capture", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ materialId: id, questionNo: no }),
-      });
-      setMessage(result.status === "captured" ? "已收题" : "需要人工确认区域，可对照原件手动录入");
+      setReviewMaterialId(result.material?.id ?? null);
+      setMessage("材料已保存，请集中核对题目候选");
       refresh();
     });
   }
@@ -275,7 +266,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
 
   return <div className={styles.area}>
     <QuestionAreaHeader view={view} matrixHref={starting.matrixHref} onViewChange={changeView} actions={maintenance ? <>
-      <label className={styles.button}><Upload size={14} aria-hidden="true" />上传试卷<input className="sr-only" type="file" accept=".docx,.pdf,.png,.jpg,.jpeg,.webp" disabled={busy} onChange={(event) => {
+      <label className={styles.button}><Upload size={14} aria-hidden="true" />上传讲义或试卷<input className="sr-only" type="file" accept=".docx,.pdf,.png,.jpg,.jpeg,.webp" disabled={busy} onChange={(event) => {
         const file = event.target.files?.[0];
         if (file) void upload(file);
         event.target.value = "";
@@ -332,7 +323,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
         </aside>
       </div>
     </div>
-    {!editing && maintenance && <section className={styles.maintenance} aria-label="题库维护">
+    {!editing && maintenance && (reviewMaterialId ? <QuestionIntakeReview materialId={reviewMaterialId} onClose={() => setReviewMaterialId(null)} onCaptured={refresh} /> : <section className={styles.maintenance} aria-label="题库维护">
       <div className={styles.maintenanceTabs}>
         {(["pending", "materials"] as const).map((id) => <button key={id} type="button" className={styles.button} aria-pressed={maintenanceView === id} onClick={() => { setMaintenanceView(id); setMaintenanceSearch(""); setMaintenanceOffset(0); }}>
           {id === "pending" ? "待修复" : "来源材料"}{(data ?? response?.result)?.counts[id === "pending" ? 1 : 2] !== undefined && <span className={styles.tag}>{(data ?? response?.result)?.counts[id === "pending" ? 1 : 2]}</span>}
@@ -356,11 +347,11 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
         </div>}
         <footer className={styles.questionFoot}>
           {item.fileAssetId ? <a className={styles.quiet} href={asset(item.fileAssetId)} target="_blank" rel="noreferrer">查看原件</a> : <span />}
-          {maintenanceView === "materials" ? <button type="button" className={styles.primary} disabled={busy} onClick={() => void capture(item.id)}>按题号收题</button> : <button type="button" className={styles.primary} onClick={() => setEditing(item)}><Pencil size={13} aria-hidden="true" />修复题目</button>}
+          {maintenanceView === "materials" ? <button type="button" className={styles.primary} disabled={busy} onClick={() => setReviewMaterialId(item.id)}>核对收题候选</button> : <button type="button" className={styles.primary} onClick={() => setEditing(item)}><Pencil size={13} aria-hidden="true" />修复题目</button>}
         </footer>
       </article>)}
       {paging}
-    </section>}
+    </section>)}
     {evidenceId && <QuestionEvidenceDrawer questionId={evidenceId} focusedResponseId={null} focusedStudentId={null} sessions={[]} activeSelectionRef={null} onClose={() => setEvidenceId(null)} />}
   </div>;
 }

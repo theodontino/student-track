@@ -14,6 +14,10 @@ npm run dev
 
 启动后访问 `http://127.0.0.1:3000`。
 
+### 本机 PDF 版面解析
+
+题库上传 PDF 时，若本机装有 Python Docling，系统会离线读取版面与原页图，并把题目候选送入教师审核。首次在 macOS 安装可运行 `bash scripts/setup-question-intake-docling.sh`；脚本使用清华 PyPI 镜像安装固定版本，模型从其原始发布源下载，环境保存在 `$HOME/Library/Application Support/Student Track/Tools/docling`，不进入 Git。可用 `ST_DOCLING_HOME` 指定其他本机目录。缺少工具或解析失败时仍保存原件，退回现有 PDF 文本解析，并把缺页图的题目留作待补，不自动入正式题库。扫描件 OCR 尚未启用。
+
 ### 本机 Agent 入口
 
 默认不启用。需要外部 agent 调用课后业务时，在运行 Student Track 的环境中配置 `STUDENT_TRACK_AGENT_ENABLED=1` 和至少 32 字符的随机 `STUDENT_TRACK_AGENT_TOKEN`，重启服务后按 `docs/AGENT_API.md` 读取能力目录。关闭时设回 `0` 并重启；无需数据库迁移，已有网页和反馈计划不受影响。不要在命令行参数、URL、日志或仓库中保存真实 Token。

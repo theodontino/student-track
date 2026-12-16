@@ -73,7 +73,7 @@ export interface IngestSourceMaterialResult {
     originNote: string | null;
     createdAt: string;
   };
-  parsed: Omit<ParsedSourceMaterial, "pageCount"> & { pageCount: number | null };
+  parsed: Omit<ParsedSourceMaterial, "pageCount" | "generatedPageImages"> & { pageCount: number | null };
   pageRasterAssetIds: string[];
   embeddedImageAssetMap: Record<string, string>;
   deduplicated: boolean;
@@ -346,7 +346,9 @@ export async function ingestSourceMaterial(
   const sha256 = sha256Hex(input.buffer);
   const existing = await prisma.sourceMaterial.findUnique({ where: { sha256 } });
   if (existing && existing.mimeType !== input.mimeType) throw new ServiceError("补录材料类型不一致", 409);
-  if (existing && !input.pageImages?.length && kind === "pdf") {
+  if (existing && !input.pageImages?.length && kind === "pdf" &&
+      typeof existing.pageCount === "number" && existing.pageCount > 0 &&
+      parseStoredMaterialMeta(existing.pagesJson).pageRasterAssetIds.length >= existing.pageCount) {
     const meta = parseStoredMaterialMeta(existing.pagesJson);
     return {
       material: {
@@ -386,10 +388,11 @@ export async function ingestSourceMaterial(
     title: input.title,
     pageImages: input.pageImages,
   });
+  const pageImages = input.pageImages?.length ? input.pageImages : parsed.generatedPageImages;
 
   const pageRasterAssetIds: string[] = [];
-  if (input.pageImages && input.pageImages.length > 0) {
-    for (const pageBuf of input.pageImages) {
+  if (pageImages && pageImages.length > 0) {
+    for (const pageBuf of pageImages) {
       const rasterAsset = await storeQuestionAsset(pageBuf, "page_raster", detectImageMime(pageBuf));
       pageRasterAssetIds.push(rasterAsset.id);
     }
@@ -442,6 +445,8 @@ export async function ingestSourceMaterial(
     update: {},
   });
 
+  const { generatedPageImages: _generatedPageImages, ...publicParsed } = parsed;
+  void _generatedPageImages;
   return {
     material: {
       id: created.id,
@@ -455,11 +460,41 @@ export async function ingestSourceMaterial(
       originNote: created.originNote,
       createdAt: created.createdAt.toISOString(),
     },
-    parsed,
+    parsed: publicParsed,
     pageRasterAssetIds,
     embeddedImageAssetMap,
     deduplicated: Boolean(existing),
   };
+}
+
+export async function reparsePdfSourceMaterial(materialId: string): Promise<{ questionCount: number }> {
+  const material = await prisma.sourceMaterial.findUnique({ where: { id: materialId } });
+  if (!material) throw new ServiceError("来源材料不存在", 404);
+  if (material.sourceKind !== "pdf") throw new ServiceError("目前只支持重新识别 PDF 来源材料", 400);
+  const prior = parseStoredMaterialMeta(material.pagesJson);
+  if (!material.pageCount || prior.pageRasterAssetIds.length !== material.pageCount) {
+    throw new ServiceError("原页图片不完整，请先补齐页图", 409);
+  }
+  const [{ buffer }, ...pageAssets] = await Promise.all([
+    readQuestionAsset(material.fileAssetId),
+    ...prior.pageRasterAssetIds.map((id) => readQuestionAsset(id)),
+  ]);
+  const parsed = await parseSourceMaterial({
+    buffer, mimeType: material.mimeType, title: material.title,
+    pageImages: pageAssets.map((item) => item.buffer),
+  });
+  const updated = await prisma.sourceMaterial.updateMany({
+    where: { id: material.id, pagesJson: material.pagesJson },
+    data: { pageCount: parsed.pageCount, pagesJson: JSON.stringify({
+      ...prior,
+      needsManualRegion: parsed.needsManualRegion,
+      manualRegionReason: parsed.manualRegionReason,
+      pages: parsed.pages,
+      questions: parsed.questions,
+    } satisfies StoredMaterialPagesMeta) },
+  });
+  if (!updated.count) throw new ServiceError("材料已更新，请重新读取", 409);
+  return { questionCount: parsed.questions.length };
 }
 
 function canonicalRegionsKey(regions: RegionRect[]): string {
@@ -578,6 +613,12 @@ async function executeCapture(
     .filter((id): id is string => Boolean(id));
   const diagramAssetIds = [...new Set([...(input.diagramAssetIds ?? []), ...mappedDiagrams])];
   const requiresRaster = material.sourceKind !== "docx" || hasExplicitRegions;
+  if (candidate?.requiresManualCrop && !hasExplicitRegions) {
+    return incomplete("答案与题面处于同一行，需要人工圈定不含答案的题面范围");
+  }
+  if (candidate?.reviewRequired && input.createdBy !== "teacher") {
+    return incomplete("混合讲义题目需要教师对照原页确认后才能入库");
+  }
   if (candidate?.hasSharedStem && !sharedStemText?.trim()) return incomplete("缺少共用题干");
   if (!stemText || (!requiresRaster && !candidate && !input.stemOverride)) return incomplete("缺少题干");
   const unresolved = (candidate?.diagramRefs ?? []).filter(ref => !meta.embeddedImageAssetMap[ref]);

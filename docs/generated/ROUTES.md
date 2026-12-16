@@ -51,6 +51,7 @@
 | `/api/questions/duplicates` | `GET`, `POST` |
 | `/api/questions/library` | `GET`, `POST` |
 | `/api/questions/library/word` | `POST` |
+| `/api/questions/materials/[id]` | `GET`, `POST` |
 | `/api/questions/materials` | `GET`, `POST` |
 | `/api/questions/matrix` | `GET` |
 | `/api/questions/paper-assets` | `GET`, `POST` |

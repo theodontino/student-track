@@ -4,6 +4,7 @@ import { parseProductEdition } from "./src/lib/product-edition";
 const productEdition = parseProductEdition(process.env.STUDENT_TRACK_EDITION);
 
 const nextConfig: NextConfig = {
+  ...(process.env.ST_NEXT_DIST_DIR ? { distDir: process.env.ST_NEXT_DIST_DIR } : {}),
   env: {
     NEXT_PUBLIC_STUDENT_TRACK_EDITION: productEdition,
   },
