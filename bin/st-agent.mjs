@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
-import { skillTools, skillOperation, scopeTool, sandboxOperation } from "./st-skill-tools.mjs";
+import { researchTool, skillTools, skillOperation, scopeTool, sandboxOperation } from "./st-skill-tools.mjs";
 import { uri, mimeType, html } from "./st-report-app.mjs";
 import { createInterface } from "node:readline";
 
@@ -90,6 +90,7 @@ async function mcp() {
   const isStringArray = (value) => Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString);
   const isPlainObject = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
   const tools = [
+    researchTool,
     { name: "student_track_catalog", description: "List available Student Track operations or inspect one operation's schema and recovery guidance.",
       inputSchema: { type: "object", properties: { name: { type: "string" } } } },
     { name: "student_track_call", description: "Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
@@ -136,7 +137,7 @@ async function mcp() {
       if (message.method === "initialize") {
         apps=!skillsOnly && message.params?.capabilities?.extensions?.["io.modelcontextprotocol/ui"]?.mimeTypes?.includes(mimeType)===true;
         respond({ protocolVersion: "2025-06-18", capabilities: skillsOnly ? {tools:{}} : {tools:{},resources:{}},
-        instructions: (skillsOnly ? sandboxGuide : synthetic ? "统一 ST 合成环境。仅查询、教案预览与技能运行，审批及正式写入留给教师。 " : "") + "For ST teaching requests, discover current teacher workflows with student_track_skills({}) before choosing skills. Scope and verify each step; do not approve or send.",
+        instructions: (skillsOnly ? sandboxGuide : synthetic ? "统一 ST 合成环境。仅查询、教案预览与技能运行，审批及正式写入留给教师。 " : "") + "For pre-class research use student_track_research directly instead of enumerating classes, sessions, students and schemas. For ST teaching requests, discover current teacher workflows with student_track_skills({}) before choosing skills. Scope and verify each step; do not approve or send.",
         serverInfo: { name: skillsOnly ? "st-skills" : "student-track", version: createRequire(import.meta.url)("../package.json").version } });}
       else if(!skillsOnly && message.method==="resources/list")respond({resources:[{uri,mimeType,name:"教学报表"}]});
       else if(!skillsOnly && message.method==="resources/read"){
@@ -162,6 +163,11 @@ async function mcp() {
             if (name === scopeTool.name && reply.ok) reply.data.next = [];
             respond(mcpResult(reply));
           }
+          continue;
+        }
+        if(name===researchTool.name){
+          if(!isPlainObject(args)||"operation" in args)fail(-32602,"Invalid research scope");
+          else respond(mcpResult(await request("POST",{...args,operation:args.dataset?"get_research_dataset":"get_research_context"})));
           continue;
         }
         if (synthetic && name === scopeTool.name) {

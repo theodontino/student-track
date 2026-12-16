@@ -85,3 +85,31 @@ it("keeps research history before the target and never silently broadens an empt
   await expect(scopedRequest(target,"st-research",{...request,sessionIds:["future"]})).rejects.toMatchObject({status:403});
   await expect(scopedRequest(target,"st-class-review",request)).rejects.toMatchObject({status:403});
 });
+
+it("separates the scheduled target from historical evidence, even after its date",async()=>{
+  await seed();
+  const query={operation:"get_research_context",semesterId:scope.semesterId,classIds:[scope.classId],
+    topic:"硫及其化合物",asOf:"2026-12-16"};
+  const ids=["test-historical","test-scheduled","test-later"];
+  await prisma.classSession.createMany({data:ids.map((id,i)=>({
+    ...scope,id,code:"202612"+(11+i)+"51",date:"2026-12-"+(11+i),semesterNumber:i+1,lessonNumber:i+1,
+    displayLabel:i===1?"硫及其化合物":"其他",
+  }))});
+  const studentId="test-research-student";
+  await prisma.student.create({data:{id:studentId,studentId,name:"合成学生",gender:"男"}});
+  try{
+    await prisma.studentClassEnrollment.create({data:{...scope,studentId}});
+    await prisma.attendance.createMany({data:ids.filter((_,i)=>i!==1).map(sessionId=>({sessionId,studentId}))});
+    const summary=(await call(query)).classes[0];
+    expect(summary).toMatchObject({stage:"scheduled",target:{lesson:2},delivery:"unknown",
+      lastEvidence:"2026-12-11",attendanceRecords:1,sessionIds:[ids[0]]});
+    expect((await call({...query,operation:"get_research_dataset",dataset:"sessions"})).classes[0].rows).toHaveLength(1);
+    expect((await call({...query,targetLesson:9})).classes[0].stage).toBe("needs_target");
+    await expect(call({...query,classIds:["test-other"]})).rejects.toMatchObject({status:400});
+    await expect(scopedRequest({...scope,sessionId:ids[1]},"st-research",{operation:query.operation,targetLesson:3})).rejects.toMatchObject({status:403});
+  }finally{
+    await prisma.attendance.deleteMany({where:{studentId}});
+    await prisma.studentClassEnrollment.deleteMany({where:{studentId}});
+    await prisma.student.delete({where:{id:studentId}});
+  }
+});

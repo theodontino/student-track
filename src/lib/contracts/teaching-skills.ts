@@ -14,7 +14,7 @@ export const presets:Record<SkillId,Preset> = {
     name:"课前教研",input:"教学主题、已完成的课次范围、想验证的问题",
     steps:"对照历次已评分作答、提示与观察。找出最值得补的能力，给出能验证判断的个案与练习。",
     output:"班级对照、原始证据、复测建议",gate:"教师决定教学重点，不自动登记干预。",
-    tools:["get_question_matrix","get_fixed_report","get_student_profile_analytics","list_session_facts"],session:false,version:"1.0.0",
+    tools:["get_research_context","get_research_dataset","get_question_matrix","get_fixed_report","get_student_profile_analytics","list_session_facts"],session:false,version:"1.0.0",
   },
   "st-lesson-prep":{
     name:"智能备课",input:"教学重点、已学范围、时间预算与巡堂时长",
