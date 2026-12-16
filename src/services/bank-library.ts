@@ -1,11 +1,13 @@
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
+import { buildQuestionSemanticIR, evaluatePrerequisiteVerification, type SemanticAssetInfo } from "@/lib/question-bank/semantic-ir";
 import {
   assertCleanQuestionContent,
   reviseQuestionVersion,
 } from "./question-capture-service";
 import { ServiceError } from "./service-error";
+import { mapAnnotationDto, mapVersionDto } from "./question-response-service";
 
 export async function libraryList(view: string, text: string, offset: number, pageIds?: string[]) {
   const q = text.trim();
@@ -125,6 +127,7 @@ export async function libraryList(view: string, text: string, offset: number, pa
         orderBy: { createdAt: "asc" },
         select: {
           id: true,
+          questionId: true,
           questionVersionId:true,
           dimension: true,
           tag: true,
@@ -132,22 +135,53 @@ export async function libraryList(view: string, text: string, offset: number, pa
           evidence: true,
           source: true,
           supersedesId: true,
+          targetPart: true,
+          isActive: true,
+          createdAt: true,
         },
       },
     },
   });
+  const currentVersions = new Map(rows.map((row) => [row.id, row.versions.find((version) => version.id === row.currentVersionId)]));
+  const assetIds = pageIds ? [...new Set([...currentVersions.values()].flatMap((version) => version
+    ? [version.originalImageAssetId, ...options(version.diagramAssetIdsJson)].filter((id): id is string => Boolean(id))
+    : []))] : [];
+  const assets = assetIds.length ? await prisma.questionAsset.findMany({
+    where: { OR: [{ id: { in: assetIds } }, { derivedFromAssetId: { in: assetIds }, assetKind: "display_derivative" }] },
+    select: { id: true, mimeType: true, assetKind: true, width: true, height: true, derivedFromAssetId: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  }) : [];
+  const derivatives = new Map(assets.filter((asset) => asset.assetKind === "display_derivative" && asset.derivedFromAssetId)
+    .map((asset) => [asset.derivedFromAssetId, asset.id]));
+  const semanticAssets: SemanticAssetInfo[] = assets.map((asset) => ({
+    ...asset,
+    displayDerivativeAssetId: derivatives.get(asset.id) ?? null,
+    displayDerivativeReady: derivatives.has(asset.id),
+  }));
   return {
     counts,
     total: await prisma.question.count({ where }),
     items: rows.map((r) => {
-      const a = r.appearances[0],
-        v = r.versions.find((v) => v.id === r.currentVersionId);
+      const a = r.appearances[0];
+      const v = currentVersions.get(r.id);
+      const semanticInput = pageIds && v ? {
+        questionId: r.id,
+        currentVersion: { ...mapVersionDto(v), options: options(v.optionsJson) },
+        annotations: r.annotations.map(mapAnnotationDto),
+        assets: semanticAssets,
+      } : null;
+      const semantic = semanticInput ? buildQuestionSemanticIR({ ...semanticInput, includeAnswerAnalysis: true }) : null;
       return {
         id: r.id,
         title: a?.material.title,
         no: a?.questionNo,
         fileAssetId: a?.material.fileAssetId,
         version: v?.id,
+        versionNumber: v?.versionNumber,
+        ...(semantic && semanticInput ? {
+          semantic: { blocks: semantic.blocks, contentGaps: semantic.contentGaps },
+          verificationTier: evaluatePrerequisiteVerification({ ...semanticInput, verificationMode: "any_active" }).tier,
+        } : {}),
         stem: v?.stemText,
         shared: v?.sharedStemText,
         options: options(v?.optionsJson),
@@ -173,7 +207,7 @@ export async function libraryList(view: string, text: string, offset: number, pa
   };
 }
 
-function options(s?: string) {
+function options(s?: string): string[] {
   try {
     return JSON.parse(s || "[]").map(
       (o: string | { key: string; text: string }) =>

@@ -393,7 +393,7 @@ export async function recordQuestionResponses(
   return receipts;
 }
 
-function mapVersionDto(row: {
+export function mapVersionDto(row: {
   id: string;
   questionId: string;
   versionNumber: number;
@@ -471,7 +471,7 @@ function mapAppearanceDto(row: {
   };
 }
 
-function mapAnnotationDto(row: {
+export function mapAnnotationDto(row: {
   id: string;
   questionId: string;
   questionVersionId?: string | null;

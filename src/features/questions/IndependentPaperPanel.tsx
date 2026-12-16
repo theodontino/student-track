@@ -1,9 +1,12 @@
 "use client";
 
-import { useEffect,useRef,useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Archive, ArrowDown, ArrowUp, ChevronRight, Download, FileCheck2, History, Save, ShoppingBasket, Trash2, X } from "lucide-react";
+import { sourceScopeLabel } from "./PaperCatalogControls";
+import styles from "./QuestionArea.module.css";
 import { requestJson } from "@/lib/api-client";
 import type { PaperCatalogFilter,PaperSelection } from "@/lib/contracts/paper-catalog";
-export type PickedPaperQuestion={questionId:string;versionId:string;stem:string;versionHash?:string;stale?:boolean};
+export type PickedPaperQuestion={questionId:string;versionId:string;stem:string;versionHash?:string;stale?:boolean;versionNumber?:number;scopeWarnings?:string[]};
 type Selection=PaperSelection;
 type Basket={id:string;basketKey:string;revision:number;title:string;selection:Selection;contentHash:string;
   items:Array<PickedPaperQuestion&{versionHash:string;position:number;versionNumber:number;
@@ -12,9 +15,7 @@ type BasketRow={id:string;basketKey:string;revision:number;title:string;contentH
 type Paper={id:string;paperKey:string;revision:number;title:string;basketRevisionId:string;basketContentHash:string};
 type List={baskets:BasketRow[];papers:Paper[]};
 const api="/api/questions/paper-assets";
-const field="block w-full rounded border border-slate-300 px-2 py-1";
-const button="rounded border border-slate-300 px-3 py-1.5 text-sm font-medium disabled:opacity-50";
-const split=(v:string)=>[...new Set(v.split(/[,，、\n]/).map(s=>s.trim()).filter(Boolean))];
+const split=(v:string)=>[...new Set(v.split(/[,，、\n]/).map(s=>s.trim()).filter(Boolean))].slice(0, 50);
 const blank=():Selection=>({searchText:"",subject:"chemistry",focusTags:[],capabilityTags:[],excludedKnowledgeTags:[],lessonMode:"sync"});
 const pairs=(items:PickedPaperQuestion[])=>items.map(i=>[i.questionId,i.versionId]);
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
@@ -23,7 +24,22 @@ function currentSelection(s:Selection):Selection {
     excludedKnowledgeTags:s.excludedKnowledgeTags,...(s.coveredPrerequisites!==undefined?{coveredPrerequisites:s.coveredPrerequisites}:{}),
     ...(s.materialIds!==undefined?{materialIds:s.materialIds}:{}),...(s.level!==undefined?{level:s.level}:{}),lessonMode:s.lessonMode};
 }
-export default function IndependentPaperPanel({items,setItems,searchText,catalogScope}:{items:PickedPaperQuestion[];setItems:(items:PickedPaperQuestion[])=>void;searchText:string;catalogScope?:PaperCatalogFilter}){
+function referenceRevision(key: "basketRevisionId" | "paperRevisionId", id: string) {
+  const url = new URL(window.location.href);
+  if (id) url.searchParams.set(key, id);
+  else url.searchParams.delete(key);
+  if (url.href !== window.location.href) window.history.replaceState(null, "", url);
+}
+
+export default function IndependentPaperPanel({ items, setItems, catalogScope, initialBasket, initialPaper, onClose }: {
+  items: PickedPaperQuestion[];
+  setItems: (items: PickedPaperQuestion[]) => void;
+  catalogScope: PaperCatalogFilter;
+  initialBasket: string;
+  initialPaper: string;
+  onClose: () => void;
+}) {
+  const [section, setSection] = useState<"basket" | "papers">(initialPaper ? "papers" : "basket");
   const [list,setList]=useState<List>({baskets:[],papers:[]});
   const [saved,setSaved]=useState<Basket|null>(null);
   const [draftEpoch,setDraftEpoch]=useState(0);
@@ -37,20 +53,55 @@ export default function IndependentPaperPanel({items,setItems,searchText,catalog
   const [reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
+  const [confirmation, setConfirmation] = useState<"save" | "publish" | "student" | "teacher" | null>(null);
   const credential=useRef<HTMLInputElement>(null);
   const basketKey=useRef("");
   const paperKey=useRef("");
   const dirty=!saved||saved.title!==title.trim()||!same(currentSelection(saved.selection),currentSelection(selection))||!same(pairs(items),pairs(saved.items));
-  async function refresh(){setList(await requestJson<List>(api));}
-  useEffect(()=>{let live=true;requestJson<List>(api).then(x=>{if(live)setList(x);}).catch(e=>{if(live)setMessage(e instanceof Error?e.message:"读取试卷资产失败");});return()=>{live=false;};},[]);
-  const updateSelection=(change:Partial<Selection>)=>{setSelection(s=>({...s,...change}));setReviewed(false);};
-  function applyBasket(b:Basket){
+  async function refresh() {
+    try { setList(await requestJson<List>(api)); }
+    catch { /* The acknowledged revision remains available even if the list refresh fails. */ }
+  }
+  const applyBasket = useCallback((b: Basket) => {
     setDraftEpoch(n=>n+1);setSaved(b);basketKey.current=b.basketKey;setTitle(b.title);setSelection(currentSelection(b.selection));setItems(b.items);
     setReviewed(false);setSelectedBasket(b.id);setPaperTitle(b.title);
-  }
+    setConfirmation(null);
+    referenceRevision("basketRevisionId", b.id);
+  }, [setItems]);
+  const [restorePending, setRestorePending] = useState(Boolean(initialBasket || initialPaper));
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void requestJson<List>(api, { signal }).then((result) => {
+      if (!signal.aborted) setList(result);
+    }).catch((error: unknown) => {
+      if (!signal.aborted) setMessage(error instanceof Error ? error.message : "读取试卷资产失败");
+    });
+    async function restore() {
+      try {
+        if (initialBasket) {
+          const basket = await requestJson<Basket>(`${api}?basketRevisionId=${encodeURIComponent(initialBasket)}`, { signal });
+          if (!signal.aborted) applyBasket(basket);
+        }
+        if (initialPaper) {
+          const result = await requestJson<{ paper: Paper; basket: Basket }>(`${api}?paperRevisionId=${encodeURIComponent(initialPaper)}`, { signal });
+          if (!signal.aborted) { setPaper(result); setSelectedPaper(result.paper.id); }
+        }
+      } catch (error) {
+        if (!signal.aborted) setMessage(error instanceof Error ? error.message : "读取已保存修订失败");
+      } finally {
+        if (!signal.aborted) setRestorePending(false);
+      }
+    }
+    if (initialBasket || initialPaper) void restore();
+    return () => controller.abort();
+  }, [applyBasket, initialBasket, initialPaper]);
+  const updateSelection=(change:Partial<Selection>)=>{setSelection(s=>({...s,...change}));setReviewed(false);};
   function newBasket(){
     setDraftEpoch(n=>n+1);setSaved(null);basketKey.current="";setTitle("化学专项练习");setSelection(blank());setItems([]);setSelectedBasket("");
-    setReviewed(false);setPaperTitle("");setMessage("已开始新题篮；原已保存版本仍保留。");
+    setReviewed(false);setPaperTitle("");setMessage("已开始新题篮");
+    referenceRevision("basketRevisionId", "");
+    setConfirmation(null);
   }
   async function perform(fn:()=>Promise<void>){
     if(busy)return;setBusy(true);setMessage("");
@@ -70,7 +121,7 @@ export default function IndependentPaperPanel({items,setItems,searchText,catalog
     const result=await post<Basket>("save_basket",{basketKey:basketKey.current,expectedRevision:saved?.revision??0,requestKey:crypto.randomUUID(),
       title:title.trim(),selection:currentSelection(selection),items:items.map(i=>({questionId:i.questionId,versionId:i.versionId,
         ...(i.versionHash?{expectedVersionHash:i.versionHash}:{})}))});
-    applyBasket(result);await refresh();setMessage("题篮修订已保存，固定版本不会随题库最新版变化。");
+    applyBasket(result);setMessage("题篮修订已保存");void refresh();
   }
   async function publish(){
     if(!saved||dirty||!reviewed)throw new Error("请先保存并逐项核对确切题篮版本");
@@ -80,7 +131,9 @@ export default function IndependentPaperPanel({items,setItems,searchText,catalog
       expectedRevision:revisePaper?paper!.paper.revision:0,requestKey:crypto.randomUUID(),title:paperTitle.trim()||saved.title,
       basketRevisionId:saved.id,expectedContentHash:saved.contentHash});
     paperKey.current="";setReviewed(false);setRevisePaper(false);
-    setPaper({paper:p,basket:saved});setSelectedPaper(p.id);await refresh();setMessage("正式试卷已冻结；没有创建课次或实际使用记录。");
+    setPaper({paper:p,basket:saved});setSelectedPaper(p.id);setSection("papers");
+    referenceRevision("paperRevisionId", p.id);
+    setMessage("正式试卷已冻结");void refresh();
   }
   async function downloadDraft(mode:"student"|"teacher"){
     const res=await fetch("/api/questions/library/word",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -99,72 +152,121 @@ export default function IndependentPaperPanel({items,setItems,searchText,catalog
     a.download=paper.paper.title+"-r"+paper.paper.revision+"-"+(mode==="student"?"学生版":"教师版")+".docx";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
     setMessage("固定版本 Word 已生成；实际打印和授课不自动登记。");
   }
-  return <section className="space-y-3 rounded-lg border border-slate-300 p-4 text-sm" id="independent-paper-basket">
-    <h2 className="text-base font-semibold">独立试题篮与试卷库</h2>
-    <p className="text-xs text-slate-600">出版能力：固定版本 Word（学生/教师版）；当前未提供独立 PDF 或 Typst 出版入口。Word 可由教师在本机确认排版后另存 PDF，真实打印仍须验收。</p>
-    <p>不关联课次。题篮可修改和保存修订，正式试卷引用已核对的固定题目版本。旧版本仍可重开；导出不记为实际教学使用。</p>
-    <div className="flex flex-wrap gap-2">
-      <select aria-label="已保存题篮" className="min-w-0 flex-1 rounded border px-2" value={selectedBasket} onChange={e=>setSelectedBasket(e.target.value)}>
-        <option value="">选择已保存题篮（最近200个修订）</option>{list.baskets.map(b=><option key={b.id} value={b.id}>{b.title} · r{b.revision} · {b._count.items}题</option>)}
-      </select>
-      <button type="button" className={button} disabled={busy||!selectedBasket} onClick={()=>void perform(async()=>{applyBasket(await requestJson<Basket>(api+"?basketRevisionId="+encodeURIComponent(selectedBasket)));})}>打开题篮</button>
-      <button type="button" className={button} disabled={busy} onClick={newBasket}>新建空题篮</button>
+  function move(index: number, direction: -1 | 1) {
+    const next = [...items];
+    const target = index + direction;
+    [next[index], next[target]] = [next[target]!, next[index]!];
+    setItems(next);
+    setReviewed(false);
+  }
+
+  const working = busy || restorePending;
+  const confirmationLabel = confirmation === "save" ? "保存题篮修订" : confirmation === "publish" ? "冻结正式试卷" : confirmation === "student" ? "导出学生版 Word" : "导出教师版 Word";
+  const confirmForm = confirmation && <form className={styles.filterSettings} onSubmit={(event) => {
+    event.preventDefault();
+    void perform(async () => {
+      if (confirmation === "save") await save();
+      else if (confirmation === "publish") await publish();
+      else await download(confirmation);
+      setConfirmation(null);
+    });
+  }}>
+    <label>教师确认凭据<input className={styles.field} ref={credential} type="password" placeholder="仅用于本次操作" autoComplete="off" minLength={12} required /></label>
+    <div className={styles.buttonRow}>
+      <button type="button" className={styles.quiet} disabled={working} onClick={() => setConfirmation(null)}>取消</button>
+      <button type="submit" className={styles.primary} disabled={working}>{confirmationLabel}</button>
     </div>
-    <label>题篮名称<input className={field} value={title} maxLength={200} onChange={e=>{setTitle(e.target.value);setReviewed(false);}}/></label>
-    <details><summary>保存选题条件与先备范围</summary>
-      <div className="space-y-2 mt-2">
-        {catalogScope&&<><button className={button} onClick={()=>{setSelection(currentSelection(catalogScope));setDraftEpoch(n=>n+1);setReviewed(false);}}>采用当前检索与教学条件</button>
-          <p className="text-xs">此操作复制当前知识、能力、来源、禁选与先备范围，不会自动移除已选题；正式冻结时重新核验。</p></>}
-        <label>选题检索说明<input className={field} value={selection.searchText} onChange={e=>updateSelection({searchText:e.target.value})}/></label>
-        <button className={button} onClick={()=>updateSelection({searchText})}>记录当前检索词</button>
-        <label>知识点覆盖（逗号分隔）<input className={field} defaultValue={selection.focusTags.join("，")} key={draftEpoch+"focus"} onBlur={e=>updateSelection({focusTags:split(e.target.value)})}/></label>
-        <label>能力标签覆盖（逗号分隔）<input className={field} defaultValue={selection.capabilityTags.join("，")} key={draftEpoch+"capability"} onBlur={e=>updateSelection({capabilityTags:split(e.target.value)})}/></label>
-        <label>排除知识标签<input className={field} defaultValue={selection.excludedKnowledgeTags.join("，")} key={draftEpoch+"excluded"} onBlur={e=>updateSelection({excludedKnowledgeTags:split(e.target.value)})}/></label>
-        {selection.level&&<p>固定资产等级：{selection.level} <button className="underline" onClick={()=>updateSelection({level:undefined})}>取消等级限制</button></p>}
-        {selection.materialIds?.length&&<p>固定来源范围：{selection.materialIds.length} 份材料 <button className="underline" onClick={()=>updateSelection({materialIds:undefined})}>取消来源限制</button></p>}
-        <label>教学用途<select className={field} value={selection.lessonMode} onChange={e=>updateSelection({lessonMode:e.target.value==="preview"?"preview":"sync"})}><option value="sync">同步巩固</option><option value="preview">预习探索</option></select></label>
-        <label><input type="checkbox" checked={selection.coveredPrerequisites!==undefined} onChange={e=>updateSelection({coveredPrerequisites:e.target.checked?[]:undefined})}/> 已明确核对适用的先备知识范围</label>
-        {selection.coveredPrerequisites!==undefined&&<label>已学先备标签<input className={field} defaultValue={selection.coveredPrerequisites.join("，")} key={draftEpoch+"prereq"} onBlur={e=>updateSelection({coveredPrerequisites:split(e.target.value)})}/></label>}
-        <p>正式试卷使用教师核实的先备与图意门禁；预习模式仍不得使用未核验题图、未恢复公式或被排除知识点。</p>
+  </form>;
+  return <section className={styles.basket} id="independent-paper-basket">
+    <div className={styles.basketHeading}>
+      <h2><ShoppingBasket size={16} aria-hidden="true" />组卷题篮</h2>
+      <span><span className={styles.tag} aria-label={`${items.length} 道已选题`}>{items.length}</span><button type="button" className={styles.iconButton} onClick={onClose} aria-label="收起题篮"><X size={14} aria-hidden="true" /></button></span>
+    </div>
+    <nav className={styles.basketNav} aria-label="组卷功能">
+      <button type="button" aria-pressed={section === "basket"} onClick={() => { setSection("basket"); setConfirmation(null); }}>当前题篮</button>
+      <button type="button" aria-pressed={section === "papers"} onClick={() => { setSection("papers"); setConfirmation(null); }}>正式试卷</button>
+    </nav>
+    {section === "basket" ? <div className={styles.basketBody}>
+      <div className={styles.basketStatus}>
+        <strong>当前题序</strong><span className={styles.tag}>{saved ? `修订 ${saved.revision}${dirty ? " · 已修改" : ""}` : "未保存"}</span>
       </div>
-    </details>
-    <div><strong>当前题序 · {items.length}题</strong> · {saved?"已保存 r"+saved.revision:"未保存"}{dirty?"（待保存修改）":""}</div>
-    {items.map((i,index)=><div key={i.questionId} className="flex gap-2 border-t py-2 items-start">
-      <div className="min-w-0 flex-1"><p className="break-words">{index+1}. {i.stem||"请打开题库核对题干"}</p>
-        {i.stale&&<p className="text-amber-700">保留原固定版本（题库已有新版）</p>}
-        <p className="break-all text-xs text-slate-500">固定版本 {i.versionId}</p>
-        {saved?.items.find(x=>x.questionId===i.questionId&&x.versionId===i.versionId)?.sourceRefs.map(r=><p className="text-xs" key={r.materialId+":"+r.questionNo}>{r.material.title} · {r.questionNo} · {r.material.usageScope}</p>)}
-      </div>
-      <button className={button} disabled={index===0||busy} aria-label={"上移第"+(index+1)+"题"} onClick={()=>{const next=[...items];[next[index-1],next[index]]=[next[index]!,next[index-1]!];setItems(next);setReviewed(false);}}>↑</button>
-      <button className={button} disabled={index===items.length-1||busy} aria-label={"下移第"+(index+1)+"题"} onClick={()=>{const next=[...items];[next[index+1],next[index]]=[next[index]!,next[index+1]!];setItems(next);setReviewed(false);}}>↓</button>
-      <button className={button} disabled={busy} aria-label={"移除第"+(index+1)+"题"} onClick={()=>{setItems(items.filter(x=>x.questionId!==i.questionId));setReviewed(false);}}>移除</button>
-    </div>)}
-    {items.length>0&&<details><summary>原有临时导出（使用题库当前版本，非冻结试卷）</summary>
-      <p>仅保留旧工作流，不使用上方固定版本，也不登记使用。正式交付请冻结为正式试卷。</p>
-      <div className="flex gap-2"><button className={button} disabled={busy} onClick={()=>void perform(()=>downloadDraft("student"))}>临时学生版</button><button className={button} disabled={busy} onClick={()=>void perform(()=>downloadDraft("teacher"))}>临时教师版</button></div>
-    </details>}
-    <label>教师确认凭据（仅本次操作）<input className={field} ref={credential} type="password" autoComplete="off" minLength={12}/></label>
-    <button className={button} disabled={busy||!title.trim()||!dirty} onClick={()=>void perform(save)}>保存题篮修订</button>
-    {saved&&!dirty&&items.length>0&&<div className="space-y-2 border-t pt-2">
-      <label>正式试卷名称<input className={field} value={paperTitle} onChange={e=>{setPaperTitle(e.target.value);setReviewed(false);}}/></label>
-      {paper&&<label><input type="checkbox" checked={revisePaper} onChange={e=>{setRevisePaper(e.target.checked);setReviewed(false);}}/> 为已打开试卷生成新修订</label>}
-      <label><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/> 我已核对上述题序、固定版本和选题条件，批准此正式试卷。</label>
-      <button className={button} disabled={busy||!reviewed} onClick={()=>void perform(publish)}>冻结为正式试卷</button>
-    </div>}
-    <div className="space-y-2 border-t pt-2">
-      <h3 className="font-semibold">正式试卷库</h3>
-      <div className="flex flex-wrap gap-2"><select aria-label="已保存正式试卷" className="min-w-0 flex-1 rounded border px-2" value={selectedPaper} onChange={e=>setSelectedPaper(e.target.value)}>
-        <option value="">选择固定试卷版本（最近200个修订）</option>{list.papers.map(p=><option key={p.id} value={p.id}>{p.title} · r{p.revision}</option>)}
-      </select><button className={button} disabled={busy||!selectedPaper} onClick={()=>void perform(async()=>{setPaper(await requestJson(api+"?paperRevisionId="+encodeURIComponent(selectedPaper)));setRevisePaper(false);setReviewed(false);})}>打开正式试卷</button></div>
-      {paper&&<><p>{paper.paper.title} · r{paper.paper.revision} · {paper.basket.items.length}题 · 已冻结</p>
-        <ol className="list-decimal pl-5">{paper.basket.items.map(i=><li key={i.questionId}>{i.stem}</li>)}</ol>
-        <div className="flex flex-wrap gap-2">
-          <button className={button} disabled={busy} onClick={()=>void perform(()=>download("student"))}>学生版 Word</button>
-          <button className={button} disabled={busy} onClick={()=>void perform(()=>download("teacher"))}>教师版 Word</button>
-          <button className={button} disabled={busy} onClick={()=>{applyBasket(paper.basket);setRevisePaper(true);setReviewed(false);}}>按此固定题篮继续修订</button>
+      {items.length === 0 ? <div className={styles.empty}><ShoppingBasket size={25} strokeWidth={1.4} aria-hidden="true" /><strong>题篮暂空</strong><p>在题目下方点「加入题篮」</p></div> : <ol className={styles.basketItems}>
+        {items.map((item, index) => <li key={item.questionId} className={styles.basketItem}>
+          <span className={styles.ordinal}>{String(index + 1).padStart(2, "0")}</span>
+          <div>
+            <p className={styles.basketStem} title={item.stem}>{item.stem || "题干需核对"}</p>
+            <p className={styles.basketMeta} title={item.versionId}>{item.versionNumber ? `固定版本 v${item.versionNumber}` : "固定题目版本"}</p>
+            {item.stale && <p className={styles.gold}>题库已有新版</p>}
+            {item.scopeWarnings?.length ? <p className={styles.gold} title={item.scopeWarnings.join(" · ")}>{item.scopeWarnings[0]}{item.scopeWarnings.length > 1 ? ` 等 ${item.scopeWarnings.length} 项` : ""}</p> : null}
+            {saved?.items.find((row) => row.questionId === item.questionId && row.versionId === item.versionId)?.sourceRefs.map((reference) => <p className={styles.basketMeta} key={`${reference.materialId}:${reference.questionNo}`}>{reference.material.title} · {reference.questionNo} · {sourceScopeLabel(reference.material.usageScope)}</p>)}
+            <div className={styles.basketItemActions}>
+              <button type="button" className={styles.iconButton} disabled={index === 0 || working} aria-label={`上移第${index + 1}题`} onClick={() => move(index, -1)}><ArrowUp size={13} aria-hidden="true" /></button>
+              <button type="button" className={styles.iconButton} disabled={index === items.length - 1 || working} aria-label={`下移第${index + 1}题`} onClick={() => move(index, 1)}><ArrowDown size={13} aria-hidden="true" /></button>
+              <button type="button" className={styles.iconButton} disabled={working} aria-label={`移除第${index + 1}题`} onClick={() => { setItems(items.filter((row) => row.questionId !== item.questionId)); setReviewed(false); }}><Trash2 size={13} aria-hidden="true" /></button>
+            </div>
+          </div>
+        </li>)}
+      </ol>}
+      <details>
+        <summary className={styles.quiet}><History size={14} aria-hidden="true" />已保存题篮</summary>
+        <div className={styles.buttonRow}>
+          <select aria-label="已保存题篮" className={styles.field} value={selectedBasket} onChange={(event) => setSelectedBasket(event.target.value)}>
+            <option value="">选择题篮修订</option>{list.baskets.map((basket) => <option key={basket.id} value={basket.id}>{basket.title} · r{basket.revision} · {basket._count.items} 题</option>)}
+          </select>
+          <button type="button" className={styles.button} disabled={working || !selectedBasket} onClick={() => void perform(async () => { applyBasket(await requestJson<Basket>(`${api}?basketRevisionId=${encodeURIComponent(selectedBasket)}`)); })}>打开题篮</button>
+          <button type="button" className={styles.quiet} disabled={working} onClick={newBasket}>新建空题篮</button>
         </div>
+      </details>
+      {(items.length > 0 || saved) && <>
+        <label>题篮名称<input className={styles.field} value={title} maxLength={200} onChange={(event) => { setTitle(event.target.value); setReviewed(false); }} /></label>
+        <details>
+          <summary className={styles.quiet}><ChevronRight size={13} aria-hidden="true" />选题条件与先备范围</summary>
+          <div className={styles.filterSettings}>
+            <button type="button" className={styles.button} onClick={() => { setSelection(currentSelection(catalogScope)); setDraftEpoch((value) => value + 1); setReviewed(false); }}>采用当前检索与教学条件</button>
+            <label>检索说明<input className={styles.field} maxLength={200} value={selection.searchText} onChange={(event) => updateSelection({ searchText: event.target.value })} /></label>
+            <label>知识点覆盖<input className={styles.field} placeholder="逗号分隔" defaultValue={selection.focusTags.join("，")} key={`${draftEpoch}:focus`} onBlur={(event) => updateSelection({ focusTags: split(event.target.value) })} /></label>
+            <label>能力标签覆盖<input className={styles.field} placeholder="逗号分隔" defaultValue={selection.capabilityTags.join("，")} key={`${draftEpoch}:capability`} onBlur={(event) => updateSelection({ capabilityTags: split(event.target.value) })} /></label>
+            <label>禁选知识标签<input className={styles.field} placeholder="逗号分隔" defaultValue={selection.excludedKnowledgeTags.join("，")} key={`${draftEpoch}:excluded`} onBlur={(event) => updateSelection({ excludedKnowledgeTags: split(event.target.value) })} /></label>
+            {selection.level && <p>等级 {selection.level} <button type="button" className={styles.quiet} onClick={() => updateSelection({ level: undefined })}>取消限制</button></p>}
+            {selection.materialIds?.length ? <p>来源限 {selection.materialIds.length} 份材料 <button type="button" className={styles.quiet} onClick={() => updateSelection({ materialIds: undefined })}>取消限制</button></p> : null}
+            <label>教学用途<select className={styles.field} value={selection.lessonMode} onChange={(event) => updateSelection({ lessonMode: event.target.value === "preview" ? "preview" : "sync" })}><option value="sync">同步巩固</option><option value="preview">预习探索</option></select></label>
+            <label className={styles.check}><input type="checkbox" checked={selection.coveredPrerequisites !== undefined} onChange={(event) => updateSelection({ coveredPrerequisites: event.target.checked ? [] : undefined })} />已核对适用先备范围</label>
+            {selection.coveredPrerequisites !== undefined && <label>已学先备标签<input className={styles.field} placeholder="逗号分隔" defaultValue={selection.coveredPrerequisites.join("，")} key={`${draftEpoch}:prerequisites`} onBlur={(event) => updateSelection({ coveredPrerequisites: split(event.target.value) })} /></label>}
+          </div>
+        </details>
+        <button type="button" className={styles.primary} disabled={working || !title.trim() || !dirty} onClick={() => setConfirmation("save")}><Save size={14} aria-hidden="true" />保存题篮修订</button>
+        {saved && !dirty && items.length > 0 && <>
+          <label>正式试卷名称<input className={styles.field} value={paperTitle} maxLength={200} onChange={(event) => { setPaperTitle(event.target.value); setReviewed(false); }} /></label>
+          {paper && <label className={styles.check}><input type="checkbox" checked={revisePaper} onChange={(event) => { setRevisePaper(event.target.checked); setReviewed(false); }} />修订已打开试卷</label>}
+          <label className={styles.check}><input type="checkbox" checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} />已核对题序、固定版本与选题条件</label>
+          <button type="button" className={styles.primary} disabled={working || !reviewed} onClick={() => setConfirmation("publish")}><FileCheck2 size={14} aria-hidden="true" />冻结为正式试卷</button>
+        </>}
+        {(confirmation === "save" || (confirmation === "publish" && !dirty && reviewed)) && confirmForm}
+        {items.length > 0 && <details><summary className={styles.quiet}><ChevronRight size={13} aria-hidden="true" />临时导出当前题面</summary>
+          <p className={styles.basketMeta}>临时 Word 取用题库当前题面。正式交付可冻结固定版本并导出。</p>
+          <div className={styles.buttonRow}><button type="button" className={styles.button} disabled={working} onClick={() => void perform(() => downloadDraft("student"))}>临时学生版</button><button type="button" className={styles.button} disabled={working} onClick={() => void perform(() => downloadDraft("teacher"))}>临时教师版</button></div>
+        </details>}
       </>}
-    </div>
-    <p role="status" className="text-slate-700">{message}</p>
+    </div> : <div className={styles.basketBody}>
+      <label>固定试卷修订<select aria-label="已保存正式试卷" className={styles.field} value={selectedPaper} onChange={(event) => setSelectedPaper(event.target.value)}>
+        <option value="">选择正式试卷</option>{list.papers.map((row) => <option key={row.id} value={row.id}>{row.title} · r{row.revision}</option>)}
+      </select></label>
+      <button type="button" className={styles.button} disabled={working || !selectedPaper} onClick={() => void perform(async () => {
+        const result = await requestJson<{ paper: Paper; basket: Basket }>(`${api}?paperRevisionId=${encodeURIComponent(selectedPaper)}`);
+        setPaper(result); setRevisePaper(false); setReviewed(false); referenceRevision("paperRevisionId", result.paper.id);
+      })}><Archive size={14} aria-hidden="true" />打开正式试卷</button>
+      {!paper && list.papers.length === 0 && <p className={styles.basketMeta}>冻结后的试卷会保存在这里，可按修订打开。</p>}
+      {paper && <>
+        <div className={styles.basketStatus}><strong>{paper.paper.title}</strong><span className={styles.state} data-tone="ready">r{paper.paper.revision} · {paper.basket.items.length} 题</span></div>
+        <ol className={styles.basketItems}>{paper.basket.items.map((item, index) => <li className={styles.basketItem} key={item.questionId}><span className={styles.ordinal}>{index + 1}</span><div><p className={styles.basketStem} title={item.stem}>{item.stem}</p><p className={styles.basketMeta}>固定版本 v{item.versionNumber}</p></div></li>)}</ol>
+        <div className={styles.buttonRow}>
+          <button type="button" className={styles.primary} disabled={working} onClick={() => setConfirmation("student")}><Download size={13} aria-hidden="true" />学生版 Word</button>
+          <button type="button" className={styles.button} disabled={working} onClick={() => setConfirmation("teacher")}><Download size={13} aria-hidden="true" />教师版 Word</button>
+        </div>
+        {(confirmation === "student" || confirmation === "teacher") && confirmForm}
+        <button type="button" className={styles.quiet} disabled={working} onClick={() => { applyBasket(paper.basket); setRevisePaper(true); setReviewed(false); setSection("basket"); }}>按此固定题篮继续修订</button>
+      </>}
+    </div>}
+    {!!message && <p role="status" className={styles.basketMessage}>{message}</p>}
   </section>;
 }

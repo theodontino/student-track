@@ -68,6 +68,7 @@ function QuestionAssetImageContent({
         src={`/api/question-assets/${encodeURIComponent(id)}/content`}
         alt={alt}
         className="h-auto max-w-full rounded border border-[var(--color-border)] object-contain"
+        loading="lazy"
         onError={() => setFailed(true)}
       />
       {unverified && <figcaption className="text-sm">配图内容尚未核对</figcaption>}
@@ -84,14 +85,19 @@ export function QuestionText({ text, part }: { text: string; part: "stem" | "sha
 }
 
 /** Read-only rendering of the semantic blocks supplied by the caller. */
-export function QuestionContent({ ir }: { ir: Pick<SemanticIRResult, "blocks" | "contentGaps"> }) {
+export function QuestionContent({ ir, catalog = false }: { ir: Pick<SemanticIRResult, "blocks" | "contentGaps">; catalog?: boolean }) {
   return (
     <div className="space-y-3">
       {ir.blocks.map((block, index) => {
         if (block.kind === "text") {
+          if (catalog && block.sourcePart === "options") {
+            return <ul key={index} data-ir="options" aria-label="题目选项">
+              {block.text.split("\n").map((option, optionIndex) => <li key={optionIndex}>{option}</li>)}
+            </ul>;
+          }
           return (
-            <p key={index} className="whitespace-pre-wrap break-words">
-              {block.text}
+            <p key={index} className="whitespace-pre-wrap break-words" data-ir={catalog ? block.sourcePart : undefined}>
+              {catalog && block.sourcePart === "answer" && <span data-ir="answer-label">答案</span>}{block.text}
             </p>
           );
         }

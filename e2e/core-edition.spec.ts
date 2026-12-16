@@ -315,6 +315,7 @@ test.describe("Student Track Core edition", () => {
       } }));
       expect(await nextResponse.json()).toMatchObject({ type: "REGULAR", lessonNumber: 2 });
       await page.goto(`/students/${studentId}?semesterId=${semesterId}`);
+      await page.getByRole("button", { name: "学习与作答", exact: true }).click();
       const result = page.getByRole("row").filter({ hasText: "Core 合成月考" });
       await expect(result).toContainText("83 / 120");
       await expect(page.getByRole("link", { name: "发送到 STEP", exact: true })).toHaveCount(0);

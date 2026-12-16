@@ -1,4 +1,6 @@
-import type { ProfileSummary } from "@/services/evaluation/profile-summary";
+import type { listConfirmedSchoolFacts } from "@/services/evaluation/confirmed-evidence";
+import type { queryStudentElementPointsSummary, StudentCreditSummary } from "@/services/evaluation/formal-ledger-service";
+import type { ProfileResearch, ProfileSummary } from "@/services/evaluation/profile-summary";
 import type { StudentSemesterSummary } from "@/services/student-semester-summary-service";
 import type { MetricDimension, SessionType } from "@/lib/session-semantics";
 
@@ -23,8 +25,8 @@ export interface StudentListItem {
   classId?: string | null;
   studentId: string;
   gender: string;
-  rosterStatus: "ACTIVE" | "INACTIVE";
-  statusEffectiveAt: string;
+  rosterStatus: "ACTIVE" | "INACTIVE" | null;
+  statusEffectiveAt: string | null;
   labels: { id: string; name: string }[];
   scores?: { scoreA: number | null; scoreB: number | null; scoreC: number | null; scoreD: number | null } | null;
   semesterSummary?: StudentSemesterSummary | null;
@@ -87,7 +89,7 @@ export interface StudentEvent {
 
 export interface StudentCommunication {
   id: string;
-  session: Pick<StudentSessionInfo, "date" | "code"> & Partial<Pick<StudentSessionInfo, "type" | "lessonNumber" | "displayLabel">>;
+  session: Pick<StudentSessionInfo, "id" | "date" | "code"> & Partial<Pick<StudentSessionInfo, "type" | "lessonNumber" | "displayLabel">>;
   target: string;
   summary: string;
 }
@@ -112,17 +114,15 @@ export interface StudentSessionMetric {
   session?: StudentSessionInfo;
 }
 
-export interface StudentDetail {
-  profile?: ProfileSummary | null;
-  classId?: string | null;
-  id: string;
-  name: string;
-  class: string;
-  studentId: string;
-  gender: string;
-  rosterStatus: "ACTIVE" | "INACTIVE" | null;
-  statusEffectiveAt: string | null;
-  labels: { id: string; name: string }[];
+export type StudentResearch = {
+  profile: ProfileResearch | null;
+  school: Awaited<ReturnType<typeof listConfirmedSchoolFacts>> | null;
+  element: Awaited<ReturnType<typeof queryStudentElementPointsSummary>> | null;
+  credit: StudentCreditSummary | null;
+};
+
+export interface StudentDetail extends StudentListItem {
+  research?: StudentResearch | null;
   sessionMetrics: StudentSessionMetric[];
   events: StudentEvent[];
   communications: StudentCommunication[];

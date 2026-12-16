@@ -24,13 +24,25 @@ test("逐题矩阵按状态筛选、生成引用并打开原答", async ({ page 
           VALUES (?,?,?,?,?,?,?,'2026-07-01','submitted','prompted','correct','prompted_correct','合成原答：漂白',CURRENT_TIMESTAMP)`,
         args: [id, id, id, versionId, TEST_FIXTURE.students[0].id, TEST_FIXTURE.class.id, TEST_FIXTURE.sessions[0].id] },
     ], "write");
-    await page.goto("/questions");
-    await page.getByLabel("学期范围", {exact:true}).selectOption(TEST_FIXTURE.semester.id);
-    await page.getByLabel("按题目筛选").selectOption(id);
+    const scope = new URLSearchParams({
+      semesterId: TEST_FIXTURE.semester.id,
+      classId: TEST_FIXTURE.class.id,
+      sessionId: TEST_FIXTURE.sessions[0].id,
+      studentId: TEST_FIXTURE.students[0].id,
+      questionId: id,
+    });
+    await page.goto(`/questions?${scope}`);
+    await expect(page.getByLabel("按课次筛选")).toHaveValue(TEST_FIXTURE.sessions[0].id);
+    await expect(page.getByLabel("按学生筛选")).toHaveValue(TEST_FIXTURE.students[0].id);
     await page.getByLabel("按作答状态筛选").selectOption("prompted_correct");
+    const studentLink = page.getByRole("link", { name: TEST_FIXTURE.students[0].name, exact: true });
+    await expect(studentLink).toHaveAttribute("href", /returnTo=.*classification%3Dprompted_correct/);
+    await page.getByRole("link", { name: "浏览选题", exact: true }).click();
+    await page.getByRole("link", { name: "作答矩阵", exact: true }).click();
+    await expect(page.getByLabel("按作答状态筛选")).toHaveValue("prompted_correct");
     const cell = page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[0].name }).getByRole("button");
     await expect(cell).toHaveCount(1);
-    await page.getByRole("button", { name: "生成引用 (sel_)" }).click();
+    await page.getByRole("button", { name: "生成选区引用" }).click();
     await expect(page.getByText(/^sel_/)).toBeVisible();
     await cell.click();
     await expect(page.getByText("题目证据与作答详情")).toBeVisible();
@@ -111,12 +123,17 @@ test("逐题矩阵按学生筛选、生成受控 sel_ 引用并解析范围与�
     await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[0].name })).toHaveCount(1);
     await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[1].name })).toHaveCount(1);
 
+    await page.getByRole("button", { name: "选择学生和题目" }).click();
+    await page.getByRole("checkbox", { name: `选择学生 ${TEST_FIXTURE.students[0].name}` }).check();
+    await page.getByRole("checkbox", { name: /选择 题目/ }).check();
+    await expect(page.getByText("取用 1 名学生 · 1 道题")).toBeVisible();
     await page.getByLabel("按学生筛选").selectOption(TEST_FIXTURE.students[0].id);
+    await expect(page.getByRole("checkbox", { name: `选择学生 ${TEST_FIXTURE.students[0].name}` })).not.toBeChecked();
     await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[0].name })).toHaveCount(1);
     await expect(page.locator("tbody tr").filter({ hasText: TEST_FIXTURE.students[1].name })).toHaveCount(0);
 
     await page.getByLabel("引用统计口径").selectOption("assigned");
-    await page.getByRole("button", { name: "生成引用 (sel_)" }).click();
+    await page.getByRole("button", { name: "生成选区引用" }).click();
 
     const codeLocator = page.locator("code", { hasText: /^sel_[A-Za-z0-9]+$/ });
     await expect(codeLocator).toBeVisible();

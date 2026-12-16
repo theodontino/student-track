@@ -34,6 +34,8 @@ describe("RC A4 real catalog",()=>{
     const old=P+"v3-old";
     await prisma.questionVersion.create({data:{id:old,questionId:c.questionId,versionNumber:2,changeKind:"content_revision",stemText:"旧合成",createdBy:"teacher"}});
     await prisma.questionAnnotation.create({data:{questionId:c.questionId,questionVersionId:old,dimension:"capability",tag:"过期能力",source:"teacher"}});
+    // Some legacy imports store options as objects, while the semantic preview expects strings.
+    await prisma.questionVersion.update({ where: { id: a.versionId }, data: { optionsJson: JSON.stringify([{ key: "A", text: "合成选项" }]) } });
     const filter={searchText:"合成目录检索题",focusTags:[tag],capabilityTags:[capability]};
     const full=await readPaperCatalog(filter,0);
     expect(full.summary.nominal-before.nominal).toBe(3);
@@ -45,6 +47,10 @@ describe("RC A4 real catalog",()=>{
     expect(full.summary.capability.some(x=>x.tag==="过期能力")).toBe(false);
     expect(full.summary.submittedResponses).toBe(before.submittedResponses);
     expect(full.summary.actualUsage).toBe(before.actualUsage);
+    const preview = full.items.find((item) => item.id === a.questionId);
+    expect(preview).toMatchObject({ verificationTier: "teacher_verified", semantic: {
+      blocks: expect.arrayContaining([{ kind: "text", sourcePart: "options", text: "A. 合成选项" }]),
+    } });
     expect(full.items.find(i=>i.id===b.questionId)?.catalog?.reasons).toContain("prerequisite_scope_unconfirmed");
     expect(full.items.find(i=>i.id===c.questionId)?.catalog?.verified).toBe(false);
     const usable=await readPaperCatalog({...filter,coveredPrerequisites:["合成先备"],usableOnly:true},0);

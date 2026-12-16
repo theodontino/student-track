@@ -133,8 +133,10 @@ test("同页切换学生、客户和备课分区时保留班级和学生", async
 
 test("合并后的业务入口保留工作台分区和目标内容", async ({ page }) => {
   await page.goto("/b4-workspace?semesterId=" + TEST_FIXTURE.semester.id + "&panel=students#rc-profile");
+  await page.locator(".command-rail").getByRole("button", { name: "学生", exact: true }).click();
+  await page.locator(".command-flyout").getByRole("link", { name: "学生档案", exact: true }).click();
+  await expect(page).toHaveURL(/\/students(?:[/?]|$)/);
   for (const [group, link, target] of [
-    ["学生", "学情与证据", "rc-profile"],
     ["班级", "教学政策", "rc-policy"],
     ["客户", "客户关系", "rc-relationship"],
     ["客户", "反馈审核", "rc-feedback"],
@@ -145,4 +147,24 @@ test("合并后的业务入口保留工作台分区和目标内容", async ({ pa
     await expect(page.locator("#" + target)).toBeVisible();
     if (target === "rc-relationship") await expect(page.locator("#" + target)).toHaveAttribute("open", "");
   }
+});
+
+test("首页直接收藏班级概览，刷新后仍在原页，支持移除", async ({ page }) => {
+  await page.goto("/?semesterId=" + TEST_FIXTURE.semester.id);
+  const manage = page.getByRole("button", { name: "管理收藏" });
+  await manage.click();
+  const dialog = page.getByRole("dialog", { name: "管理收藏" });
+  const newPage = dialog.getByLabel("收藏页").locator("option").filter({ hasText: "新建收藏页" });
+  await dialog.getByLabel("收藏页").selectOption((await newPage.getAttribute("value"))!);
+  await dialog.getByLabel("收藏班级").selectOption(TEST_FIXTURE.class.id);
+  await dialog.getByLabel("报表尺寸").selectOption("2×1");
+  await dialog.getByRole("button", { name: "添加" }).click();
+  const tile = page.locator('article[data-layout-size="2x1"]');
+  await expect(tile).toContainText(TEST_FIXTURE.class.name);
+  await page.reload();
+  await expect(tile).toContainText(TEST_FIXTURE.class.name);
+  await manage.click();
+  await dialog.getByRole("button", { name: /^移除/ }).click();
+  await dialog.getByRole("button", { name: "确认移除" }).click();
+  await expect(page.getByRole("heading", { name: "班级独立作答趋势" })).toBeVisible();
 });

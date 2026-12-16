@@ -1,4 +1,4 @@
-import { readProfiles, type ProfileSummary } from "@/services/evaluation/profile-summary";
+import { readProfileResearch, readProfiles, type ProfileSummary } from "@/services/evaluation/profile-summary";
 import { NextRequest, NextResponse } from "next/server";
 import { apiErrorBody, safeApiError } from "@/lib/api-errors";
 import { prisma } from "@/lib/prisma";
@@ -6,6 +6,8 @@ import { logAction, logStudentEnrollmentTransfer } from "@/lib/logger";
 import { ServiceError } from "@/services/service-error";
 import { localDate } from "@/services/semester-service";
 import { getStudentSemesterSummaries } from "@/services/student-semester-summary-service";
+import { listConfirmedSchoolFacts } from "@/services/evaluation/confirmed-evidence";
+import { queryStudentCreditSummary, queryStudentElementPointsSummary } from "@/services/evaluation/formal-ledger-service";
 import { effectiveScores } from "@/lib/session-semantics";
 import {
   assertClassInSemester,
@@ -77,12 +79,12 @@ export async function GET(
     const [events, communications, sessionMetrics, attendances] = await Promise.all([
       prisma.event.findMany({
         where: { studentId: id, ...relatedSessionFilter },
-        include: { session: { select: { date: true, code: true, semesterNumber: true, type: true, lessonNumber: true, displayLabel: true } } },
+        include: { session: { select: { id: true, date: true, code: true, semesterNumber: true, type: true, lessonNumber: true, displayLabel: true } } },
         orderBy: { createdAt: "desc" }, take: eventLimit + 1, skip: eventOffset,
       }),
       prisma.communication.findMany({
         where: { studentId: id, ...relatedSessionFilter },
-        include: { session: { select: { date: true, code: true, type: true, lessonNumber: true, displayLabel: true } } },
+        include: { session: { select: { id: true, date: true, code: true, type: true, lessonNumber: true, displayLabel: true } } },
         orderBy: { createdAt: "desc" }, take: commLimit + 1, skip: commOffset,
       }),
       prisma.sessionMetric.findMany({
@@ -134,18 +136,29 @@ export async function GET(
       }, metric.session),
     }));
 
-    const profiles = student.enrollments.length && url.searchParams.get("dimensions") === "true"
+    const asOf = new Date();
+    const researchRequested = url.searchParams.get("research") === "true";
+    const research = researchRequested && student.enrollments.length
+      ? await Promise.all([
+          readProfileResearch(prisma, id, +asOf).catch(() => null),
+          listConfirmedSchoolFacts(prisma, id, asOf).catch(() => null),
+          queryStudentElementPointsSummary(prisma, { studentId: id, asOf }).catch(() => null),
+          queryStudentCreditSummary(prisma, { studentId: id, asOf }).catch(() => null),
+        ]).then(([profile, school, element, credit]) => ({ profile, school, element, credit }))
+      : null;
+    const profiles = !researchRequested && student.enrollments.length && url.searchParams.get("dimensions") === "true"
       ? await readProfiles(prisma, [id]).catch(() => new Map<string, ProfileSummary>())
       : null;
     return NextResponse.json({
       ...serializeStudent(student),
       ...(profiles && { profile: profiles.get(id) ?? null }),
+      ...(researchRequested && { research }),
       sessionMetrics: projectedSessionMetrics,
       events: events.slice(0, eventLimit),
       communications: communications.slice(0, commLimit),
       ...(semesterSummary && { semesterSummary: semesterResult?.summaries.get(id) ?? null, attendances: attendances ?? [] }),
       _pagination: { eventHasMore: events.length > eventLimit, commHasMore: communications.length > commLimit },
-    });
+    }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("[/api/students/[id]] error:", error);
     if (error instanceof ServiceError && error.status < 500) return NextResponse.json({ error: error.message }, { status: error.status });

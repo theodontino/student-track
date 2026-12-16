@@ -34,38 +34,40 @@ test("题库手动录入、版本修订与待修复隔离", async ({ page }, inf
   );
   db.close();
   await page.goto("/questions/library");
+  await page.getByRole("button", { name: "题库维护" }).click();
   await page.getByRole("button", { name: "录入题目" }).click();
   await page.getByLabel("题干").fill(title + "手工题");
   await page.getByLabel("答案").fill("A");
   await page.getByRole("button", { name: "保存题目" }).click();
-  await expect(page.getByText(title + "手工题", { exact: true })).toBeVisible();
-  await page
-    .locator("article")
-    .filter({ hasText: title + "手工题" })
-    .getByText("修订")
-    .click();
+  await expect(page.getByRole("status").filter({ hasText: "已保存到正式题库" })).toBeVisible();
+  await page.getByRole("button", { name: "浏览选题" }).click();
+  const manual = page.locator("article").filter({ hasText: title + "手工题" });
+  await expect(manual.getByText(title + "手工题", { exact: true })).toBeVisible();
+  await manual.getByText("答案、解析与教学信息").click();
+  await manual.getByRole("button", { name: "修订题目" }).click();
   await page.getByLabel("答案").fill("B");
   await page.getByRole("button", { name: "保存题目" }).click();
-  await expect(page.getByText(title + "手工题", { exact: true })).toBeVisible();
+  await expect(manual.getByText(title + "手工题", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "题库维护" }).click();
   await page.getByRole("button", { name: /待修复/ }).click();
   await page
     .locator("article")
     .filter({ hasText: title })
-    .getByText("修复", { exact: true })
+    .getByRole("button", { name: "修复题目", exact: true })
     .click();
   await page.getByLabel("题干").fill(title + "已修复");
   await page.getByLabel("答案").fill("C");
   await page.getByRole("button", { name: "保存草稿" }).click();
-  await expect(page.getByText(title + "已修复", { exact: true })).toBeVisible();
+  await expect(page.locator("article").getByText(title + "已修复", { exact: true })).toBeVisible();
   await page
     .locator("article")
     .filter({ hasText: title })
-    .getByText("修复", { exact: true })
+    .getByRole("button", { name: "修复题目", exact: true })
     .click();
   await page.getByRole("button", { name: /确认已核对/ }).click();
   await expect(page.getByText("已保存到正式题库")).toBeVisible();
-  await page.getByRole("button", { name: /正式题库/ }).click();
-  await expect(page.getByText(title + "已修复", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "浏览选题" }).click();
+  await expect(page.locator("article").getByText(title + "已修复", { exact: true })).toBeVisible();
 });
 
 test("RC 独立题篮与固定试卷跨刷新并导出",async({page,request})=>{
@@ -82,39 +84,41 @@ test("RC 独立题篮与固定试卷跨刷新并导出",async({page,request})=>{
     expect(response.ok()).toBe(true);
   }
   await page.goto("/questions/library");
-  await page.getByRole("searchbox").fill(stem);
-  const catalog=page.locator("#paper-catalog");
-  await expect(catalog.getByText("当前范围可用",{exact:true})).toBeVisible();
-  await catalog.getByRole("checkbox",{name:/合成知识 > 离子反应/}).check();
-  await catalog.getByRole("checkbox",{name:/合成能力推导/}).check();
-  await catalog.getByRole("checkbox",{name:"仅显示当前范围可用题"}).check();
+  await page.getByRole("searchbox", { name: "搜索题库" }).fill(stem);
   const article=page.locator("article").filter({hasText:stem});
-  await article.getByRole("checkbox",{name:"选题"}).check();
+  await expect(article.getByText("范围可用",{exact:true})).toBeVisible();
+  await page.getByRole("button", { name: /离子反应/ }).click();
+  await page.getByLabel("能力标签", { exact: true }).selectOption("合成能力推导");
+  await page.getByRole("checkbox", { name: "仅当前范围可用" }).check();
+  await article.getByRole("button", { name: "加入题篮" }).click();
   const panel=page.locator("#independent-paper-basket");
-  await panel.getByText("保存选题条件与先备范围",{exact:true}).click();
+  await panel.getByText("选题条件与先备范围",{exact:true}).click();
   await panel.getByRole("button",{name:"采用当前检索与教学条件"}).click();
-  await expect(panel.getByLabel("知识点覆盖（逗号分隔）")).toHaveValue("合成知识 > 离子反应");
-  await expect(panel.getByLabel("能力标签覆盖（逗号分隔）")).toHaveValue("合成能力推导");
+  await expect(panel.getByLabel("知识点覆盖")).toHaveValue("合成知识 > 离子反应");
+  await expect(panel.getByLabel("能力标签覆盖")).toHaveValue("合成能力推导");
   await panel.getByLabel("题篮名称").fill("E2E 合成独立篮");
-  await panel.getByLabel("教师确认凭据（仅本次操作）").fill(TEST_TEACHER_CONFIRMATION);
-  await panel.getByRole("button",{name:"保存题篮修订"}).click();
+  await panel.getByRole("button", { name: "保存题篮修订", exact: true }).click();
+  await panel.getByLabel("教师确认凭据").fill(TEST_TEACHER_CONFIRMATION);
+  await panel.locator("form").getByRole("button", { name: "保存题篮修订", exact: true }).click();
   await expect(panel.getByText("题篮修订已保存",{exact:false})).toBeVisible();
   await panel.getByLabel("正式试卷名称").fill("E2E 合成固定卷");
-  await panel.getByRole("checkbox",{name:"我已核对上述题序、固定版本和选题条件，批准此正式试卷。"}).check();
-  await panel.getByLabel("教师确认凭据（仅本次操作）").fill(TEST_TEACHER_CONFIRMATION);
-  await panel.getByRole("button",{name:"冻结为正式试卷"}).click();
+  await panel.getByRole("checkbox", { name: "已核对题序、固定版本与选题条件" }).check();
+  await panel.getByRole("button", { name: "冻结为正式试卷" }).click();
+  await panel.getByLabel("教师确认凭据").fill(TEST_TEACHER_CONFIRMATION);
+  await panel.getByRole("button", { name: "冻结正式试卷", exact: true }).click();
   await expect(panel.getByText("正式试卷已冻结",{exact:false})).toBeVisible();
   await page.reload();
-  await panel.getByLabel("已保存正式试卷").selectOption({label:"E2E 合成固定卷 · r1"});
-  await panel.getByRole("button",{name:"打开正式试卷",exact:true}).click();
-  await expect(panel.getByText("E2E 合成固定卷 · r1 · 1题 · 已冻结",{exact:true})).toBeVisible();
-  await panel.getByLabel("教师确认凭据（仅本次操作）").fill(TEST_TEACHER_CONFIRMATION);
+  await expect(panel.getByText("E2E 合成固定卷", { exact: true })).toBeVisible();
+  await expect(panel.getByText("r1 · 1 题", { exact: true })).toBeVisible();
+  await expect(page.getByRole("searchbox", { name: "搜索题库" })).toHaveValue(stem);
+  await panel.getByRole("button", { name: "学生版 Word", exact: true }).click();
+  await panel.getByLabel("教师确认凭据").fill(TEST_TEACHER_CONFIRMATION);
   const [download]=await Promise.all([
     page.waitForEvent("download",{timeout:20000}),
     page.waitForResponse(r=>r.url().endsWith("/api/questions/paper-assets")&&r.request().method()==="POST").then(async r=>{
       expect(r.ok(),r.ok()?"Word response":await r.text()).toBe(true);
     }),
-    panel.getByRole("button",{name:"学生版 Word",exact:true}).click(),
+    panel.getByRole("button", { name: "导出学生版 Word", exact: true }).click(),
   ]);
   expect(download.suggestedFilename()).toContain("学生版.docx");
   expect(await download.failure()).toBeNull();

@@ -42,6 +42,9 @@ export function lessonSeries(rows: Attempt[], now: Date) {
     code: string;
     correct: number;
     submitted: number;
+    prompted: number;
+    incorrect: number;
+    unknown: number;
   };
   const lessons = new Map<string, Point>();
   for (const row of latest.values()) {
@@ -54,9 +57,13 @@ export function lessonSeries(rows: Attempt[], now: Date) {
       code: row.session.code,
       correct: 0,
       submitted: 0,
+      prompted: 0, incorrect: 0, unknown: 0,
     };
     point.submitted++;
     if (row.classification === "independent_correct") point.correct++;
+    else if (row.classification === "prompted_correct") point.prompted++;
+    else if (row.classification === "independent_wrong" || row.classification === "prompted_wrong") point.incorrect++;
+    else point.unknown++;
     lessons.set(row.sessionId, point);
   }
   const series = new Map<string, Point[]>();

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useTeachingContext } from "@/features/teaching-context/use-teaching-context";
 import { useClassOptionsResource } from "@/features/teaching-context/use-options";
 import { ApiError, requestJson } from "@/lib/api-client";
@@ -19,12 +19,30 @@ const EMPTY_FORM: StudentFormState = {
   gender: "未知",
   labelNames: [],
 };
-const STUDENT_PREVIEW_DELAY_MS = 120;
 
 export function useStudentsWorkspace() {
-  const router = useRouter();
-  const { context, hydrated, setSemesterId } = useTeachingContext();
-  const selectedSemesterId = context.semesterId;
+  const { context, hydrated, setContext } = useTeachingContext();
+  const routeSemesterId = useSearchParams().get("semesterId");
+  const [urlSemesterId, setUrlSemesterId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!hydrated) return;
+    function syncSemester() {
+      setUrlSemesterId(new URLSearchParams(window.location.search).get("semesterId") ?? "");
+    }
+    // The shared classroom scope writes through history.replaceState. Those
+    // writes can preserve the App Router state without updating its params.
+    syncSemester();
+    window.addEventListener("st-scope-change", syncSemester);
+    window.addEventListener("popstate", syncSemester);
+    return () => {
+      window.removeEventListener("st-scope-change", syncSemester);
+      window.removeEventListener("popstate", syncSemester);
+    };
+  }, [hydrated, routeSemesterId]);
+  const selectedSemesterId = urlSemesterId ?? context.semesterId;
+  const setSemesterId = useCallback((semesterId: string) => {
+    setContext({ semesterId, classId: "", className: "", sessionCode: "" });
+  }, [setContext]);
   const classOptions = useClassOptionsResource(selectedSemesterId);
   const semesterClasses = classOptions.items;
   const [students, setStudents] = useState<StudentListItem[]>([]);
@@ -50,8 +68,6 @@ export function useStudentsWorkspace() {
   const [deleteTarget, setDeleteTarget] = useState<StudentListItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
-  const [selectedStudentId, setSelectedStudentId] = useState("");
-  const [previewPhase, setPreviewPhase] = useState<"idle" | "entering" | "visible" | "exiting">("idle");
   const [sort, setSort] = useState<StudentSort>("name");
   const [rosterFilter, setRosterFilter] = useState<"all" | "active" | "inactive">("all");
   const [statusUpdatingId, setStatusUpdatingId] = useState("");
@@ -59,21 +75,23 @@ export function useStudentsWorkspace() {
   const [transferClassId, setTransferClassId] = useState("");
   const [transferring, setTransferring] = useState(false);
   const [transferError, setTransferError] = useState("");
-  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const closeGraceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const animationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [loadedSemesterId, setLoadedSemesterId] = useState<string | null>(null);
+  const [rosterVersion, setRosterVersion] = useState(0);
 
+  const includeDimensions = sort !== "name";
   const rosterRequest = useRef(0);
   const fetchStudents = useCallback(async () => {
     const sequence = ++rosterRequest.current;
     setLoading(true);
     setLoadError("");
     try {
-      const query = new URLSearchParams({ semesterSummary: "true", dimensions: "true" });
+      const query = new URLSearchParams({ semesterSummary: "true" });
+      if (includeDimensions) query.set("dimensions", "true");
       if (selectedSemesterId) query.set("semesterId", selectedSemesterId);
       const data = await requestJson<StudentListItem[]>(`/api/students?${query}`);
       if (sequence !== rosterRequest.current) return null;
       setStudents(data);
+      setLoadedSemesterId(selectedSemesterId);
       const resolvedSemesterId = data.find((student) => student.semesterSummary)?.semesterSummary?.semester.id;
       if (!selectedSemesterId) {
         if (resolvedSemesterId) setSemesterId(resolvedSemesterId);
@@ -90,7 +108,7 @@ export function useStudentsWorkspace() {
     } finally {
       if (sequence === rosterRequest.current) setLoading(false);
     }
-  }, [selectedSemesterId, setSemesterId]);
+  }, [includeDimensions, selectedSemesterId, setSemesterId]);
 
   useEffect(() => {
     if (hydrated) void fetchStudents();
@@ -108,17 +126,6 @@ export function useStudentsWorkspace() {
     () => groupStudentsByClass(filteredStudents),
     [filteredStudents],
   );
-  const selectedStudent = useMemo(
-    () => students.find((student) => student.id === selectedStudentId) ?? null,
-    [selectedStudentId, students],
-  );
-
-  useEffect(() => () => {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current);
-    if (closeGraceTimer.current) clearTimeout(closeGraceTimer.current);
-    if (animationTimer.current) clearTimeout(animationTimer.current);
-  }, []);
-
   // A transfer target belongs to the semester that was visible when the
   // dialog opened. Do not let a quick semester switch submit it against a
   // newly loaded class list.
@@ -127,72 +134,6 @@ export function useStudentsWorkspace() {
     setTransferClassId("");
     setTransferError("");
   }, [selectedSemesterId]);
-
-  function clearPreviewTimers() {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current);
-    if (closeGraceTimer.current) clearTimeout(closeGraceTimer.current);
-    if (animationTimer.current) clearTimeout(animationTimer.current);
-    hoverTimer.current = null;
-    closeGraceTimer.current = null;
-    animationTimer.current = null;
-  }
-
-  function showStudentPreview(studentId: string) {
-    if (closeGraceTimer.current) clearTimeout(closeGraceTimer.current);
-    if (animationTimer.current) clearTimeout(animationTimer.current);
-    closeGraceTimer.current = null;
-    animationTimer.current = null;
-    setSelectedStudentId(studentId);
-    setPreviewPhase("entering");
-    animationTimer.current = setTimeout(() => {
-      setPreviewPhase("visible");
-      animationTimer.current = null;
-    }, 220);
-  }
-
-  function beginStudentPreview(studentId: string) {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current);
-    if (closeGraceTimer.current) clearTimeout(closeGraceTimer.current);
-    closeGraceTimer.current = null;
-    if (selectedStudentId === studentId && previewPhase !== "exiting") return;
-    hoverTimer.current = setTimeout(() => {
-      showStudentPreview(studentId);
-      hoverTimer.current = null;
-    }, STUDENT_PREVIEW_DELAY_MS);
-  }
-
-  function keepStudentPreview() {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current);
-    if (closeGraceTimer.current) clearTimeout(closeGraceTimer.current);
-    hoverTimer.current = null;
-    closeGraceTimer.current = null;
-    if (selectedStudentId && previewPhase === "exiting") showStudentPreview(selectedStudentId);
-  }
-
-  function closeStudentPreview() {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current);
-    if (closeGraceTimer.current) clearTimeout(closeGraceTimer.current);
-    hoverTimer.current = null;
-    closeGraceTimer.current = null;
-    if (!selectedStudentId) return;
-    if (animationTimer.current) clearTimeout(animationTimer.current);
-    setPreviewPhase("exiting");
-    animationTimer.current = setTimeout(() => {
-      setSelectedStudentId("");
-      setPreviewPhase("idle");
-      animationTimer.current = null;
-    }, 180);
-  }
-
-  function endStudentPreview() {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current);
-    hoverTimer.current = null;
-    if (closeGraceTimer.current) clearTimeout(closeGraceTimer.current);
-    closeGraceTimer.current = setTimeout(() => {
-      closeGraceTimer.current = null;
-      closeStudentPreview();
-    }, 140);
-  }
 
   function toggleClass(className: string) {
     setCollapsedClasses((current) => {
@@ -262,6 +203,7 @@ export function useStudentsWorkspace() {
         body: JSON.stringify(payload),
       });
       setShowStudentDialog(false);
+      setRosterVersion(version => version + 1);
       await fetchStudents();
     } catch (reason) {
       setFormError(reason instanceof Error ? reason.message : "保存学生失败");
@@ -276,15 +218,13 @@ export function useStudentsWorkspace() {
     setDeleteError("");
     try {
       await requestJson<{ success: true }>(`/api/students/${deleteTarget.id}`, { method: "DELETE" });
-      if (selectedStudentId === deleteTarget.id) {
-        clearPreviewTimers();
-        setSelectedStudentId("");
-        setPreviewPhase("idle");
-      }
       setDeleteTarget(null);
+      setRosterVersion(version => version + 1);
       await fetchStudents();
+      return true;
     } catch (reason) {
       setDeleteError(reason instanceof Error ? reason.message : "删除学生失败");
+      return false;
     } finally {
       setDeleting(false);
     }
@@ -299,6 +239,7 @@ export function useStudentsWorkspace() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status, semesterId: selectedSemesterId }),
       });
+      setRosterVersion(version => version + 1);
       await fetchStudents();
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : "更新学生状态失败");
@@ -344,6 +285,7 @@ export function useStudentsWorkspace() {
       });
       setTransferTarget(null);
       setTransferClassId("");
+      setRosterVersion(version => version + 1);
       await fetchStudents();
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) {
@@ -478,7 +420,10 @@ export function useStudentsWorkspace() {
       });
       setImportResult(result);
       if (result.mode === "committed") setImportFile(null);
-      if (result.mode === "committed") await fetchStudents();
+      if (result.mode === "committed") {
+        setRosterVersion(version => version + 1);
+        await fetchStudents();
+      }
     } catch (reason) {
       const details = reason instanceof ApiError && reason.details && typeof reason.details === "object"
         ? reason.details as StudentImportResult
@@ -490,19 +435,6 @@ export function useStudentsWorkspace() {
     } finally {
       setImporting(false);
     }
-  }
-
-  function openStudent(studentId: string) {
-    // A list-row click can blur the active preview in WebKit before navigation
-    // settles. Cancel that asynchronous transition so it cannot compete with
-    // the route change.
-    clearPreviewTimers();
-    setSelectedStudentId("");
-    setPreviewPhase("idle");
-    const query = selectedSemesterId
-      ? `?semesterId=${encodeURIComponent(selectedSemesterId)}`
-      : "";
-    router.push(`/students/${studentId}${query}`);
   }
 
   return {
@@ -534,10 +466,11 @@ export function useStudentsWorkspace() {
     labelInput,
     loadError,
     loading,
+    loadedSemesterId,
+    rosterVersion,
     openCreate,
     openEdit,
     openImport,
-    openStudent,
     removeLabel,
     rosterFilter,
     search,
@@ -556,14 +489,7 @@ export function useStudentsWorkspace() {
     transferError,
     transferring,
     setSort,
-    selectedStudent,
-    previewPhase,
     selectedSemesterId,
-    beginStudentPreview,
-    showStudentPreview,
-    keepStudentPreview,
-    endStudentPreview,
-    closeStudentPreview,
     setDeleteError,
     setDeleteTarget,
     setForm,

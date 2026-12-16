@@ -1,5 +1,6 @@
 "use client";
 
+import { Bot, CalendarDays, ChevronDown, ChevronRight, Handshake, ListChecks, ChartNoAxesCombined, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 import {
   OUTLINER_GROUPS,
@@ -16,12 +17,13 @@ const DEFAULT_PREFS: OutlinerPrefs = {
   hidden: [],
 };
 
+const GROUP_ICONS = {agent_tasks: Bot, teacher_interventions: ListChecks, service_commitments: Handshake, upcoming_lessons: CalendarDays, fixed_live_reports: ChartNoAxesCombined};
 const GROUP_LABELS: Record<OutlinerGroupKey, string> = {
   agent_tasks: "Agent 任务",
-  teacher_interventions: "人工待办 / 干预（前十）",
+  teacher_interventions: "待办与干预",
   service_commitments: "服务承诺",
-  upcoming_lessons: "近期教学安排",
-  fixed_live_reports: "固定实时报告",
+  upcoming_lessons: "教学安排",
+  fixed_live_reports: "固定报表",
 };
 
 export type B4OutlinerEntry = OutlinerSortableItem & {
@@ -75,8 +77,8 @@ export function B4OutlinerPanel({ itemsByGroup, prefs: saved, onSave, disabled }
     <aside aria-label="右侧简表 Outliner" data-region="outliner" className={styles.panel}>
       <div className={styles.heading}>
         <strong>教学简表</strong>
-        <button type="button" onClick={() => setShowHiddenManager((v) => !v)} className={styles.textButton}>
-          {showHiddenManager ? "完成管理" : `管理分组 (${prefs.hidden.length} 隐藏)`}
+        <button type="button" aria-label={showHiddenManager ? "完成管理" : "管理分组"} title="管理分组" onClick={() => setShowHiddenManager((v) => !v)} className={styles.textButton}>
+          {showHiddenManager ? "完成管理" : <SlidersHorizontal size={15}/>}
         </button>
       </div>
 
@@ -118,6 +120,7 @@ export function B4OutlinerPanel({ itemsByGroup, prefs: saved, onSave, disabled }
         {prefs.order
           .filter((group) => !prefs.hidden.includes(group))
           .map((group) => {
+            const Icon = GROUP_ICONS[group];
             const collapsed = prefs.collapsed.includes(group);
             const sorted = sortOutlinerItems(itemsByGroup[group] ?? []);
             const visible = group === "teacher_interventions" && !expanded ? sorted.slice(0, 10) : sorted;
@@ -131,25 +134,27 @@ export function B4OutlinerPanel({ itemsByGroup, prefs: saved, onSave, disabled }
                   className={styles.groupHeader}
                 >
                   <span>
-                    {collapsed ? "▸" : "▾"} {GROUP_LABELS[group]}
+                    <Icon size={16} />{GROUP_LABELS[group]}
                   </span>
-                  <span className={styles.count}>{sorted.length}</span>
+                  <span className={styles.count}>{sorted.length}{collapsed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}</span>
                 </button>
                 {!collapsed && (
                   <div className={styles.items}>
                     {visible.length === 0 ? (
                       <p className={styles.empty}>
-                        {group === "agent_tasks" ? "尚无可确认的实时任务状态" : "当前范围暂无记录"}
+                        {group === "agent_tasks" ? "未接入实时任务状态" : "暂无记录"}
                       </p>
                     ) : (
                       visible.map((item) => (
-                        <div key={item.id} className={styles.item}>
+                        <div key={item.id} className={styles.item} title={item.title + " · " + item.meta}>
                           <span className={styles.title} title={item.title}>
                             {item.manualBlocked && <span className={styles.status}>需人工处理 · </span>}
                             {item.overdue && <span className={styles.status}>已逾期 · </span>}
                             {item.href ? <a href={item.href}>{item.title}</a> : item.title}
                           </span>
-                          <span className={styles.meta}>{item.meta}</span>
+                          <span className={styles.meta} title={item.meta}>{item.dueAt && /^截止 |^待办截止 /.test(item.meta)
+                            ? new Date(item.dueAt).toLocaleDateString("zh-CN", {month:"2-digit",day:"2-digit",timeZone:"UTC"})
+                            : item.meta === "pending" ? "待办" : item.meta}</span>
                           {item.progress && item.progress.total > 0 && (
                             <progress aria-label={item.title} value={item.progress.value} max={item.progress.total} />
                           )}

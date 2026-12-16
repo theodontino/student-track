@@ -5,6 +5,7 @@ import { HomeFavoriteGrid } from "@/features/b4-ui/HomeFavoriteGrid";
 import type { ReportDefinition } from "@/lib/b4-ui/catalog";
 import type { HomeTab } from "@/lib/b4-ui/home-grid";
 import { requestJson } from "@/lib/api-client";
+import { FavoriteManager } from "./FavoriteManager";
 import { LiveBoard } from "./LiveBoard";
 
 import { CommandReports } from "./CommandReports";
@@ -17,7 +18,20 @@ type LiveResult = {
 export function CommandHome() {
   const { board, boardError, alerts, semesterId, workspaceState, revision, reload, failure, feedError } =
     useCommand();
-  const [selected, select] = useState(-2);
+  const [selected, setSelected] = useState(-2);
+  useEffect(() => {
+    const read = () => setSelected(Number(new URLSearchParams(location.search).get("board") ?? -2));
+    read();
+    window.addEventListener("popstate", read);
+    return () => window.removeEventListener("popstate", read);
+  }, []);
+  function select(value: number) {
+    setSelected(value);
+    const url = new URL(location.href);
+    if (value === -2) url.searchParams.delete("board");
+    else url.searchParams.set("board", String(value));
+    window.history.replaceState(null, "", url);
+  }
   const [saved, setSaved] = useState<{ index: number; results: Record<string, LiveResult>; revision: number } | null>(
     null,
   );
@@ -88,10 +102,7 @@ export function CommandHome() {
             </button>
           ))}
         </nav>
-        <Link href={"/b4-workspace" + (semesterId ? "?semesterId=" + encodeURIComponent(semesterId) : "")}>
-          管理收藏
-        </Link>
-        <span>2 × 2</span>
+        {workspaceState && <FavoriteManager key={semesterId} indices={indices} index={index} select={select} />}
       </div>
       {feedError && <button onClick={reload}>收藏读取失败，重试</button>}
       {index === -2 ? (

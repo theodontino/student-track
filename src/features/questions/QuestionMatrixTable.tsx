@@ -1,16 +1,28 @@
 "use client";
 
-import { Badge, Card, EmptyState, MetricCard } from "@/components/ui";
+import Link from "next/link";
+import { ArrowUpRight, ListChecks } from "lucide-react";
+import styles from "./QuestionArea.module.css";
+import { Badge, EmptyState, MetricCard } from "@/components/ui";
 import {
   CLASSIFICATION_META,
   formatRatePercent,
   type MatrixCell,
   type MatrixColumn,
+  type MatrixRow,
   type QuestionResponseMatrixResult,
 } from "./types";
 
 interface QuestionMatrixTableProps {
   matrix: QuestionResponseMatrixResult;
+  studentHref: (row: MatrixRow) => string;
+  selecting: boolean;
+  selectionBusy: boolean;
+  selectedStudentIds: string[];
+  selectedQuestionIds: string[];
+  onToggleSelecting: () => void;
+  onToggleStudent: (id: string) => void;
+  onToggleQuestion: (id: string) => void;
   onSelectCell: (questionId: string, studentId: string | null, responseId?: string | null) => void;
 }
 
@@ -31,14 +43,16 @@ function getCellDisplay(cell: MatrixCell | undefined) {
   return { label: meta.shortLabel, tone: meta.tone };
 }
 
-export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTableProps) {
+export function QuestionMatrixTable({
+  matrix, onSelectCell, studentHref, selecting, selectionBusy,
+  selectedStudentIds, selectedQuestionIds, onToggleSelecting, onToggleStudent, onToggleQuestion,
+}: QuestionMatrixTableProps) {
   const { summary, columns, rows } = matrix;
   const pc = summary.evidenceCredibilitySummary.promptedCorrectBreakdown;
 
   return (
-    <div className="space-y-4">
-      <p className="text-sm">按学生、班级和课次分行，每题取该课次最近一条记录。无课次的作答单列，比例按作答人次计算。</p>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <div className={styles.matrixResults}>
+      <div className={styles.matrixMetrics}>
         <MetricCard
           label="按已交统计（独立答对 / 已交）"
           value={`${summary.independentCorrectRateBySubmitted.display} (${formatRatePercent(summary.independentCorrectRateBySubmitted)})`}
@@ -65,8 +79,16 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
         />
       </div>
 
-      <Card className="p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted)]">
+      <div className={`${styles.matrixCard} space-y-3`}>
+        <div className={styles.matrixTools}>
+        {rows.length > 0 && columns.length > 0 && <div className={styles.matrixSelectTools}>
+          <button type="button" className={selecting ? styles.primary : styles.button} aria-pressed={selecting} disabled={selectionBusy} onClick={onToggleSelecting}><ListChecks size={14} aria-hidden="true" />{selecting ? "结束选择" : "选择学生和题目"}</button>
+          {selecting && <span>取用 {selectedStudentIds.length ? `${selectedStudentIds.length} 名学生` : "全部学生"} · {selectedQuestionIds.length ? `${selectedQuestionIds.length} 道题` : "全部题目"}</span>}
+        </div>}
+        <details className={styles.matrixKey}>
+          <summary>统计口径与图例</summary>
+          <p className="text-sm">按学生、班级和课次分行，每题取该课次最近一条记录。无课次的作答单列，比例按作答人次计算。</p>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted)]">
           <div className="flex flex-wrap items-center gap-2">
             <span>状态图例：</span>
             <Badge tone="success">独立答对 ({summary.classificationCounts.independent_correct})</Badge>
@@ -80,6 +102,8 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
             <Badge tone="neutral">未知 ({summary.unknownCount})</Badge>
           </div>
           <span>点击任一单元格或题号查看原题、版本差异与四层作答证据</span>
+          </div>
+        </details>
         </div>
 
         {columns.length === 0 || rows.length === 0 ? (
@@ -97,6 +121,9 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
                   </th>
                   {columns.map((col) => (
                     <th key={col.questionId} className="min-w-[10rem] px-3 py-2.5 align-top">
+                      {selecting && <label className={`${styles.check} ${styles.matrixChoice}`}>
+                        <input type="checkbox" checked={selectedQuestionIds.includes(col.questionId)} disabled={selectionBusy} onChange={() => onToggleQuestion(col.questionId)} aria-label={`选择 ${getColumnLabel(col)}`} />选入范围
+                      </label>}
                       <button
                         type="button"
                         onClick={() => onSelectCell(col.questionId, null)}
@@ -128,7 +155,10 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
                     className="border-b border-[var(--color-border)] hover:bg-[var(--color-surface-hover)]"
                   >
                     <td className="sticky left-0 z-10 bg-[var(--color-surface)] px-3 py-2.5 font-medium text-[var(--color-ink)]">
-                      <div>{row.studentName}</div>
+                      {selecting && <label className={`${styles.check} ${styles.matrixChoice}`}>
+                        <input type="checkbox" checked={selectedStudentIds.includes(row.studentId)} disabled={selectionBusy} onChange={() => onToggleStudent(row.studentId)} aria-label={`选择学生 ${row.studentName}`} />选入范围
+                      </label>}
+                      <Link className={`${styles.studentLink} inline-flex items-center gap-1`} href={studentHref(row)}>{row.studentName}<ArrowUpRight size={12} aria-hidden="true" /></Link>
                       <div className="text-xs font-normal text-[var(--color-muted)]">
                         {row.className ?? "未分班"} · {row.studentCode} · {row.sessionCode ?? "无课次"}
                       </div>
@@ -169,7 +199,7 @@ export function QuestionMatrixTable({ matrix, onSelectCell }: QuestionMatrixTabl
             </table>
           </div>
         )}
-      </Card>
+      </div>
     </div>
   );
 }

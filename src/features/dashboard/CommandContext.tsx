@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import type { DashboardReports } from "@/services/b4-ui/dashboard-reports";
 import type { DashboardData } from "./types";
 import { requestJson } from "@/lib/api-client";
@@ -61,6 +61,7 @@ type Scope = {
 };
 function ScopeReader({ onChange }: { onChange: (scope: Scope) => void }) {
   const routeParams = useSearchParams();
+  const pathname = usePathname();
   useEffect(() => {
     function sync() {
       const params = new URLSearchParams(window.location.search);
@@ -72,7 +73,7 @@ function ScopeReader({ onChange }: { onChange: (scope: Scope) => void }) {
         panel: params.get("panel") || "",
         semesterId: params.get("semesterId") || stored?.semesterId || "",
         classId: params.get("classId") || stored?.classId || "",
-        studentId: params.get("studentId") || "",
+        studentId: pathname.startsWith("/students/") ? pathname.split("/")[2] : params.get("studentId") || "",
         sessionId: params.get("sessionId") || "",
         sessionCode: params.get("sessionCode") || stored?.sessionCode || "",
         className: params.get("class") || stored?.className || "",
@@ -82,17 +83,19 @@ function ScopeReader({ onChange }: { onChange: (scope: Scope) => void }) {
     window.dispatchEvent(new Event("st-workspace-nav"));
     window.addEventListener("st-scope-change", sync);
     return () => window.removeEventListener("st-scope-change", sync);
-  }, [routeParams, onChange]);
+  }, [routeParams, pathname, onChange]);
   return null;
 }
 
 function useCommandData() {
+  const [profileScope, setProfileScope] = useState<{semesterId:string; classId:string; studentId:string} | null>(null);
   const [scope, setScope] = useState<Scope | null>(null);
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((v) => v + 1), []);
   const [workspaceState, setWorkspace] = useState<WorkspaceStateResponse | null>(null);
   const [semesters, setSemesters] = useState<SemesterSummary[]>([]);
   const [alerts, setAlerts] = useState<DashboardData | null>(null);
+  const [roster, setRoster] = useState<{ semesterId:string; classes:{ id:string; name:string }[] }>();
   const [metrics, setMetrics] = useState<ReportDefinition | null>(null);
   const [sessions, setSessions] = useState<LessonPrepSessionOption[]>([]);
   const [students, setStudents] = useState<{ id: string; classId: string | null }[]>([]);
@@ -166,7 +169,7 @@ function useCommandData() {
         if (!c.signal.aborted) setBoard(v);
       })
       .catch(() => {
-        if (!c.signal.aborted) setBoardError(true);
+        if (!c.signal.aborted) { setBoard(null); setBoardError(true); }
       });
     return () => c.abort();
   }, [semesterId, revision]);
@@ -198,7 +201,8 @@ function useCommandData() {
         if (!signal.aborted) setSessions([]);
       });
     async function readMetrics() {
-      const detail = await requestJson<{ classes: { id: string }[] }>("/api/semesters/" + key, { signal });
+      const detail = await requestJson<{ classes: { id: string; name: string }[] }>("/api/semesters/" + key, { signal });
+      if (!signal.aborted) setRoster({semesterId, classes:detail.classes});
       const classIds = detail.classes.map((v) => v.id);
       if (!classIds.length) return null;
       const result = await requestJson<{ definition: ReportDefinition }>("/api/b4/reports/query", {
@@ -230,7 +234,7 @@ function useCommandData() {
       id: `risk-${risk.studentId}`,
       title: `${risk.studentName} · ${risk.signals[0]?.label ?? "待关注"}`,
       meta: risk.className + (risk.level === "warning" ? " · 警告" : " · 关注"),
-      href: "/dashboard/students?semesterId=" + encodeURIComponent(semesterId),
+      href: "/students/" + encodeURIComponent(risk.studentId) + "?semesterId=" + encodeURIComponent(semesterId),
       manualBlocked: false,
       overdue: false,
       dueAt: null,
@@ -244,7 +248,7 @@ function useCommandData() {
         id: `ses-${s.id}`,
         title: s.displayLabel || s.code,
         meta: s.date,
-        href: "/semesters",
+        href: "/semesters/" + encodeURIComponent(semesterId) + "?sessionId=" + encodeURIComponent(s.id),
         manualBlocked: false,
         overdue: false,
         dueAt: Date.parse(s.date) || null,
@@ -362,10 +366,13 @@ function useCommandData() {
     clock,
     boardError,
     workspaceState,
-    scope,
+    scope: scope && profileScope && profileScope.semesterId === semesterId
+      ? { ...scope, ...profileScope, className:"", sessionCode:"", sessionId:"" } : scope,
+    setProfileScope,
     setScope,
     semesterId,
     semesters,
+    classes: roster?.semesterId === semesterId ? roster.classes : [],
     alerts,
     metrics,
     outlinerItems,

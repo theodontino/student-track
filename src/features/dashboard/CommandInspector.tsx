@@ -3,8 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AppIcon } from "@/components/AppIcon";
+import { UsersRound, LibraryBig, ListChecks, Eye, Tags, BadgeCheck, CircleAlert, ClipboardList, MessageSquareText, ClipboardCheck, Clock3 } from "lucide-react";
 import { MetricCard } from "@/components/ui";
 import { useCommand } from "./CommandContext";
+
+const resourceIcons = [UsersRound, LibraryBig, ListChecks, Eye, Tags, BadgeCheck];
+const alertIcons = [CircleAlert, ClipboardList, MessageSquareText, ClipboardCheck, Clock3];
 
 export function CommandInspector({ work, teaching, semester }: { work: string; teaching: string; semester: string }) {
   const { board, metrics, alerts, workspaceState, semesterId, outlinerItems } = useCommand();
@@ -16,8 +20,8 @@ export function CommandInspector({ work, teaching, semester }: { work: string; t
   const metric = (id: string) => cards.find((c) => c.id === "mc-" + id);
   const pct = (n: number, d: number) => (d ? Math.round((100 * n) / d) + "%" : null);
   const cycle = board?.renewal[0];
-  const overview = "/b4-workspace" + semester;
-  const library = "/questions/library";
+  const overview = "/questions" + semester;
+  const library = "/questions/library" + semester;
   const student = "/dashboard/students" + semester;
   const resources = [
     {
@@ -164,33 +168,33 @@ export function CommandInspector({ work, teaching, semester }: { work: string; t
   return (
     <>
       <div className="command-resources">
-        {[...resources.slice(0, 5), resources[7]].map((r) => (
+        {[...resources.slice(0, 5), resources[7]].map((r,i) => { const Icon = resourceIcons[i]; return (
           <button
             key={r.name}
             title={r.name + " · " + r.detail}
             aria-label={r.name + " " + (r.value ?? "未知")}
             onClick={() => setOpen(r.name)}
           >
-            <AppIcon name={r.icon} />
+            <Icon aria-hidden/>
             <b>{r.value ?? "—"}</b>
             <small>{r.name}</small>
           </button>
-        ))}
+        ); })}
       </div>
       <div className="command-flags">
-        {flags.map((f) => (
+        {flags.map((f,i) => { const Icon = alertIcons[i]; return (
           <button
             key={f.name}
             title={f.detail}
             data-level={f.count ? (f.name === "审批" || f.name === "逾期" ? "high" : "mid") : "none"}
             onClick={() => setOpen(f.name)}
           >
-            <AppIcon name={f.icon} />
+            <Icon aria-hidden/>
             <span>
               {f.name} {f.count ?? "—"}
             </span>
           </button>
-        ))}
+        ); })}
       </div>
       <dialog
         ref={dialog}

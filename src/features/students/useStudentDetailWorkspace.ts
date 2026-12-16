@@ -1,15 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useTeachingContext } from "@/features/teaching-context/use-teaching-context";
 import { requestJson } from "@/lib/api-client";
 import type { StudentDetail, StudentDetailPanel } from "./types";
 
 const PAGE_SIZE = 20;
 
-export function useStudentDetailWorkspace(id: string) {
-  const { context, hydrated, setSemesterId } = useTeachingContext();
-  const selectedSemesterId = context.semesterId;
+export function useStudentDetailWorkspace(id: string, selectedSemesterId: string) {
   const [student, setStudent] = useState<StudentDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -28,39 +25,38 @@ export function useStudentDetailWorkspace(id: string) {
   }, [selectedSemesterId]);
 
   const detailRequest = useRef(0);
-  const fetchStudent = useCallback(async () => {
+  const fetchStudent = useCallback(async (signal?: AbortSignal) => {
     const sequence = ++detailRequest.current;
     setLoading(true);
     setLoadError("");
     try {
       const data = await requestJson<StudentDetail>(`/api/students/${id}?${detailQuery({
-        dimensions: "true",
+        research: "true",
         eventLimit: String(PAGE_SIZE),
         eventOffset: "0",
         commLimit: String(PAGE_SIZE),
         commOffset: "0",
-      })}`);
-      if (sequence !== detailRequest.current) return;
+      })}`, { signal });
+      if (signal?.aborted || sequence !== detailRequest.current) return;
       setStudent(data);
       setEventHasMore(data._pagination?.eventHasMore ?? false);
       setCommHasMore(data._pagination?.commHasMore ?? false);
       setEventOffset(0);
       setCommOffset(0);
       setRecordsError("");
-      if (!selectedSemesterId && data.semesterSummary?.semester.id) {
-        setSemesterId(data.semesterSummary.semester.id);
-      }
     } catch (reason) {
-      if (sequence !== detailRequest.current) return;
+      if (signal?.aborted || sequence !== detailRequest.current) return;
       setLoadError(reason instanceof Error ? reason.message : "获取学生详情失败");
     } finally {
-      if (sequence === detailRequest.current) setLoading(false);
+      if (!signal?.aborted && sequence === detailRequest.current) setLoading(false);
     }
-  }, [detailQuery, id, selectedSemesterId, setSemesterId]);
+  }, [detailQuery, id]);
 
   useEffect(() => {
-    if (hydrated) void fetchStudent();
-  }, [fetchStudent, hydrated]);
+    const controller = new AbortController();
+    void fetchStudent(controller.signal);
+    return () => controller.abort();
+  }, [fetchStudent]);
 
   async function loadMoreEvents() {
     const nextOffset = eventOffset + PAGE_SIZE;
@@ -106,12 +102,9 @@ export function useStudentDetailWorkspace(id: string) {
 
   return {
     student,
-    hydrated,
     loading,
     loadError,
     recordsError,
-    selectedSemesterId,
-    setSemesterId,
     fetchStudent,
     activePanel,
     setActivePanel,

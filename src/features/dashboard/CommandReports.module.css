@@ -6,14 +6,14 @@
   height: 100%;
   min-height: 0;
   overflow: auto;
-  color: #dbe6f5;
+  color: var(--st-text);
 }
 .card {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  background: #182232;
-  border: 1px solid #34465f;
+  background: var(--st-panel);
+  border: 1px solid var(--st-line);
   border-radius: 6px;
   padding: 16px;
   display: flex;
@@ -35,24 +35,24 @@
 }
 .header p,
 .caption {
-  color: #9eb1c9;
+  color: var(--st-muted);
   font-size: 12px;
   margin: 5px 0 0;
 }
 .header a {
   flex: none;
-  color: #9eb1c9;
+  color: var(--st-muted);
   font-size: 12px;
   text-decoration: none;
 }
 .header a:hover {
-  color: #8edfc9;
+  color: var(--st-accent);
 }
 .legend {
   display: flex;
   gap: 18px;
   margin-top: 8px;
-  color: #9eb1c9;
+  color: var(--st-muted);
   font-size: 12px;
 }
 .legend span {
@@ -66,10 +66,10 @@
   height: 3px;
 }
 .blue {
-  background: #65a7f2;
+  background: var(--st-blue);
 }
 .mint {
-  background: #76dbc0;
+  background: var(--st-accent);
 }
 .chart {
   width: 100%;
@@ -78,11 +78,11 @@
   overflow: visible;
 }
 .chart text {
-  fill: #9eb1c9;
+  fill: var(--st-muted);
   font-size: 10px;
 }
 .gridLine {
-  stroke: #34465f;
+  stroke: var(--st-line);
   stroke-width: 1;
 }
 .lineBlue,
@@ -92,19 +92,19 @@
   stroke-linejoin: round;
 }
 .lineBlue {
-  stroke: #65a7f2;
+  stroke: var(--st-blue);
 }
 .lineMint {
-  stroke: #76dbc0;
+  stroke: var(--st-accent);
 }
 .dotBlue {
-  fill: #65a7f2;
+  fill: var(--st-blue);
 }
 .dotMint {
-  fill: #76dbc0;
+  fill: var(--st-accent);
 }
 .empty {
-  color: #9eb1c9;
+  color: var(--st-muted);
   font-size: 13px;
   margin: auto;
   padding: 18px;
@@ -114,11 +114,11 @@
   margin: auto 0 10px;
   font-size: clamp(30px, 4vw, 52px);
   line-height: 1;
-  color: #76dbc0;
+  color: var(--st-accent);
   font-weight: 600;
 }
 .track {
-  background: #2c3b50;
+  background: var(--st-raised);
   border-radius: 8px;
   height: 7px;
   overflow: hidden;
@@ -126,7 +126,7 @@
 .track > span {
   display: block;
   height: 100%;
-  background: #76dbc0;
+  background: var(--st-accent);
   border-radius: inherit;
 }
 .caption {
@@ -150,7 +150,7 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: #9eb1c9;
+  color: var(--st-muted);
 }
 .row strong {
   text-align: right;
@@ -165,177 +165,7 @@
     grid-column: auto;
   }
 }
-.plot {
-  position: relative;
-  flex: 1;
-  margin: 28px 24px 34px 50px;
-  min-height: 85px;
-}
-.plot svg {
-  position: absolute;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-.tick {
-  position: absolute;
-  left: 0;
-  right: 0;
-  border-bottom: 1px solid #34455c;
-}
-.tick span {
-  position: absolute;
-  right: calc(100% + 10px);
-  transform: translateY(-50%);
-  color: #94adc9;
-  font-size: 12px;
-}
-.point {
-  position: absolute;
-  border-radius: 50%;
-  width: 8px;
-  height: 8px;
-  transform: translate(-50%, 50%);
-  cursor: pointer;
-  outline: 2px solid #152234;
-}
-.keys {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  overflow: auto;
-  flex: none;
-  white-space: nowrap;
-  font-size: 12px;
-  color: #b1c6df;
-}
-.keys button {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px;
-}
-.keys button[aria-pressed="false"] {
-  opacity: 0.65;
-}
-.keys i {
-  width: 15px;
-  height: 3px;
-}
-.keys small {
-  margin-left: auto;
-  color: #9eb1c9;
-  font-size: 11px;
-}
-.header small,
-.detail,
-.empty a {
-  font-size: 12px;
-  color: #9cbad9;
-}
-.header select {
-  max-width: 45%;
-  background: #243449;
-  color: inherit;
-  font-size: 12px;
-}
-.gauge {
-  position: relative;
-  height: 15px;
-  flex: none;
-  border-radius: 4px;
-  background: #304157;
-  margin: 24px 4px;
-}
-.gauge span {
-  display: block;
-  border-radius: 4px;
-  height: 100%;
-  background: #7cbaa4;
-}
-.gauge i {
-  position: absolute;
-  top: -7px;
-  bottom: -7px;
-  border-left: 2px solid #facb86;
-}
-.balance {
-  font-size: 14px;
-  color: #e6bf83;
-  margin-bottom: 10px;
-}
-.bars .track {
-  height: 11px;
-  border-radius: 3px;
-}
-.bars .track span {
-  background: #779fc3;
-  border-radius: 3px;
-}
-.bars {
-  gap: clamp(12px, 2vh, 22px);
-  margin: 20px 0 8px;
-}
-.row {
-  font-size: 13px;
-}
-.percent {
-  margin: clamp(16px, 3vh, 36px) 0 0;
-  color: #88c0ad;
-}
-.empty a {
-  display: inline-block;
-  margin-top: 12px;
-}
-.axis {
-  position: absolute;
-  bottom: -24px;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  color: #8ca4bf;
-  font-size: 11px;
-}
-.crosshair {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border-left: 1px dashed #c2d5e0;
-  pointer-events: none;
-  z-index: 4;
-}
-.comparison {
-  position: absolute;
-  top: 0;
-  width: max-content;
-  max-width: min(260px, 45vw);
-  padding: 10px 14px;
-  font-size: 12px;
-  background: #0c182af7;
-  border: 1px solid #49647e;
-  border-radius: 6px;
-  box-shadow: 0 10px 24px #0004;
-}
-.comparison div + div {
-  padding-top: 6px;
-  margin-top: 6px;
-  border-top: 1px solid #344359;
-}
-.point:after {
-  content: "";
-  position: absolute;
-  inset: -7px;
-}
-.point:is(:hover, :focus-visible) {
-  outline: 4px solid #bbdefb80;
-  z-index: 2;
-}
-.row:hover {
-  background: #263952;
-}
-.card {
-  background: linear-gradient(126deg, #192a3e, #131e2e);
-  box-shadow: inset 0 1px #ffffff07;
-}
+.row:hover {background:var(--st-raised)}
 .card .header h2 {
   display: flex;
   align-items: center;
@@ -347,14 +177,11 @@
   width: 3px;
   height: 16px;
   border-radius: 2px;
-  background: #62baff;
+  background: var(--st-blue);
 }
 .card:nth-child(2) .header h2:before {
-  background: #49d1ad;
+  background: var(--st-accent);
 }
 .card:nth-child(3) .header h2:before {
-  background: #dfb56f;
-}
-.bars .track span {
-  background: linear-gradient(90deg, #a87f45, #eac17a);
+  background: var(--st-gold);
 }

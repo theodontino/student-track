@@ -12,54 +12,43 @@ test.describe.serial("v0.20.1 interaction polish", () => {
     await expect.poll(() => attention.evaluate((element) => (element as HTMLElement).style.getPropertyValue("--glow-border-strength"))).not.toBe("18%");
   });
 
-  test("student preview waits, enters, reverses out, and row click opens the full profile", async ({ page }) => {
+  test("student workbench retains the selected dimension across student changes and history", async ({ page }) => {
+    const [first, second] = TEST_FIXTURE.students;
     await page.goto(`/students?semesterId=${TEST_FIXTURE.semester.id}`);
-    const row = page.getByRole("button", { name: `打开${TEST_FIXTURE.students[0].name}的学生档案` });
-    await expect(page.getByLabel(`${TEST_FIXTURE.students[0].name}档案预览`)).toHaveCount(0);
-    await row.hover();
-    const preview = page.getByLabel(`${TEST_FIXTURE.students[0].name}档案预览`);
-    await expect(preview).toBeVisible();
-    await preview.evaluate((element) => {
-      const recordExit = () => {
-        if (!element.classList.contains("is-exiting")) return false;
-        document.documentElement.dataset.studentPreviewExitObserved = "true";
-        return true;
-      };
-      if (recordExit()) return;
-      const observer = new MutationObserver(() => {
-        if (!recordExit()) return;
-        observer.disconnect();
-      });
-      observer.observe(element, { attributeFilter: ["class"] });
-    });
-    await page.mouse.move(0, 0);
-    await expect(page.locator("html")).toHaveAttribute("data-student-preview-exit-observed", "true");
-    await expect(preview).toHaveCount(0, { timeout: 700 });
-    await row.click();
-    await expect(page).toHaveURL(new RegExp(`/students/${TEST_FIXTURE.students[0].id}\\?semesterId=${TEST_FIXTURE.semester.id}`));
+    const firstRow = page.getByRole("link", { name: `打开${first.name}的学生档案` });
+    const secondRow = page.getByRole("link", { name: `打开${second.name}的学生档案` });
+    await firstRow.click();
+    await page.getByTestId("student-six-dimensions").getByRole("button", { name: /学习能力/ }).click();
+    await expect(page).toHaveURL(/dimension=ability/);
+    await secondRow.click();
+    await expect(page.getByRole("article", { name: `${second.name}的学生档案` })).toBeVisible();
+    await expect(page.getByRole("article", { name: `${first.name}的学生档案` })).toHaveCount(0);
+    await expect(page.getByTestId("student-six-dimensions").getByRole("button", { name: /学习能力/ })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("link", { name: "作答矩阵", exact: true })).toHaveAttribute("href", new RegExp(`studentId=${second.id}`));
+    await page.goBack();
+    await expect(page.getByRole("article", { name: `${first.name}的学生档案` })).toBeVisible();
+    await expect(page.getByTestId("student-six-dimensions").getByRole("button", { name: /学习能力/ })).toHaveAttribute("aria-pressed", "true");
   });
 
   test("student roster status can be filtered, deactivated, and restored without hiding history", async ({ page }) => {
     await page.goto(`/students?semesterId=${TEST_FIXTURE.semester.id}`);
-    const studentRow = page.getByRole("button", {
-      name: `打开${TEST_FIXTURE.students[0].name}的学生档案`,
-    }).locator("xpath=ancestor::article[1]");
-    await studentRow.getByRole("button", { name: "设为非活跃" }).click();
-    await expect(studentRow.getByText("非活跃", { exact: true })).toBeVisible();
+    const student = TEST_FIXTURE.students[0];
+    const studentRow = page.getByRole("link", { name: `打开${student.name}的学生档案` });
+    await studentRow.click();
+    const detail = page.getByRole("article", { name: `${student.name}的学生档案` });
+    await detail.getByLabel("更多学生操作").click();
+    await detail.getByRole("button", { name: "设为非活跃" }).click();
+    await expect(detail.getByText("非活跃", { exact: true })).toBeVisible();
 
     await page.getByLabel("学生花名册状态").selectOption("inactive");
-    await expect(page.getByRole("button", {
-      name: `打开${TEST_FIXTURE.students[0].name}的学生档案`,
-    })).toBeVisible();
-    await studentRow.getByRole("button", { name: "恢复在读" }).click();
-    await expect(page.getByRole("button", {
-      name: `打开${TEST_FIXTURE.students[0].name}的学生档案`,
-    })).toHaveCount(0);
+    await expect(studentRow).toBeVisible();
+    await detail.getByLabel("更多学生操作").click();
+    await detail.getByRole("button", { name: "恢复在读" }).click();
+    await expect(studentRow).toHaveCount(0);
+    await expect(detail.getByText("在读", { exact: true })).toBeVisible();
 
     await page.getByLabel("学生花名册状态").selectOption("all");
-    await expect(page.getByRole("button", {
-      name: `打开${TEST_FIXTURE.students[0].name}的学生档案`,
-    })).toBeVisible();
+    await expect(studentRow).toBeVisible();
   });
 
   test("roster picker analyzes immediately and rejects replacements without keeping the old file", async ({ page }) => {
@@ -94,7 +83,7 @@ test.describe.serial("v0.20.1 interaction polish", () => {
     await expect(dialog.getByRole("button", { name: "预览导入" })).toBeDisabled();
   });
 
-  test("student transfer is a separate row action and refreshes the class grouping", async ({ page }) => {
+  test("student transfer is available from the profile and refreshes the roster grouping", async ({ page }) => {
     const created = await page.request.post(`/api/semesters/${TEST_FIXTURE.semester.id}/classes`, {
       data: { code: "E2E-TRANSFER-TARGET", name: "E2E转入班" },
     });
@@ -121,10 +110,10 @@ test.describe.serial("v0.20.1 interaction polish", () => {
         });
       });
       await page.goto(`/students?semesterId=${TEST_FIXTURE.semester.id}`);
-      const studentRow = page.getByRole("button", {
-        name: `打开${TEST_FIXTURE.students[0].name}的学生档案`,
-      }).locator("xpath=ancestor::article[1]");
-      await studentRow.getByRole("button", { name: "转班" }).click();
+      await page.getByRole("link", { name: `打开${TEST_FIXTURE.students[0].name}的学生档案` }).click();
+      const detail = page.getByRole("article", { name: `${TEST_FIXTURE.students[0].name}的学生档案` });
+      await detail.getByLabel("更多学生操作").click();
+      await detail.getByRole("button", { name: "转班" }).click();
       const dialog = page.getByRole("dialog", { name: `转班：${TEST_FIXTURE.students[0].name}` });
       await expect(dialog).toBeVisible();
       await expect(dialog.getByText("正在加载当前学期的班级列表")).toBeVisible();
@@ -136,7 +125,7 @@ test.describe.serial("v0.20.1 interaction polish", () => {
       await dialog.getByRole("button", { name: "取消" }).click();
       await expect(dialog).toHaveCount(0);
 
-      await studentRow.getByRole("button", { name: "转班" }).click();
+      await detail.getByRole("button", { name: "转班" }).click();
       const reopened = page.getByRole("dialog", { name: `转班：${TEST_FIXTURE.students[0].name}` });
       await reopened.getByLabel("目标班级").selectOption(targetClass.id);
       await page.route(`**/api/students/${studentId}/enrollment`, (route) => route.fulfill({
@@ -166,7 +155,7 @@ test.describe.serial("v0.20.1 interaction polish", () => {
       await reopened.getByLabel("目标班级").selectOption(targetClass.id);
       await reopened.getByRole("button", { name: "确认转班" }).click();
       await expect(reopened).toHaveCount(0);
-      await expect(page.locator(".student-class-group__toggle").filter({ hasText: targetClass.name })).toBeVisible();
+      await expect(page.getByRole("button", { name: new RegExp(targetClass.name) })).toBeVisible();
     } finally {
       releaseFirstClassListRequest();
       await page.unroute(/\/api\/students\?.*/);

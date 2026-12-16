@@ -2,7 +2,8 @@
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { useState } from "react";
-import { AppIcon } from "@/components/AppIcon";
+import { usePalette, type PaletteId } from "@/features/appearance";
+import { Bot, BookOpenCheck, ClipboardList, MessagesSquare, ListChecks, CalendarDays, Moon, Sun, Scan, Settings2, SlidersHorizontal } from "lucide-react";
 import { B4OutlinerPanel } from "@/features/b4-ui/B4OutlinerPanel";
 import { restoreOutlinerPrefs, type OutlinerPrefs, type SavedOutlinerPrefs } from "@/lib/b4-ui/home-grid";
 import { requestJson } from "@/lib/api-client";
@@ -73,6 +74,8 @@ export function CommandBars({
   const { semesterId, semesters, alerts, workspaceState, scope, reload, feedError, failure, boardError } =
     useCommand();
   const home = usePathname() === "/";
+  const { palette, setPalette } = usePalette();
+  const [dark, remember] = useState<PaletteId>("balanced-nebula");
   const [copied, setCopied] = useState("");
   const params = new URLSearchParams();
   if (semesterId) params.set("semesterId", semesterId);
@@ -101,10 +104,15 @@ export function CommandBars({
     <>
       <header data-region="top-resource-alert-bar" className="command-top">
         <Link className="command-logo" href={"/" + semester} aria-label="Student Track 首页">
-          ST
+          <svg viewBox="0 0 40 40" aria-hidden>
+            <path fill="currentColor" d="M19.9 1 36 10v20l-16.1 9L4 30V10Z"/>
+            <path d="M25 11H15a4.5 4.5 0 0 0 0 9h9a4.5 4.5 0 0 1 0 9H14M22 11v13" fill="none" stroke="var(--st-panel)" strokeWidth="3.2" strokeLinecap="round"/>
+            <circle cx="29" cy="11" r="1.9" fill="var(--st-panel)"/>
+          </svg>
         </Link>
         <CommandInspector semester={semester} teaching={teaching} work={work} />
         <div className="command-term">
+          {process.env.NEXT_PUBLIC_ST_PREVIEW === "1" && <small className="st-sample">合成演示</small>}
           {home && semesters.length ? (
             <select
               aria-label="切换工作区学期"
@@ -125,21 +133,25 @@ export function CommandBars({
               {semesters.find((s) => s.id === semesterId)?.name || "学期管理"}
             </Link>
           )}
+          <button type="button" aria-label={palette === "classic" ? "切换深色" : "切换浅色"} title="切换深浅主题" onClick={() => {
+            if (palette !== "classic") remember(palette);
+            setPalette(palette === "classic" ? dark : "classic");
+          }}>{palette === "classic" ? <Moon /> : <Sun />}</button>
           <Link href="/system/configuration" aria-label="系统设置">
-            <AppIcon name="system" />
+            <Settings2 />
           </Link>
         </div>
       </header>
       <footer className="command-bottom" data-region="bottom-quick-bar">
         <button onClick={copy} disabled={!semesterId} title="复制当前作用域给 Agent">
-          <AppIcon name="agent" />
+          <Bot />
           Agent
         </button>
-        <Link href={work + "#lesson-prep"}>智能备课</Link>
-        <Link href={"/questions" + teaching}>试卷分析</Link>
-        <Link href={"/feedback" + teaching}>家长反馈</Link>
-        <Link href={work + "#b5-student-work"}>落实审查</Link>
-        <Link href="/semesters">教学安排</Link>
+        <Link href={work + "#lesson-prep"}><BookOpenCheck/>智能备课</Link>
+        <Link href={"/questions" + teaching}><ClipboardList/>试卷分析</Link>
+        <Link href={"/feedback" + teaching}><MessagesSquare/>家长反馈</Link>
+        <Link href={work + "#b5-student-work"}><ListChecks/>落实审查</Link>
+        <Link href="/semesters"><CalendarDays/>教学安排</Link>
         <button className="command-mini" onClick={openFinder} title="搜索页面或工具" aria-label="快速打开业务页面">
           ⌘ K
         </button>
@@ -149,11 +161,11 @@ export function CommandBars({
           title="切换显示密度"
           aria-label={"显示密度 · " + density}
         >
-          <AppIcon name="density" />
+          <SlidersHorizontal />
           {density}
         </button>
         <button className="command-mini" onClick={toggleFocus} aria-pressed={focusMode}>
-          {focusMode ? "退出专注" : "专注"}
+          <Scan />{focusMode ? "退出专注" : "专注"}
         </button>
         <button
           className="command-health"

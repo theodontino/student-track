@@ -9,7 +9,9 @@ import { useWeComAccess } from "@/features/useWeComAccess";
 import { getProductCapabilities, type ProductCapability } from "@/lib/product-edition";
 import { CommandProvider, useCommand } from "@/features/dashboard/CommandContext";
 import { CommandBars, CommandOutliner } from "@/features/dashboard/CommandBars";
+import { LayoutDashboard, UsersRound, GraduationCap, Presentation, LibraryBig, MessagesSquare, Settings2, PanelRightOpen, PanelRightClose } from "lucide-react";
 import "./CommandShell.css";
+const icons = [LayoutDashboard, UsersRound, GraduationCap, Presentation, LibraryBig, MessagesSquare, Settings2];
 
 type Item = [string, string, ProductCapability?];
 const groups: { label: string; icon: string; items: Item[] }[] = [
@@ -18,10 +20,8 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
     label: "学生",
     icon: "students",
     items: [
-      ["学生仪表", "/dashboard/students"],
       ["学生档案", "/students"],
-      ["学情与证据", "/b4-workspace#rc-profile"],
-      ["学生与 POP", "/b4-workspace#b5-pop"],
+      ["学生仪表", "/dashboard/students"],
     ],
   },
   {
@@ -52,8 +52,8 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
     label: "题库",
     icon: "entry",
     items: [
+      ["浏览选题", "/questions/library"],
       ["试卷与作答", "/questions"],
-      ["题库维护", "/questions/library"],
     ],
   },
   {
@@ -85,9 +85,11 @@ function Frame({ children }: { children: ReactNode }) {
   const [density, setDensity] = useState("标准");
   const [focusMode, setFocusMode] = useState(false);
   const [search, setSearch] = useState("");
+  const [closed, setClosed] = useState(false);
   const finder = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     try {
+      setClosed(localStorage.getItem("st-outliner-closed") === "1");
       const d = localStorage.getItem("st-density");
       if (d && ["紧凑", "标准", "舒适"].includes(d)) setDensity(d);
     } catch {}
@@ -101,7 +103,6 @@ function Frame({ children }: { children: ReactNode }) {
   }
   const [menu, setMenu] = useState("");
   const [mobile, setMobile] = useState(false);
-  const [closed, setClosed] = useState(false);
   const [peek, setPeek] = useState(false);
   const rail = useRef<HTMLElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -111,7 +112,7 @@ function Frame({ children }: { children: ReactNode }) {
     path === "/b4-workspace"
       ? ((
           {
-            students: "/b4-workspace#b5-pop",
+            students: "/students",
             classes: "/b4-workspace#b5-class-overview",
             business: "/b4-workspace#b5-renewal",
             approvals: "/b4-workspace#rc-operations",
@@ -179,6 +180,7 @@ function Frame({ children }: { children: ReactNode }) {
         "/students",
         "/feedback",
         "/questions",
+        "/questions/library",
         "/quick-score",
         "/daily-report",
         "/b4-workspace",
@@ -206,6 +208,10 @@ function Frame({ children }: { children: ReactNode }) {
             {label} <small>Full 版功能</small>
           </span>
         );
+      // Re-entering a cached workspace can restore the previous panel and append a second hash.
+      // Same-page switches still use the workspace handler to preserve active forms.
+      if (url.startsWith("/b4-workspace#") && path !== "/b4-workspace")
+        return <a key={url} href={target(url)} onClick={dismiss}>{label}</a>;
       return (
         <Link
           key={url}
@@ -222,6 +228,7 @@ function Frame({ children }: { children: ReactNode }) {
   return (
     <div
       data-density={density}
+      data-workspace={path.split("/")[1] || "home"}
       className={`command-shell ${focusMode ? "is-focus" : ""} ${closed ? "is-closed" : ""} ${peek ? "is-peeking" : ""} ${path === "/" ? "is-home" : ""}`}
     >
       <a className="app-skip-link" href="#main-content">
@@ -231,7 +238,7 @@ function Frame({ children }: { children: ReactNode }) {
         <button ref={trigger} aria-label="打开导航" onClick={() => setMobile(true)}>
           <AppIcon name="menu" />
         </button>
-        <strong>{active?.[0] ?? "Student Track"}</strong>
+        <strong>{active?.[0] ?? "Student Track"}{process.env.NEXT_PUBLIC_ST_PREVIEW === "1" && " · 合成演示"}</strong>
         <button onClick={() => setPeek(!peek)} aria-expanded={peek}>
           简表
         </button>
@@ -277,11 +284,11 @@ function Frame({ children }: { children: ReactNode }) {
         </div>
       </dialog>
       <nav ref={rail} className="command-rail" aria-label="主导航">
-        {groups.map(({ label, icon, items }) => (
+        {groups.map(({ label, items }, i) => { const Icon = icons[i]; return (
           <div className="command-group" key={label}>
             {label === "首页" ? (
               <Link href={target("/")} aria-current={path === "/" ? "page" : undefined} onClick={dismiss}>
-                <AppIcon name={icon} />
+                <Icon aria-hidden />
                 {label}
               </Link>
             ) : (
@@ -291,7 +298,7 @@ function Frame({ children }: { children: ReactNode }) {
                 className={items.includes(active) ? "current" : ""}
                 onClick={() => setMenu(menu === label ? "" : label)}
               >
-                <AppIcon name={icon} />
+                <Icon aria-hidden />
                 {label}
               </button>
             )}
@@ -307,7 +314,7 @@ function Frame({ children }: { children: ReactNode }) {
               </div>
             )}
           </div>
-        ))}
+        ); })}
       </nav>
       {mobile && (
         <div
@@ -332,7 +339,7 @@ function Frame({ children }: { children: ReactNode }) {
         </div>
       )}
       <main id="main-content" tabIndex={-1}>
-        <div key={path} className="command-page">
+        <div key={path.startsWith("/students") ? "students" : path} className="command-page">
           {children}
         </div>
       </main>
@@ -342,10 +349,13 @@ function Frame({ children }: { children: ReactNode }) {
           aria-label={closed ? "展开右侧简表" : "收起右侧简表"}
           onClick={() => {
             if (peek) setPeek(false);
-            else setClosed(!closed);
+            else {
+              setClosed(!closed);
+              try { localStorage.setItem("st-outliner-closed", closed ? "0" : "1"); } catch {}
+            }
           }}
         >
-          {closed && !peek ? "«" : "»"}
+          {closed && !peek ? <PanelRightOpen size={16}/> : <PanelRightClose size={16}/>}
         </button>
         {(!closed || peek) && <CommandOutliner />}
       </div>

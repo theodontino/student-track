@@ -57,6 +57,7 @@ test("teacher creates an exam checkpoint, records raw marks, revises and exports
   await page.getByRole("button", { name: "保存配置", exact: true }).click();
 
   await page.goto(`/students/${students[0].id}?semesterId=${semesterId}`);
+  await page.getByRole("button", { name: "学习与作答", exact: true }).click();
   const resultRow = page.getByRole("row").filter({ hasText: "合成9月月考" });
   await expect(resultRow).toContainText("96 / 120");
   await expect(resultRow).toContainText("校内月考");

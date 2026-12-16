@@ -1,0 +1,14 @@
+.manager {margin:auto;padding:20px;width:min(92vw,500px);border:1px solid var(--st-line);border-radius:12px;background:var(--st-panel);color:var(--st-text);white-space:normal;box-shadow:0 20px 80px #0004}
+.manager::backdrop {background:#050d1977}
+.manager header,.manager fieldset>div {display:flex;gap:6px;align-items:center;min-width:0;padding:10px 0}
+.manager header {justify-content:space-between;padding-top:0}
+.manager h2 {font-size:18px;font-weight:650}
+.manager fieldset {min-width:0}
+.manager fieldset>div {border-top:1px solid var(--st-line)}
+.manager span,.manager select:first-child {flex:1;min-width:0;overflow-wrap:anywhere}
+.manager small {display:block;color:var(--st-muted)}
+.manager select {padding:7px 5px;border:1px solid var(--st-line);border-radius:6px;background:var(--st-raised);color:inherit}
+.manager h3 {margin:18px 0 6px;color:var(--st-muted)}
+.manager button:disabled {opacity:.35}
+.manager .add {background:var(--st-tint);color:var(--st-accent)}
+.manager .remove {color:var(--st-red)}

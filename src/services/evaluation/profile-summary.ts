@@ -65,3 +65,141 @@ export async function readClassProfiles(db: PrismaClient, semesterId: string, cl
     return [id, { ruleVersion: students[0]?.ruleVersion ?? null, dimensions: summarizeDimensions(students) }];
   }));
 }
+
+const PROFILE_COMPARISON_DAYS = 7;
+const PROFILE_CONTRIBUTION_LIMIT = 12;
+
+// Partition the complete replay, including records outside the visible recent rows.
+// These values explain the change in weighted evidence, not points on the final scale.
+type Contribution = { key: string; contribution: number };
+export function compareContributions(now: Contribution[], then: Contribution[]) {
+  const remaining = new Map(then.map(row => [row.key, row.contribution]));
+  let added = 0, retained = 0, removed = 0;
+  for (const row of now) {
+    const prior = remaining.get(row.key);
+    if (prior === undefined) added += row.contribution;
+    else retained += row.contribution - prior;
+    remaining.delete(row.key);
+  }
+  for (const old of remaining.values()) removed -= old;
+  return { added, retained, removed };
+}
+
+export async function readProfileResearch(db: PrismaClient, studentId: string, asOfMs: number) {
+  const current = await queryEffectiveStudentDimensions(db, { studentId, asOfMs, includeTrace: true });
+  const beforeMs = asOfMs - PROFILE_COMPARISON_DAYS * 24 * 60 * 60 * 1000;
+  const before = current.rulesId
+    ? await queryEffectiveStudentDimensions(db, { studentId, asOfMs: beforeMs, includeTrace: true }).catch(() => undefined)
+    : null;
+  const requestedSources = Object.values(current.traces ?? {}).flatMap(trace => {
+    const keys = new Set((trace.result?.contributions ?? []).toSorted((a, b) => b.time - a.time)
+      .slice(0, PROFILE_CONTRIBUTION_LIMIT).map(row => row.key));
+    return trace.facts.filter(isAssessmentSource).filter(fact => keys.has(fact.key));
+  });
+  const sourceIds = [...new Set(requestedSources.map(row => row.assessmentId))];
+  const [assessmentSources, communicationSources] = sourceIds.length ? await Promise.all([
+    db.eventAssessment.findMany({
+      where: { studentId, id: { in: sourceIds } },
+      select: {
+        id: true, revision: true, approvalRef: true, effectiveReason: true, effectiveMultiplier: true, productionJson: true,
+        event: { select: { type: true, description: true, rawText: true, recordingId: true, audioOffsetMs: true,
+          session: { select: { code: true, semesterId: true, classId: true } } } },
+        response: { select: { id: true, classification: true, questionId: true, classId: true, sessionId: true,
+          session: { select: { semesterId: true } }, class: { select: { semesterId: true } } } },
+      },
+    }),
+    db.communicationAssessment.findMany({
+      where: { studentId, id: { in: sourceIds } },
+      select: { id: true, revision: true, evidenceRef: true,
+        communication: { select: { target: true, summary: true, sessionId: true } } },
+    }),
+  ]) : [[], []];
+  const assessmentById = new Map(assessmentSources.map(row => [row.id, row]));
+  const communicationById = new Map(communicationSources.map(row => [row.id, row]));
+  return {
+    asOfMs,
+    beforeMs,
+    ruleVersion: current.ruleVersion,
+    beforeRuleVersion: before?.ruleVersion ?? null,
+    beforeReadFailed: before === undefined,
+    dimensions: current.dimensions.map(entry => {
+      const trace = current.traces?.[entry.key];
+      const result = trace?.result;
+      const prior = before?.dimensions.find(item => item.key === entry.key);
+      const sameRule = current.rulesId === before?.rulesId;
+      const comparable = sameRule && entry.status === "published" && prior?.status === "published";
+      const previous = sameRule ? before?.traces?.[entry.key]?.result : undefined;
+      const previousContributions = previous
+        ? new Map(previous.contributions.map(row => [row.key, row.contribution]))
+        : null;
+      const difference = comparable && entry.score !== null && prior.score !== null ? entry.score - prior.score : null;
+      const policy = result?.rules.policies[entry.key];
+      const facts = new Map(trace?.facts.filter(isAssessmentSource).map(row => [row.key, row.assessmentId]));
+      return {
+        ...entry,
+        difference,
+        priorStatus: prior?.status ?? null,
+        priorScore: comparable ? prior.score : null,
+        excludedCount: trace?.excluded?.length ?? 0,
+        replay: result && {
+          status: result.status,
+          raw: result.raw,
+          weight: result.weight,
+          curve: result.rules.curve,
+          floor: result.rules.floor,
+          gain: policy?.gain ?? null,
+          shrinkage: policy?.shrinkage ?? null,
+          sessions: result.sessions,
+          minSessions: policy?.minSessions ?? null,
+          minCoverage: policy?.minCoverage ?? null,
+          coverage: result.coverage,
+          changes: comparable && previous ? compareContributions(result.contributions, previous.contributions) : null,
+          positive: result.positive,
+          negative: result.negative,
+          opportunities: result.opportunities,
+          coveredOpportunities: result.coveredOpportunities,
+          halfLifeDays: policy?.halfLifeDays ?? null,
+          minEpisodes: policy?.minEpisodes ?? null,
+          count: result.contributions.length,
+          rows: result.contributions.toSorted((a, b) => b.time - a.time).slice(0, PROFILE_CONTRIBUTION_LIMIT).map(row => {
+            const id = facts.get(row.key) ?? "";
+            const assessment = assessmentById.get(id);
+            const communication = communicationById.get(id);
+            return {
+              ...row,
+              priorContribution: previousContributions?.get(row.key) ?? null,
+              priorComparable: previousContributions !== null,
+              assessment: assessment && {
+                event: assessment.event,
+                response: assessment.response,
+                revision: assessment.revision,
+                effectiveMultiplier: assessment.effectiveMultiplier,
+                effectiveReason: assessment.effectiveReason,
+                rationale: readAssessmentRationale(assessment.productionJson),
+                verification: assessment.approvalRef?.startsWith("rule-authorization:") ? "规则授权" : "教师确认",
+              },
+              communication,
+            };
+          }),
+        },
+      };
+    }),
+  };
+}
+
+function readAssessmentRationale(value: string | null) {
+  if (!value) return null;
+  try {
+    const rationale: unknown = JSON.parse(value)?.rationale;
+    return typeof rationale === "string" ? rationale : null;
+  } catch {
+    return null;
+  }
+}
+
+function isAssessmentSource(fact: unknown): fact is { key: string; assessmentId: string } {
+  return typeof fact === "object" && fact !== null && "key" in fact && typeof fact.key === "string" &&
+    "assessmentId" in fact && typeof fact.assessmentId === "string";
+}
+
+export type ProfileResearch = Awaited<ReturnType<typeof readProfileResearch>>;

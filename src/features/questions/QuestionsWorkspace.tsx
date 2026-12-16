@@ -4,15 +4,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge,
   Button,
-  Card,
   ErrorState,
   FilterBar,
   LoadingState,
-  PageHeader,
   Select,
   StatusBanner,
   Tabs,
 } from "@/components/ui";
+import { ClipboardPlus } from "lucide-react";
+import { MatrixClassificationSchema } from "@/lib/contracts/question-bank";
+import QuestionAreaHeader from "./QuestionAreaHeader";
+import styles from "./QuestionArea.module.css";
 import { requestJson } from "@/lib/api-client";
 import type { FixedReportKind } from "@/lib/contracts/fixed-reports";
 import type { SessionSummary, StudentSummary } from "@/features/teaching-context/types";
@@ -42,52 +44,57 @@ interface SelectionCreatedResponse {
   selectedQuestionIds: string[];
 }
 
-export default function QuestionsWorkspace() {
+type WorkspaceTab = "question_matrix" | FixedReportKind | "saved_views";
+type MatrixFilter = "" | ResponseClassification | "not_assigned" | "not_collected" | "ungraded";
+const tabs = [
+  { value: "question_matrix", label: "逐题作答矩阵" },
+  { value: "student_longitudinal", label: "学生历次表现" },
+  { value: "class_capability_comparison", label: "班级与能力对比" },
+  { value: "observation_coverage", label: "课堂观察覆盖" },
+  { value: "question_usage_history", label: "题目使用史" },
+  { value: "saved_views", label: "收藏视图" },
+] as const;
+
+export default function QuestionsWorkspace({ initialQuery }: { initialQuery: string }) {
+  const [params] = useState(() => new URLSearchParams(initialQuery));
   const semesters = useSemesters();
-  const [selectedSemester, setSemesterId] = useState<string | null>(null);
-  // null means no initial selection. The empty string is an explicit all-semesters filter.
-  const semesterId = selectedSemester ?? semesters[0]?.id ?? "";
+  const [selectedSemester, setSemesterId] = useState<string | null>(() => params.get("semesterId"));
+  const [classId, setClassId] = useState(() => params.get("classId") ?? "");
+  const [studentId, setStudentId] = useState(() => params.get("studentId") ?? "");
+  const [sessionId, setSessionId] = useState(() => params.get("sessionId") ?? "");
+  const [sessions, setSessions] = useState<Array<SessionSummary & { semesterId: string }>>([]);
+  const focusedSession = sessions.find((session) => session.id === sessionId);
+  // A link to a historical session or student must never default into a different semester.
+  const semesterId = selectedSemester ?? focusedSession?.semesterId ?? (sessionId || studentId || classId ? "" : semesters[0]?.id ?? "");
   const classes = useClasses(semesterId);
   const [students, setStudents] = useState<StudentSummary[]>([]);
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [keyword, setKeyword] = useState("");
-  const [offset, setOffset] = useState(0);
+  const [keyword, setKeyword] = useState(() => params.get("q") ?? "");
+  const [offset, setOffset] = useState(() => {
+    const value = Number(params.get("offset"));
+    return Number.isSafeInteger(value) && value > 0 && value % 200 === 0 ? value : 0;
+  });
   const [total, setTotal] = useState(0);
   const [searchError, setSearchError] = useState(false);
   const [questionOptions, setQuestionOptions] = useState<QuestionOption[]>([]);
 
-  const [classId, setClassId] = useState("");
-  const [studentId, setStudentId] = useState("");
-  const [sessionId, setSessionId] = useState("");
-  const [urlReady, setUrlReady] = useState(false);
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    setSemesterId(params.get("semesterId"));
-    setClassId(params.get("classId") || "");
-    setSessionId(params.get("sessionId") || "");
-    setStudentId(params.get("studentId")||"");
-    setUrlReady(true);
-  }, []);
-  const [questionId, setQuestionId] = useState("");
-  type MatrixFilter = "" | ResponseClassification | "not_assigned" | "not_collected" | "ungraded";
-  const [classification, setClassification] = useState<MatrixFilter>("");
-  const [versionMode, setVersionMode] = useState<QuestionVersionMode>("all");
-  const [denominatorMode, setDenominatorMode] = useState<DenominatorMode>("submitted");
+  const [questionId, setQuestionId] = useState(() => params.get("questionId") ?? "");
+  const [classification, setClassification] = useState<MatrixFilter>(() => MatrixClassificationSchema.safeParse(params.get("classification")).data ?? "");
+  const [versionMode, setVersionMode] = useState<QuestionVersionMode>(() => params.get("questionVersionMode") === "latest" ? "latest" : "all");
+  const [denominatorMode, setDenominatorMode] = useState<DenominatorMode>(() => params.get("denominator") === "assigned" ? "assigned" : "submitted");
 
-  const [matrix, setMatrix] = useState<QuestionResponseMatrixResult | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [matrixResponse, setMatrixResponse] = useState<{ query: string; matrix?: QuestionResponseMatrixResult; error?: string }>();
 
-  const [drawerQuestionId, setDrawerQuestionId] = useState<string | null>(null);
-  const [drawerResponseId, setDrawerResponseId] = useState<string | null>(null);
-  const [drawerStudentId, setDrawerStudentId] = useState<string | null>(null);
+  const [drawerQuestionId, setDrawerQuestionId] = useState<string | null>(() => params.get("responseId") ? params.get("questionId") : null);
+  const [drawerResponseId, setDrawerResponseId] = useState<string | null>(() => params.get("responseId"));
+  const [drawerStudentId, setDrawerStudentId] = useState<string | null>(() => params.get("studentId"));
 
   const [selectionBusy, setSelectionBusy] = useState(false);
   const [selectionResult, setSelectionResult] = useState<SelectionCreatedResponse | null>(null);
   const [selectionError, setSelectionError] = useState("");
   const [copied, setCopied] = useState(false);
-  type WorkspaceTab = "question_matrix" | FixedReportKind | "saved_views";
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("question_matrix");
+  const [selecting, setSelecting] = useState(false);
+  const [selectionScope, setSelectionScope] = useState<{ query: string; studentIds: string[]; questionIds: string[] }>();
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => tabs.find((tab) => tab.value === params.get("tab"))?.value ?? "question_matrix");
 
   useEffect(() => {
     let active = true;
@@ -100,35 +107,46 @@ export default function QuestionsWorkspace() {
     return () => { active = false; clearTimeout(timer); };
   }, [keyword, offset]);
 
+  // Read unscoped session options when only a session ID was supplied. Once found,
+  // its own semester determines both the visible scope and the student links.
   useEffect(() => {
-    setStudents([]);
-    setSessions([]);
-    if (!semesterId) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void requestJson<StudentSummary[]>(`/api/students?semesterId=${encodeURIComponent(semesterId)}`, { signal })
-      .then(rows => { if (!signal.aborted) setStudents(rows); })
-      .catch(() => { if (!signal.aborted) setStudents([]); });
-    void requestJson<SessionSummary[]>(`/api/sessions?semesterId=${encodeURIComponent(semesterId)}`, { signal })
-      .then(rows => { if (!signal.aborted) setSessions(rows); })
+    const query = semesterId ? `?semesterId=${encodeURIComponent(semesterId)}` : "";
+    if (semesterId) {
+      void requestJson<StudentSummary[]>(`/api/students${query}`, { signal })
+        .then((rows) => { if (!signal.aborted) setStudents(rows); })
+        .catch(() => { if (!signal.aborted) setStudents([]); });
+    } else setStudents([]);
+    void requestJson<Array<SessionSummary & { semesterId: string }>>(`/api/sessions${query}`, { signal })
+      .then((rows) => { if (!signal.aborted) setSessions(rows); })
       .catch(() => { if (!signal.aborted) setSessions([]); });
     return () => controller.abort();
   }, [semesterId]);
 
-  useEffect(()=>{
-    if(!urlReady)return;
-    const url=new URL(window.location.href);
-    for(const [key,value] of Object.entries({semesterId,classId,sessionId,studentId})){
-      if(value)url.searchParams.set(key,value);
-      else url.searchParams.delete(key);
+  const navigationQuery = useMemo(() => {
+    const next = new URLSearchParams();
+    if (semesterId || selectedSemester !== null) next.set("semesterId", semesterId);
+    for (const [key, value] of Object.entries({ classId, sessionId, studentId, questionId, classification, q: keyword })) {
+      if (value) next.set(key, value);
     }
-    url.searchParams.delete("class");
-    url.searchParams.delete("sessionCode");
-    if(url.href!==window.location.href){
-      window.history.replaceState(window.history.state,"",url);
+    if (offset) next.set("offset", String(offset));
+    if (versionMode !== "all") next.set("questionVersionMode", versionMode);
+    if (denominatorMode !== "submitted") next.set("denominator", denominatorMode);
+    if (activeTab !== "question_matrix") next.set("tab", activeTab);
+    return next.toString();
+  }, [activeTab, classId, classification, denominatorMode, keyword, offset, questionId, selectedSemester, semesterId, sessionId, studentId, versionMode]);
+  const matrixHref = `/questions${navigationQuery ? `?${navigationQuery}` : ""}`;
+  const libraryHref = `/questions/library${navigationQuery ? `?${new URLSearchParams({ matrix: navigationQuery })}` : ""}`;
+
+  useEffect(() => {
+    const url = new URL(matrixHref, window.location.origin);
+    if (drawerResponseId && drawerQuestionId && drawerQuestionId === questionId) url.searchParams.set("responseId", drawerResponseId);
+    if (url.href !== window.location.href) {
+      window.history.replaceState(null, "", url);
       window.dispatchEvent(new Event("st-scope-change"));
     }
-  },[urlReady,semesterId,classId,studentId,sessionId]);
+  }, [drawerQuestionId, drawerResponseId, matrixHref, questionId]);
 
   const queryString = useMemo(() => {
     const sp = new URLSearchParams();
@@ -142,28 +160,37 @@ export default function QuestionsWorkspace() {
     return sp.toString();
   }, [semesterId, classId, sessionId, studentId, questionId, classification, versionMode]);
 
+  const matrix = matrixResponse?.query === queryString ? matrixResponse.matrix : undefined;
+  const selectedStudentIds = selectionScope?.query === queryString ? selectionScope.studentIds : [];
+  const selectedQuestionIds = selectionScope?.query === queryString ? selectionScope.questionIds : [];
+  function toggleSelection(key: "studentIds" | "questionIds", id: string) {
+    const current = { studentIds: selectedStudentIds, questionIds: selectedQuestionIds };
+    setSelectionScope({ query: queryString, ...current, [key]: current[key].includes(id) ? current[key].filter((item) => item !== id) : [...current[key], id] });
+    setSelectionResult(null);
+    setSelectionError("");
+  }
+  const error = matrixResponse?.query === queryString ? matrixResponse.error : undefined;
+  const loading = !matrix && !error;
   const requestId = useRef(0);
   const loadMatrix = useCallback(async () => {
     const id = ++requestId.current;
     setSelectionResult(null);
-    setMatrix(null);
+    setSelectionScope(undefined);
+    setMatrixResponse(undefined);
     setSelectionError("");
-    setLoading(true);
-    setError("");
     try {
       const url = queryString ? `/api/questions/matrix?${queryString}` : "/api/questions/matrix";
       const data = await requestJson<QuestionResponseMatrixResult>(url);
-      if (id === requestId.current) setMatrix(data);
+      if (id === requestId.current) setMatrixResponse({ query: queryString, matrix: data });
     } catch (err) {
-      if (id === requestId.current) setError(err instanceof Error ? err.message : "加载逐题作答表失败");
-    } finally {
-      if (id === requestId.current) setLoading(false);
+      if (id === requestId.current) setMatrixResponse({ query: queryString, error: err instanceof Error ? err.message : "加载逐题作答表失败" });
     }
   }, [queryString]);
 
   useEffect(() => {
-    if (urlReady) void loadMatrix();
-  }, [loadMatrix, urlReady]);
+    void loadMatrix();
+    return () => { requestId.current += 1; };
+  }, [loadMatrix]);
 
   async function handleCreateSelection() {
     if (!matrix) return;
@@ -187,8 +214,8 @@ export default function QuestionsWorkspace() {
             classifications: classification ? [classification] : [],
             questionVersionMode: versionMode,
           },
-          selectedStudentIds: [...new Set(matrix.rows.map((r) => r.studentId))],
-          selectedQuestionIds: matrix.columns.map((c) => c.questionId),
+          selectedStudentIds: selecting && selectedStudentIds.length ? selectedStudentIds : [...new Set(matrix.rows.map((r) => r.studentId))],
+          selectedQuestionIds: selecting && selectedQuestionIds.length ? selectedQuestionIds : matrix.columns.map((c) => c.questionId),
         }),
       });
       if (id === requestId.current) setSelectionResult(created);
@@ -224,40 +251,30 @@ export default function QuestionsWorkspace() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-7xl space-y-4">
-      <PageHeader
-        title="题库与班级逐题作答表"
-        description="无模型即可读取真实逐题数据：分离按已交与按已布置两种统计口径，点击格子下钻原题、版本标记与四层作答证据。"
-        actions={(
-          <div className="flex flex-wrap items-center gap-2">
-            <a href="/questions/library" className="rounded-lg bg-teal-800 px-4 py-2 text-sm text-white">管理题库</a>
+    <div className={styles.area} data-view="matrix">
+      <QuestionAreaHeader view="matrix" matrixHref={matrixHref} libraryHref={libraryHref} actions={
+          <div className={styles.buttonRow}>
             <Select
               value={denominatorMode}
-              onChange={(e) => setDenominatorMode(e.target.value as DenominatorMode)}
+              disabled={selectionBusy}
+              onChange={(e) => { setDenominatorMode(e.target.value as DenominatorMode); setSelectionResult(null); }}
               aria-label="引用统计口径"
             >
               <option value="submitted">引用口径：按已交</option>
               <option value="assigned">引用口径：按已布置</option>
             </Select>
-            <Button onClick={handleCreateSelection} disabled={selectionBusy || loading || !matrix?.rows.length || !matrix.columns.length}>
-              {selectionBusy ? "生成中…" : "生成引用 (sel_)"}
-            </Button>
+            <button type="button" className={styles.primary} onClick={handleCreateSelection} disabled={activeTab !== "question_matrix" || selectionBusy || loading || !matrix?.rows.length || !matrix.columns.length}>
+              <ClipboardPlus size={15} aria-hidden="true" />{selectionBusy ? "生成中…" : "生成选区引用"}
+            </button>
           </div>
-        )}
+        }
       />
-
+      <div className={styles.matrixStack}>
       <Tabs
         label="固定报表视图"
         value={activeTab}
         onChange={(value) => setActiveTab(value as WorkspaceTab)}
-        items={[
-          { value: "question_matrix", label: "逐题作答矩阵" },
-          { value: "student_longitudinal", label: "学生历次表现" },
-          { value: "class_capability_comparison", label: "班级与能力对比" },
-          { value: "observation_coverage", label: "课堂观察覆盖" },
-          { value: "question_usage_history", label: "题目使用史" },
-          { value: "saved_views", label: "收藏视图" },
-        ]}
+        items={tabs.map((tab) => ({ ...tab }))}
       />
 
       {selectionResult && (
@@ -283,30 +300,34 @@ export default function QuestionsWorkspace() {
       )}
       {selectionError && <StatusBanner tone="danger">{selectionError}</StatusBanner>}
 
-      <Card className="p-4">
+      <div className={styles.matrixPanel}>
         <FilterBar className="flex flex-wrap items-center gap-2">
           <Select value={semesterId} onChange={(e) => { setSemesterId(e.target.value); setClassId(""); setStudentId(""); setSessionId(""); }} aria-label="学期范围">
             <option value="">全部学期</option>
+            {semesterId && !semesters.some((item) => item.id === semesterId) && <option value={semesterId}>已指定学期</option>}
             {semesters.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </Select>
 
           <Select value={classId} onChange={(e) => {setClassId(e.target.value);setSessionId("");setStudentId("");}} aria-label="按班级筛选">
             <option value="">全部班级</option>
+            {classId && !classes.some((item) => item.id === classId) && <option value={classId}>已指定班级</option>}
             {classes.map((c) => <option key={c.id} value={c.id}>{c.name ?? c.code}</option>)}
           </Select>
 
           <Select value={sessionId} onChange={(e) => setSessionId(e.target.value)} aria-label="按课次筛选">
             <option value="">全部课次</option>
-            {sessions.filter((session) => session.id && (!classId || session.classId === classId)).map((session) => <option key={session.id} value={session.id}>{session.displayLabel || session.code}</option>)}
+            {sessionId && !sessions.some((session) => session.id === sessionId) && <option value={sessionId}>已指定课次</option>}
+            {sessions.filter((session) => session.id && (!classId || session.classId === classId || session.id === sessionId)).map((session) => <option key={session.id} value={session.id}>{session.displayLabel || session.code}</option>)}
           </Select>
 
           <Select value={studentId} onChange={(e) => setStudentId(e.target.value)} aria-label="按学生筛选">
             <option value="">全部学生</option>
+            {studentId && !students.some((item) => item.id === studentId) && <option value={studentId}>已指定学生</option>}
             {students.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
           </Select>
 
           <input type="search" aria-label="搜索题库" placeholder="搜索题干、答案、解析或来源"
-            className="rounded-md border border-[var(--color-border)] bg-transparent px-3 py-2 text-sm"
+            className={styles.field}
             value={keyword} onChange={(event) => {
               setOffset(0);
               setTotal(0);
@@ -318,6 +339,7 @@ export default function QuestionsWorkspace() {
           {searchError && <span role="alert">题目加载失败，请重新搜索</span>}
           <Select value={questionId} onChange={(e) => setQuestionId(e.target.value)} aria-label="按题目筛选">
             <option value="">{keyword.trim() ? `选择匹配题目（共 ${total} 条）` : "全部题目"}</option>
+            {questionId && !questionOptions.some((item) => item.questionId === questionId) && <option value={questionId}>已指定题目</option>}
             {questionOptions.map((q) => {
               const app = q.appearances[0];
               const label = app ? `第 ${app.questionNo} 题 · ${app.materialTitle}` : (q.currentVersion?.stemText?.slice(0, 24) ?? q.questionId);
@@ -363,7 +385,7 @@ export default function QuestionsWorkspace() {
           <Button variant="ghost" uiSize="sm" onClick={resetFilters}>重置筛选</Button>
           <Button variant="secondary" uiSize="sm" onClick={() => void loadMatrix()}>刷新</Button>
         </FilterBar>
-      </Card>
+      </div>
 
       {activeTab === "question_matrix" ? (
         <>
@@ -372,6 +394,24 @@ export default function QuestionsWorkspace() {
           {!loading && !error && matrix && (
             <QuestionMatrixTable
               matrix={matrix}
+              selecting={selecting}
+              selectionBusy={selectionBusy}
+              selectedStudentIds={selectedStudentIds}
+              selectedQuestionIds={selectedQuestionIds}
+              onToggleSelecting={() => {
+                setSelecting((active) => !active);
+                setSelectionScope(undefined);
+                setSelectionResult(null);
+                setSelectionError("");
+              }}
+              onToggleStudent={(id) => toggleSelection("studentIds", id)}
+              onToggleQuestion={(id) => toggleSelection("questionIds", id)}
+              studentHref={(row) => {
+                const studentQuery = new URLSearchParams({ returnTo: matrixHref });
+                const rowSemester = sessions.find((session) => session.id === row.sessionId)?.semesterId ?? semesterId;
+                if (rowSemester) studentQuery.set("semesterId", rowSemester);
+                return `/students/${encodeURIComponent(row.studentId)}?${studentQuery}`;
+              }}
               onSelectCell={(qId, sId, responseId) => {
                 setDrawerResponseId(responseId ?? null);
                 setDrawerQuestionId(qId);
@@ -402,6 +442,7 @@ export default function QuestionsWorkspace() {
           denominatorMode={denominatorMode}
         />
       )}
+      </div>
     </div>
   );
 }

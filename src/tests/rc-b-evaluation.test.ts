@@ -1,4 +1,4 @@
-import { readProfiles, readClassProfiles } from "@/services/evaluation/profile-summary";
+import { compareContributions, readProfiles, readClassProfiles, readProfileResearch } from "@/services/evaluation/profile-summary";
 import { afterEach,describe,expect,it,vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { productionCalibrationCandidate,dimensions } from "@/config/evaluation";
@@ -90,6 +90,17 @@ describe("RC B1-B4 real evaluation production",()=>{
         eligible: 1, covered: valid ? 1 : 0, mean: valid ? d.score : null,
       });
     }
+    const research = await readProfileResearch(prisma, s.stu.id, +T);
+    expect(research).toMatchObject({ ruleVersion: rule.version, beforeRuleVersion: null, beforeReadFailed: false });
+    const initiative = research.dimensions.find(row => row.key === "initiative");
+    expect(initiative?.replay?.rows[0]?.assessment).toMatchObject({
+      event: { description: "合成自主行为1", rawText: "合成事实1" },
+      rationale: "合成规则明确行为",
+      effectiveMultiplier: 1.4,
+    });
+    expect(initiative?.difference).toBeNull();
+    const internal = research.dimensions.find(row => row.key === "internal");
+    expect(internal?.replay?.rows.map(row => row.assessment?.response?.id)).toEqual(expect.arrayContaining([r.id, r2.id]));
     expect(projection.traces?.initiative?.result?.contributions[0]?.weight).toBeCloseTo(1.4*2**(-((+T-Date.parse("2030-12-05T23:59:59.999Z"))/86400000)/28),10);
     const over=await llm(2);expect(over.status).toBe("pending");
     await expect(approveAssessmentCandidate(prisma,{assessmentId:over.id,approvalRef:"example",actor:teacher})).rejects.toThrow("累计");
@@ -197,4 +208,12 @@ describe("RC B1-B4 real evaluation production",()=>{
     await prisma.communication.update({where:{id:P+"comm1"},data:{summary:"合成纠正"}});
     expect(await loadOpportunityRoster(prisma,s.stu.id,"relationship",T)).toBeNull();
   });
+});
+
+it("七日贡献分解包含新增、同源变化和已退出负向证据", () => {
+  const delta = compareContributions(
+    [{key:"old", contribution:2}, {key:"new", contribution:5}],
+    [{key:"old", contribution:3}, {key:"gone", contribution:-2}],
+  );
+  expect(delta).toEqual({added:5, retained:-1, removed:2});
 });
