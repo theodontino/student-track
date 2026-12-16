@@ -543,7 +543,10 @@ function planHasGenerationTrace(plan: Plan) {
       || ["queued", "generating", "pause_requested", "paused", "generation_failed", "needs_review", "approved", "exported"].includes(item.status));
 }
 
+export type FeedbackBatchNotice = { tone: "success" | "warning"; message: string };
+
 export interface FeedbackPlanPanelProps {
+  onBatchNotice?: (notice: FeedbackBatchNotice | null) => void;
   embeddedPlanId?: string;
   workspace: FeedbackPlanWorkspace;
   presentation?: "legacy" | "studio";
@@ -557,7 +560,7 @@ export interface FeedbackPlanPanelProps {
   onNextItem?: (currentItemId: string) => void;
 }
 
-export function FeedbackPlanPanel({ embeddedPlanId, workspace, presentation = "legacy", batchControl, focusItemId, externalNavigator = false, batchSelection, onNextItem }: FeedbackPlanPanelProps) {
+export function FeedbackPlanPanel({ onBatchNotice, embeddedPlanId, workspace, presentation = "legacy", batchControl, focusItemId, externalNavigator = false, batchSelection, onNextItem }: FeedbackPlanPanelProps) {
   const showPanel = workspace.activeStep === "review" || workspace.activeStep === "generate" || workspace.activeStep === "export";
   const requestedPlanId = embeddedPlanId ?? (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("planId"));
   const [type, setType] = useState<FeedbackPlanType>("event_micro");
@@ -584,7 +587,8 @@ export function FeedbackPlanPanel({ embeddedPlanId, workspace, presentation = "l
   const batchSelectedItemIds = batchSelection?.selectedItemIds ?? localBatchSelectedItemIds;
   const setBatchSelectedItemIds = batchSelection?.setSelectedItemIds ?? setLocalBatchSelectedItemIds;
   const [exportSuccess, setExportSuccess] = useState("");
-  const [batchActionResult, setBatchActionResult] = useState<{ tone: "success" | "warning"; message: string } | null>(null);
+  const [batchActionResult, setLocalBatchNotice] = useState<FeedbackBatchNotice | null>(null);
+  const setBatchActionResult = onBatchNotice ?? setLocalBatchNotice;
   const [drafts, setDrafts] = useState<Record<string, FeedbackItemDraft>>({});
   const [taskDrafts, setTaskDrafts] = useState<Record<string, TaskDraft>>({});
   const [savingItemIds, setSavingItemIds] = useState<string[]>([]);
@@ -733,7 +737,7 @@ export function FeedbackPlanPanel({ embeddedPlanId, workspace, presentation = "l
     setIndependentItemTarget(null);
     setSelectedItemIds([]);
     setLocalBatchSelectedItemIds([]);
-    setBatchActionResult(null);
+    setLocalBatchNotice(null);
     setExportSuccess("");
     setRepeatExportRequest(null);
     setContextMetaError("");
@@ -1232,7 +1236,6 @@ export function FeedbackPlanPanel({ embeddedPlanId, workspace, presentation = "l
       });
       const payload = await response.json() as ApiFailurePayload;
       if (!response.ok) throw new Error(apiFailureMessage(payload, "批准反馈失败"));
-      await openPlan(plan.id);
       if (batchSummary) {
         const skippedCount = Math.max(0, batchSummary.selectedCount - approvable.length);
         const skippedReasons = [...new Set(batchSummary.skippedReasons)];
@@ -1241,6 +1244,7 @@ export function FeedbackPlanPanel({ embeddedPlanId, workspace, presentation = "l
           message: `已批准 ${approvable.length} 条；未处理 ${skippedCount} 条${skippedReasons.length ? `：${skippedReasons.join("；")}` : "。"}`,
         });
       }
+      await openPlan(plan.id);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "批准反馈失败"); }
     finally { setBusy(false); }
   }

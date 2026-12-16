@@ -18,6 +18,7 @@ import {
   feedbackPlanItemCurrentStageLabel,
   type FeedbackPlanWorkspace,
 } from "./FeedbackPlanPanel";
+import type { FeedbackBatchNotice } from "./FeedbackPlanPanel";
 import { FeedbackPlanStudio } from "./FeedbackPlanStudio";
 import type { FeedbackBatchClient, FeedbackStudioPlanTarget } from "./feedback-task-types";
 import styles from "./unified-feedback-workspace.module.css";
@@ -178,6 +179,9 @@ export function FeedbackTaskStudioStage(props: Props) {
   const [selectedFilter, setSelectedFilter] = useState<QueueFilter | null>(null);
   const [classFilter, setClassFilter] = useState("all");
   const [target, setTarget] = useState<QueueTarget>({ planId, itemId: "" });
+  // The active row can leave the queue when its status changes. Keep the
+  // receipt with the plan, independent of which student editor is mounted.
+  const [receipt, setReceipt] = useState<{ planId:string; notice:FeedbackBatchNotice } | null>(null);
   const [batchSelectedItemIds, setBatchSelectedItemIds] = useState<string[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -245,6 +249,7 @@ export function FeedbackTaskStudioStage(props: Props) {
   useEffect(() => {
     if (previousPlanId.current === planId) return;
     previousPlanId.current = planId;
+    setReceipt(null);
     setBatchSelectedItemIds([]);
   }, [planId]);
 
@@ -402,10 +407,11 @@ export function FeedbackTaskStudioStage(props: Props) {
     {batchLegacyReadonly && <StatusBanner tone="warning">旧生成方式已退役，当前班级组只读保留历史生成状态。已有正文仍可编辑、批准和导出；如需重新生成，请另存为并选择受限反馈或自由反馈。</StatusBanner>}
     {error && <StatusBanner tone="danger">{error}</StatusBanner>}{notice && <StatusBanner tone="success">{notice}</StatusBanner>}
     <button ref={queueTriggerRef} type="button" className="feedback-queue-mobile-trigger" aria-haspopup="dialog" aria-expanded={queueOpen} onClick={() => setQueueOpen(true)}>{activeQueueEntry ? `${activeQueueEntry.item.student?.name ?? "反馈队列"} · ${itemStatusLabels[activeQueueEntry.item.status] ?? "选择条目"} · ${filteredQueue.findIndex(({ item, plan }) => item.id === target.itemId && plan.id === target.planId) + 1}/${filteredQueue.length}` : "当前筛选下没有学生任务"}</button>
+    {receipt && receipt.planId===planId && <StatusBanner tone={receipt.notice.tone}>{receipt.notice.message}</StatusBanner>}
     <div className="feedback-unified-studio">
       <aside className="feedback-queue feedback-queue--desktop" aria-label="反馈队列">{renderQueueContents()}</aside>
       <div className="feedback-unified-studio__content" aria-label="计划条目详情">{activeQueueEntry
-        ? <FeedbackPlanStudio workspace={workspace} focusItemId={activeQueueEntry.item.id} externalNavigator batchSelection={{ selectedItemIds: batchSelectedItemIds, setSelectedItemIds: setBatchSelectedItemIds }} onNextItem={nextItem} batchControl={{ active: Boolean(batch), status: batch?.status ?? "", busy }} />
+        ? <FeedbackPlanStudio onBatchNotice={notice=>setReceipt(notice?{planId,notice}:null)} workspace={workspace} focusItemId={activeQueueEntry.item.id} externalNavigator batchSelection={{ selectedItemIds: batchSelectedItemIds, setSelectedItemIds: setBatchSelectedItemIds }} onNextItem={nextItem} batchControl={{ active: Boolean(batch), status: batch?.status ?? "", busy }} />
         : <StatusBanner tone="info">{queueReady ? "当前班级与任务状态下没有学生任务，请调整左侧筛选。" : "正在读取反馈队列…"}</StatusBanner>}</div>
     </div>
     <Drawer open={queueOpen} title="选择学生" onClose={closeQueueDrawer}><div className="feedback-queue feedback-queue--drawer">{renderQueueContents()}</div></Drawer>
