@@ -97,6 +97,7 @@ test("stdio MCP exposes catalog and forwards a call without printing the token",
   const replies = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
   expect(replies).toHaveLength(9);
   expect(replies[1].result.tools.map((tool: { name: string }) => tool.name)).toEqual([
+    "student_track_research",
     "student_track_catalog",
     "student_track_call",
     "student_track_get_feedback_items",
@@ -226,4 +227,12 @@ test("unified synthetic host advertises and enforces the same scope for every al
   expect(read.result.isError).toBe(false);
   for(const reply of [save,write,draft])expect(reply.result?.isError||reply.error).toBeTruthy();
   expect(seen.slice(before).map(v=>v.body).filter(Boolean)).toEqual([{operation:"list_teaching_skills"},{operation:"list_classes"}]);
+});
+
+test("research entry selects a compact read and rejects operation substitution",async()=>{
+  const before=seen.length;
+  const [, ,denied]=await exchange([invoke("student_track_research",{topic:"示例"}),
+    invoke("student_track_research",{dataset:"sessions"}),invoke("student_track_research",{operation:"create_student"})],true,"synthetic");
+  expect(denied.error.code).toBe(-32602);
+  expect(seen.slice(before).map(v=>v.body)).toEqual([{operation:"get_research_context",topic:"示例"},{operation:"get_research_dataset",dataset:"sessions"}]);
 });

@@ -60,6 +60,13 @@ export async function scopedRequest(scope:SkillScope,base:SkillId,raw:Record<str
   };
   const pick=(keys:string[])=>Object.fromEntries(keys.filter(k=>raw[k]!==undefined).map(k=>[k,raw[k]]));
   switch(op){
+    case "get_research_context":
+    case "get_research_dataset":{
+      if(studentId)denied();
+      const target=sessionId?await prisma.classSession.findFirst({where:{id:sessionId,semesterId,classId,type:"REGULAR"},select:{lessonNumber:true}}):null;
+      if(sessionId&&(!target?.lessonNumber||raw.targetLesson!==undefined&&target.lessonNumber!==raw.targetLesson))denied();
+      return parse({...pick(["topic","recent","asOf","dataset","offset"]),semesterId,classIds:[classId],targetLesson:target?.lessonNumber??raw.targetLesson});
+    }
     case "get_question_matrix":
     case "get_fixed_report":
     case "get_student_profile_analytics":{

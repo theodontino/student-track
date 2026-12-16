@@ -74,3 +74,14 @@ export function sandboxOperation(name, args) {
   if (name !== scopeTool.name) return skillOperation(name, args);
   return scopeOperations.includes(args?.operation) ? args : null;
 }
+
+export const researchTool={
+  name:"student_track_research",
+  description:"课前教研、两班学情首选。直接传 topic 如硫及其化合物，一次返回目标课、历史截止、能力、观察、考试与题库概况。无需先查学期、名单或契约。按 columns 绘图。仅按需传 dataset 读取明细。needs_target 时先核实目标，绝不按日期推断已授课。",
+  inputSchema:{type:"object",additionalProperties:false,properties:{
+    topic:{type:"string",maxLength:80},semesterId:id,classIds:{type:"array",items:id,minItems:1,maxItems:6},
+    targetLesson:{type:"integer",minimum:1},asOf:{type:"string",description:"演练截止日 YYYY-MM-DD"},
+    recent:{type:"integer",minimum:1,maximum:12},dataset:{type:"string",enum:["sessions","capability","assets"]},
+    offset:{type:"integer",minimum:0}
+  }}
+};

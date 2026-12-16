@@ -1,3 +1,4 @@
+import {researchContext} from "./research-context";
 import {skillOperation} from "./skill-runs";
 import {resolveMetricSelection} from "./b4-ui/metric-selections";
 import { traceOperation } from "./b4-ui/operation-trace";
@@ -212,6 +213,8 @@ export async function runAgentOperation(input: AgentOperation) {
 
 async function dispatchOperation(input:AgentOperation){
   switch (input.operation) {
+    case "get_research_context":
+    case "get_research_dataset":return response(input.operation,"completed",await researchContext(input),["get_question_matrix","get_question_detail"]);
     case "list_teaching_skills":
     case "compose_teaching_skills":
     case "start_skill_run":

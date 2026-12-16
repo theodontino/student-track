@@ -56,7 +56,7 @@ async function resolve(plan:Plan){
       return {
         step:{...ref,name:index===0?w.name:label(base),base,version:preset.version,method:w.method},
         workflow:w,
-        tools:preset.tools.filter(op=>op!=="get_checkpoint"&&(!plan.sessionId||op!=="resolve_report_selection")&&
+        tools:preset.tools.filter(op=>(!plan.studentId||!op.startsWith("get_research_"))&&op!=="get_checkpoint"&&(!plan.sessionId||op!=="resolve_report_selection")&&
           (plan.sessionId||op!=="get_session_shortlist")&&
           (!plan.studentId||!["list_session_facts","get_collection_status","b5_class_overview","list_due_commitments","get_feedback_items","get_session_shortlist"].includes(op))),
       };
@@ -65,6 +65,8 @@ async function resolve(plan:Plan){
 }
 type Resolved=Awaited<ReturnType<typeof resolve>>;
 const inputs:Record<string,string>={
+  get_research_context:"优先使用，一次返回课前摘要。可传 topic、recent、asOf。目标绑定时自动排除本讲。",
+  get_research_dataset:"dataset 为 capability、sessions 或 assets，题库需要 topic。按 nextOffset 传 offset。",
   get_question_matrix:"可选 questionIds、studentIds、sessionIds、classifications。按课次统计。仅 st-research 绑定备课目标时可传 history:true 替代课次参数，查询同学期本班目标日期前最近 50 讲。",
   get_fixed_report:"reportKind 必填，选 student_longitudinal / class_capability_comparison / observation_coverage / question_usage_history。筛选参数放顶层。",
   get_student_profile_analytics:"studentId 必填，仅个人画像。",
