@@ -1,3 +1,6 @@
+import { relatedLinks, saveLink } from "./question-links";
+import { searchQuestionText } from "./question-search-index";
+import { examReport } from "./question-exam-report";
 import { prisma } from "@/lib/prisma";
 import { ServiceError } from "./service-error";
 import {
@@ -13,6 +16,7 @@ const conflict = (): never => {
   throw new ServiceError("题目或标注已变更，请刷新核对。", 409);
 };
 export async function editNetwork(raw: unknown) {
+  if ((raw as { action?: string })?.action === "link") return saveLink(raw);
   const data = networkEdit.parse(raw);
   return prisma.$transaction(async (tx) => {
     if (data.action === "exam") {
@@ -164,6 +168,7 @@ export async function network(
 ) {
   if (f.from && f.to && f.from > f.to)
     throw new ServiceError("起始年份不能晚于结束年份", 400);
+  const textIds = f.fullText ? await searchQuestionText(f.fullText) : null;
   const [links, defs, places, items] = await Promise.all([
     prisma.$queryRaw<
       Mark[]
@@ -181,6 +186,7 @@ export async function network(
       select: {
         id: true,
         questionId: true,
+        maxScore: true,
         questionNo: true,
         pageStart: true,
         material: { select: { title: true } },
@@ -212,6 +218,19 @@ export async function network(
   }
   const ref = new Map(items.map((i) => [i.id, i.currentVersionId]));
   const seeds = new Set((byQuestion.get(f.similarTo ?? "") ?? []).map(keyOf));
+  const anchor = f.questionId ?? f.similarTo;
+  const connections = await relatedLinks(
+    f.terms ?? [],
+    anchor,
+    ref.get(anchor ?? ""),
+  );
+  const linked = new Set(
+    connections.flatMap((l) =>
+      l.active && !l.stale && l.relation.type === "question"
+        ? [l.direct ? l.relation.right[0] : l.relation.left[0]]
+        : [],
+    ),
+  );
   const filtered = !!(
     f.district ||
     f.school ||
@@ -263,11 +282,12 @@ export async function network(
       f.similarTo === id
     )
       continue;
+    if (textIds && !textIds.has(ref.get(id)!)) continue;
     const marks = byQuestion.get(id) ?? [];
     if (!covers(marks, f)) continue;
     const keys = new Set(marks.map(keyOf));
     const shared = [...keys].filter((k) => seeds.has(k)).length;
-    if (f.similarTo && !shared) continue;
+    if (f.similarTo && !shared && !linked.has(id)) continue;
     if (
       needle &&
       !marks.some((m) =>
@@ -308,7 +328,12 @@ export async function network(
       papers.set(k, group);
     }
   }
-  if (f.similarTo) hits.sort((a, b) => b.shared - a.shared);
+  if (f.similarTo)
+    hits.sort(
+      (a, b) =>
+        Number(linked.has(b.id)) - Number(linked.has(a.id)) ||
+        b.shared - a.shared,
+    );
   if (f.match === "any" && f.terms?.length && limit === 0) {
     // Keep disjoint alternatives selectable while the counters reflect the current result.
     for (const marks of byQuestion.values())
@@ -343,12 +368,18 @@ export async function network(
       title: p.material.title,
       number: p.questionNo,
       page: p.pageStart,
+      maxScore: p.maxScore,
       exam: p.examHistory[0] ?? null,
       stale:
         !!p.examHistory.length && p.examHistory[0].versionId !== ref.get(id),
     })),
   }));
   return {
+    connections,
+    examReport:
+      f.questionId || f.similarTo
+        ? []
+        : examReport(sources, ref, new Set(hits.map((h) => h.id))),
     ids: hits.map((h) => h.id),
     total: hits.length,
     evidence,
@@ -366,18 +397,35 @@ export async function researchBank(
   offset?: number,
   limit?: number,
 ) {
-  const { total, evidence, terms, papers, nextOffset, selected } =
-    await network(f, offset, limit);
+  const {
+    total,
+    evidence,
+    terms,
+    papers,
+    nextOffset,
+    selected,
+    connections,
+    examReport,
+  } = await network(f, offset, limit);
   return {
     total,
     nextOffset,
     evidence,
     selected,
+    connections: connections
+      .filter((c) => c.active)
+      .map(({ relation, direct, stale, title }) => ({
+        relation,
+        direct,
+        stale,
+        title,
+      })),
+    examReport,
     terms: terms.slice(0, 30),
     termCount: terms.length,
     papers: papers.slice(0, 30),
     paperCount: papers.length,
     basis:
-      "当前版本及通用标签。试卷按教师登记的卷名、学校、地区、年份与考试类型分组，按题去重，仅列命中卷，不推断区域考频。shared 是共有标签数，不代表等价。",
+      "当前版本及通用标签。试卷按教师登记的卷名、学校、地区、年份与考试类型分组，按题去重，频次为已登记样本的命中卷/登记卷，不推断区域考频。分值仅累计已知题号整题分，非考点独占分值。shared 是共有标签数，不代表等价。",
   };
 }

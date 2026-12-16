@@ -3,12 +3,16 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Network } from "lucide-react";
 import { requestJson } from "@/lib/api-client";
 import {
+  conceptKinds,
+  questionKinds,
+  linkNames,
   dimensions,
   keyOf,
   type NetworkFilter,
   type Term,
 } from "@/lib/contracts/question-network";
 import type { network } from "@/services/question-network";
+import type { PickedPaperQuestion } from "./IndependentPaperPanel";
 import css from "./QuestionNetwork.module.css";
 
 const api = "/api/questions/network";
@@ -127,6 +131,21 @@ export function NetworkFilters({ filter: f, apply, epoch, refresh }: Props) {
           <Network size={14} />
           关联检索 {open ? "−" : "+"}
         </button>
+        {f.fullText && (
+          <button onClick={() => change({ fullText: undefined })}>
+            全文 · {f.fullText} ×
+          </button>
+        )}
+        {f.questionId && (
+          <button onClick={() => change({ questionId: undefined })}>
+            定位题目 ×
+          </button>
+        )}
+        {f.search && (
+          <button onClick={() => change({ search: undefined })}>
+            关联 · {f.search} ×
+          </button>
+        )}
         {selected.map((t) => (
           <button key={keyOf(t)} onClick={() => apply(toggleTerm(f, t))}>
             {dimensions[t.dimension] ?? t.dimension} · {t.tag} ×
@@ -197,6 +216,26 @@ export function NetworkFilters({ filter: f, apply, epoch, refresh }: Props) {
               onChange={(e) => search(e.target.value)}
             />
           </div>
+          <form
+            key={f.fullText ?? ""}
+            className={css.row}
+            onSubmit={(e) => {
+              e.preventDefault();
+              change({
+                fullText:
+                  String(new FormData(e.currentTarget).get("text")).trim() ||
+                  undefined,
+              });
+            }}
+          >
+            <input
+              name="text"
+              defaultValue={f.fullText}
+              placeholder="题干、选项、答案、解析 · 支持 SO₂ / SO2"
+              maxLength={200}
+            />
+            <button>全文检索</button>
+          </form>
           <details
             open={
               !!(
@@ -301,6 +340,44 @@ export function NetworkFilters({ filter: f, apply, epoch, refresh }: Props) {
                     <span>没有匹配标签，可放宽筛选或在题目上添加标注。</span>
                   )}
                 </div>
+                <ExamTable data={result} />
+                <Connections data={result} refresh={refresh} />
+                {selected.length === 2 && (
+                  <details>
+                    <summary>
+                      建立关系 · {selected[0].tag} → {selected[1].tag}
+                    </summary>
+                    <Save
+                      refresh={refresh}
+                      payload={(form) => ({
+                        action: "link",
+                        revision: 0,
+                        active: true,
+                        note: form.get("note"),
+                        relation: {
+                          type: "concept",
+                          kind: form.get("kind"),
+                          left: selected[0],
+                          right: selected[1],
+                        },
+                      })}
+                    >
+                      <select name="kind" aria-label="标签关系">
+                        {Object.entries(conceptKinds).map(([k, v]) => (
+                          <option key={k} value={k}>
+                            后者是前者的{v}
+                          </option>
+                        ))}
+                      </select>
+                      <input name="note" placeholder="适用条件或判断依据" />
+                    </Save>
+                  </details>
+                )}
+                {selected.length !== 2 && (
+                  <small>
+                    选中两个标签可建立关系。跨题关联可用「命中任一」。
+                  </small>
+                )}
                 {result.selected.map(
                   (t) =>
                     Object.hasOwn(dimensions, t.dimension) && (
@@ -364,10 +441,12 @@ export function NetworkFilters({ filter: f, apply, epoch, refresh }: Props) {
   );
 }
 export function EditLinks({
+  basket,
   id,
   version,
   refresh,
 }: {
+  basket: PickedPaperQuestion[];
   id: string;
   version: string;
   refresh: () => void;
@@ -422,6 +501,53 @@ export function EditLinks({
                 <input name="tag" required placeholder="例如 实验方案评价" />
                 <input name="part" placeholder="小问编号，留空为整题" />
               </Save>
+              {response.result && (
+                <Connections data={response.result} refresh={refresh} />
+              )}
+              <details>
+                <summary>关联题篮中的另一题</summary>
+                {basket.some((b) => b.questionId !== id) ? (
+                  <Save
+                    refresh={refresh}
+                    payload={(form) => ({
+                      action: "link",
+                      revision: 0,
+                      active: true,
+                      note: form.get("note"),
+                      relation: {
+                        type: "question",
+                        kind: form.get("kind"),
+                        left: [id, version],
+                        right: JSON.parse(String(form.get("right"))),
+                      },
+                    })}
+                  >
+                    <select required name="right" aria-label="目标题">
+                      {basket
+                        .filter((b) => b.questionId !== id)
+                        .map((b) => (
+                          <option
+                            key={b.questionId}
+                            value={JSON.stringify([b.questionId, b.versionId])}
+                          >
+                            {b.stem.slice(0, 42)}
+                          </option>
+                        ))}
+                    </select>
+                    <select name="kind" aria-label="试题关系">
+                      {Object.entries(questionKinds).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {k === "variant" ? "当前题是对方的" : ""}
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                    <input name="note" placeholder="相同之处或变式条件" />
+                  </Save>
+                ) : (
+                  <p>先将另一道题加入试题篮。</p>
+                )}
+              </details>
               {row.sources.map((s) => (
                 <details key={s.appearanceId}>
                   <summary>
@@ -506,6 +632,91 @@ export function EditLinks({
               ))}
             </>
           )))}
+    </details>
+  );
+}
+
+function Connections({ data, refresh }: { data: Result; refresh: () => void }) {
+  return (
+    <>
+      {data.connections.map((c) => {
+        const r = c.relation;
+        const target = c.direct ? r.right : r.left;
+        const href =
+          "/questions/library?filters=" +
+          encodeURIComponent(
+            JSON.stringify({
+              network: Array.isArray(target)
+                ? { questionId: target[0] }
+                : { terms: [target] },
+            }),
+          );
+        return (
+          <details key={JSON.stringify(r)}>
+            <summary>
+              {!c.active ? "已撤回 · " : ""}
+              {!c.direct ? "反向 · " : ""}
+              {linkNames[r.kind]} · {c.title} {c.stale ? "（旧版本）" : ""}
+            </summary>
+            <a href={href}>查看关联题目 →</a>
+            <Save
+              refresh={refresh}
+              payload={(form) => ({
+                action: "link",
+                relation: r,
+                revision: c.revision,
+                active: !c.active,
+                note: form.get("note"),
+              })}
+            >
+              <span>{c.active ? "撤回关联" : "恢复关联"}</span>
+              <input name="note" placeholder="说明" defaultValue={c.note} />
+            </Save>
+          </details>
+        );
+      })}
+    </>
+  );
+}
+
+function ExamTable({ data }: { data: Result }) {
+  if (!data.examReport.length) return null;
+  return (
+    <details>
+      <summary>考试统计 · {data.examReport.length} 组</summary>
+      <p className={css.note}>
+        限已登记的当前版本，按学校、年度、考试类型统计。分值为命中题号的已知整题分值，非考点独占分值。零命中不代表整张卷没有考查。
+      </p>
+      <div className={css.scroll}>
+        <table>
+          <thead>
+            <tr>
+              <th>地区及学校</th>
+              <th>年度</th>
+              <th>考试</th>
+              <th>命中 / 登记卷</th>
+              <th>已知分值</th>
+              <th>题号缺分</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.examReport.map((g) => (
+              <tr key={JSON.stringify(g)}>
+                <td>
+                  {g.district} · {g.school}
+                </td>
+                <td>{g.year}</td>
+                <td>{g.kind}</td>
+                <td>
+                  {g.hits} / {g.papers}
+                </td>
+                <td>{g.points ?? "—"}</td>
+                <td>{g.positions - g.knownScores}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </details>
   );
 }

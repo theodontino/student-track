@@ -25,7 +25,7 @@ export async function libraryList(view: string, text: string, offset: number, pa
       take,
       skip,
       orderBy: [{ title: "asc" }, { id: "asc" }],
-      select: { id: true, title: true, fileAssetId: true, pageCount: true },
+      select: { id: true, title: true, fileAssetId: true, pageCount: true, sourceKind:true },
     });
     return {
       counts,
@@ -70,7 +70,7 @@ export async function libraryList(view: string, text: string, offset: number, pa
           id: r.id,
           revision: r.revision,
           issues: JSON.parse(r.issues),
-          title: doc?.title,
+          title: raw.web ? [doc?.title,raw.section_title].filter(Boolean).join(' · ') : doc?.title,
           fileAssetId: doc?.fileAssetId,
           no: raw.q_num || "q" + raw.q_seq,
           images: JSON.parse(r.imagesJson),
@@ -249,7 +249,7 @@ export async function libraryWrite(body: unknown, recovery?: {source:string;obje
     !answer.trim() ||
     Object.values(fields)
       .flat()
-      .some((t) => t.includes("[FORMULA]"))
+      .some((t) => t.includes("[FORMULA]")||t.includes("[缺图]"))
   )
     throw new ServiceError("请补齐题干、答案并替换所有公式占位符", 400);
   const analysisStatus = analysis.trim() ? "complete" : "pending_supplement";
@@ -330,6 +330,13 @@ export async function libraryWrite(body: unknown, recovery?: {source:string;obje
           pageEnd: null,
         },
       });
+      if(raw.web&&Array.isArray(raw.labels)){
+        for(const [dimension,tag] of raw.labels) {
+          if(!["knowledge_point","difficulty","response_format"].includes(dimension))continue;
+          await tx.questionAnnotation.create({data:{questionId:question.id,questionVersionId:v.id,dimension,tag,
+            source:"ai",evidence:"网页原标记，待教师核实"}});
+        }
+      }
       const updated = await tx.bankIntake.updateMany({
         where: { id: entry.id, questionId: null, revision },
         data: { questionId: question.id, revision: { increment: 1 } },

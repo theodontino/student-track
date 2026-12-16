@@ -1,3 +1,4 @@
+import {importWebArchive} from "@/services/webarchive-intake";
 import { NextRequest, NextResponse } from "next/server";
 import { ApiError } from "@/lib/api-errors";
 import { SourceKindSchema } from "@/lib/contracts/question-bank";
@@ -69,6 +70,10 @@ export async function POST(request: NextRequest) {
       const file = form.get("file");
       if (!(file instanceof File) || file.size < 1) {
         throw new ApiError("请上传真实试卷或图片文件", 400, "invalid_request", false);
+      }
+      if (/\.webarchive$/i.test(file.name)) {
+        if(file.size>64*1024*1024)throw new ApiError("网页归档最大 64 MB",413);
+        return NextResponse.json(await importWebArchive(Buffer.from(await file.arrayBuffer())));
       }
       const titleRaw = form.get("title");
       const title = typeof titleRaw === "string" && titleRaw.trim() ? titleRaw.trim() : file.name;

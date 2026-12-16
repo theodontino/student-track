@@ -164,7 +164,7 @@ async function probePageRasterSize(buf: Buffer | undefined): Promise<{ width: nu
   return null;
 }
 
-async function extractPdfPages(buffer: Buffer, pageImages?: Buffer[]): Promise<ParsedPageInfo[]> {
+export async function extractPdfPages(buffer: Buffer, pageImages?: Buffer[]): Promise<ParsedPageInfo[]> {
   configurePdfWorker();
   const loadingTask = getDocument({
     data: new Uint8Array(buffer),

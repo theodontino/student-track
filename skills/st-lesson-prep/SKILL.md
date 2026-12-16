@@ -18,6 +18,9 @@ description: 用 Student Track 为具体课次备课、差异化编排、换题�
 5. 先看原始 preview 活动与备选，再按原槽位编号 edits 修改。replacement 必须同时提供 questionId 和 versionId；不要混用当前版本和历史答案。not_in_current_pool_or_version_mismatch 时先核对 ID、版本、先备、已用题排除、材料范围及标签交集，再做一次针对性复验。不得为凑题关闭核实或放宽未学限制。仍不足就报告具体缺口。
 6. 新方案用 revision 0，brief 内放 semesterGoal、focusTags、coveredPrerequisites、excludedKnowledgeTags、targetCount 和 minutes，顶层设 targetSessionId、minutes、walkMinutes、carryMinutes。已有方案先 read 核对修订与原始条件。根据实际目录调整参数。未指定先备时不要把空数组冒充教师已确认的范围。
 
+## 已有资料与课时
+先用 get_teaching_outline 检索已共享讲稿和大纲，按 sectionId 取所需段落。未共享不猜测，讲次与教材序号分开核对。可用 compare_question_budget 比较教师已核实的考法、作答形式、深度、综合程度、知识与先备，锁定测评和必讲题。不得把合讲候选宣称为等价替代，列出删减可能损失的独立练习与迁移机会。报告预算缺口，不改原稿。
+
 ## 换题实例
 
 如果一节课同时练离子方程式和氧化还原，先核实题库的主题标签，再用该主题建立池。举例，原始预览中有 9 个槽位，但某题缺图：

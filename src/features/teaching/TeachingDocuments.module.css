@@ -1,0 +1,88 @@
+.docs {
+  background: var(--st-panel);
+  border: 1px solid var(--st-line);
+  padding: 12px 15px;
+  margin: 10px 0;
+  font-size: 13px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.docs summary,
+.docs a,
+.title {
+  color: var(--st-accent);
+  cursor: pointer;
+}
+.docs p,
+.docs small {
+  display: block;
+  color: var(--st-muted);
+  margin: 5px 0;
+}
+.docs input:not([type="checkbox"]),
+.docs textarea,
+.docs select,
+.docs button {
+  border: 1px solid var(--st-line);
+  background: var(--st-panel);
+  color: inherit;
+  padding: 6px 9px;
+  border-radius: 5px;
+  max-width: 100%;
+}
+.docs button {
+  cursor: pointer;
+}
+.docs button:hover,
+.docs button[aria-pressed="true"] {
+  background: var(--st-tint);
+  color: var(--st-accent);
+}
+.docs button:disabled {
+  opacity: 0.5;
+}
+.docs textarea,
+.docs nav button {
+  width: 100%;
+  text-align: left;
+}
+.docs nav button {
+  border: none;
+}
+.docs nav {
+  max-height: 460px;
+  overflow: auto;
+}
+.docs nav .title {
+  font-weight: 600;
+  color: var(--st-accent);
+}
+.grid {
+  display: grid;
+  grid-template-columns: minmax(160px, 32%) minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 10px;
+}
+.docs label,
+.docs a {
+  display: block;
+  margin-block: 8px;
+}
+.docs pre {
+  white-space: pre-wrap;
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+@media (max-width: 850px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .docs nav {
+    max-height: 210px;
+  }
+}

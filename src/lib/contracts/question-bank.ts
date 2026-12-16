@@ -17,6 +17,7 @@ export const SourceKindSchema = z.enum([
   "docx",
   "image",
   "chem_qb_import",
+  "webarchive",
 ]);
 export type SourceKind = z.infer<typeof SourceKindSchema>;
 

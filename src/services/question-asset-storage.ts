@@ -19,6 +19,9 @@ const MAX_ASSET_BYTES = 100 * 1024 * 1024;
 const MAX_INPUT_PIXELS = 100_000_000;
 
 const MIME_EXTENSIONS: Record<string, string> = {
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation":"pptx",
+  "text/markdown":"md",
   "application/pdf": "pdf",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
   "image/png": "png",

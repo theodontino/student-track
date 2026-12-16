@@ -28,6 +28,7 @@ export const networkFilter = z.strictObject({
   similarTo: word.optional(),
   questionId: word.optional(),
   search: word.optional(),
+  fullText: word.optional(),
 });
 export type NetworkFilter = z.infer<typeof networkFilter>;
 export type Term = z.infer<typeof term>;
@@ -66,3 +67,36 @@ export const networkEdit = z.discriminatedUnion("action", [
   }),
 ]);
 export const keyOf = (t: Term) => JSON.stringify([t.dimension, t.tag]);
+export const conceptKinds = {
+  parent: "上级",
+  requires: "先备",
+  confusable: "易混淆",
+  related: "关联",
+} as const;
+export const questionKinds = {
+  same_source: "同源",
+  isomorphic: "同构",
+  variant: "变式",
+  near: "近似",
+} as const;
+export const linkNames = { ...conceptKinds, ...questionKinds };
+export const linkEdit = z.strictObject({
+  action: z.literal("link"),
+  revision,
+  active: z.boolean(),
+  note: z.string().trim().max(300),
+  relation: z.discriminatedUnion("type", [
+    z.strictObject({
+      type: z.literal("concept"),
+      kind: z.enum(["parent", "requires", "confusable", "related"]),
+      left: term,
+      right: term,
+    }),
+    z.strictObject({
+      type: z.literal("question"),
+      kind: z.enum(["same_source", "isomorphic", "variant", "near"]),
+      left: z.tuple([word, word]),
+      right: z.tuple([word, word]),
+    }),
+  ]),
+});

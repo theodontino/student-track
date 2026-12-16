@@ -657,6 +657,16 @@ erDiagram
     INTEGER revision
     DATETIME createdAt
   }
+  QuestionResearchLink {
+    TEXT id PK
+    TEXT kind
+    TEXT leftKey
+    TEXT rightKey
+    INTEGER revision
+    BOOLEAN active
+    TEXT note
+    DATETIME createdAt
+  }
   QuestionSourceAppearance {
     TEXT id PK
     TEXT materialId FK
@@ -1172,6 +1182,14 @@ erDiagram
     DATETIME approvedAt
     DATETIME recordedAt
   }
+  TeachingDocument {
+    TEXT id PK
+    TEXT sha256
+    TEXT kind
+    TEXT title
+    TEXT originalAssetId
+    DATETIME createdAt
+  }
   TeachingMemory {
     TEXT id PK
     TEXT scopeType
@@ -1188,6 +1206,25 @@ erDiagram
     DATETIME confirmedAt
     DATETIME createdAt
     DATETIME updatedAt
+  }
+  TeachingSection {
+    TEXT id PK
+    TEXT documentId FK
+    INTEGER ordinal
+    TEXT locator
+    TEXT originalText
+  }
+  TeachingSectionRevision {
+    TEXT id PK
+    TEXT sectionId FK
+    INTEGER revision
+    TEXT title
+    TEXT body
+    INTEGER depth
+    TEXT status
+    TEXT tagsJson
+    TEXT questionsJson
+    DATETIME createdAt
   }
   TeachingSkillRun {
     TEXT id PK
@@ -1502,6 +1539,8 @@ erDiagram
   TeacherObservation ||--o{ TeacherObservationSource : "observationId"
   TeachingCommitment o|--o{ CreditLedgerEntry : "commitmentId"
   TeachingCommitment ||--o{ CommitmentMilestone : "commitmentId"
+  TeachingDocument ||--o{ TeachingSection : "documentId"
+  TeachingSection ||--o{ TeachingSectionRevision : "sectionId"
   WeComHandoffPackage o|--o{ CommunicationRevision : "handoffPackageId"
   WeComHandoffPackage o|--o{ DraftRecord : "handoffPackageId"
   WeComImportOperation o|--o{ WeComMessageReceipt : "operationId"
@@ -2396,6 +2435,21 @@ erDiagram
 
 复合唯一约束：`dimension + tag + revision`。
 
+### QuestionResearchLink
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `kind` | `TEXT` | 是 |  |
+| `leftKey` | `TEXT` | 是 |  |
+| `rightKey` | `TEXT` | 是 |  |
+| `revision` | `INTEGER` | 是 |  |
+| `active` | `BOOLEAN` | 是 | default: true |
+| `note` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`kind + leftKey + rightKey + revision`。
+
 ### QuestionSourceAppearance
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -3083,6 +3137,19 @@ erDiagram
 
 复合唯一约束：`kind + scopeKey + revision`。
 
+### TeachingDocument
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `sha256` | `TEXT` | 是 |  |
+| `kind` | `TEXT` | 是 |  |
+| `title` | `TEXT` | 是 |  |
+| `originalAssetId` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`sha256 + kind`。
+
 ### TeachingMemory
 
 | 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
@@ -3104,6 +3171,35 @@ erDiagram
 | `updatedAt` | `DATETIME` | 是 |  |
 
 复合唯一约束：`scopeType + scopeId + semesterKey + memoryTier`。
+
+### TeachingSection
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `documentId` | `TEXT` | 是 | FK |
+| `ordinal` | `INTEGER` | 是 |  |
+| `locator` | `TEXT` | 是 |  |
+| `originalText` | `TEXT` | 是 |  |
+
+复合唯一约束：`documentId + ordinal`。
+
+### TeachingSectionRevision
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `sectionId` | `TEXT` | 是 | FK |
+| `revision` | `INTEGER` | 是 |  |
+| `title` | `TEXT` | 是 |  |
+| `body` | `TEXT` | 是 |  |
+| `depth` | `INTEGER` | 是 |  |
+| `status` | `TEXT` | 是 |  |
+| `tagsJson` | `TEXT` | 是 |  |
+| `questionsJson` | `TEXT` | 是 |  |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+
+复合唯一约束：`sectionId + revision`。
 
 ### TeachingSkillRun
 

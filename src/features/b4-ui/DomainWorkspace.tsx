@@ -1,4 +1,5 @@
 "use client";
+import {TeachingDocuments} from "@/features/teaching/TeachingDocuments";
 import { useEffect, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -130,7 +131,7 @@ function Teaching({view,classId,semesterId}:{view:string;classId:string;semester
   }
   const tools=[["课后处理","/feedback"],["STEP 接收","/step-inbox"],["试卷分析","/questions"],["手动评分","/quick-score"],["教学总结","/daily-report"]];
   const task="请用 student-track-after-class 核对本班课后材料、归档证据、生成待审反馈并列出未决事项。外部披露须有授权，未经批准不执行正式操作，不发送。";
-  if(view==="prep")return <div id="lesson-prep">{status}{data&&<B4LessonPrepSlice classId={classId} semesterId={semesterId} {...data} initialSession={params.get("sessionId")} initialSelection={params.get("selectionId")}/>}</div>;
+  if(view==="prep")return <div id="lesson-prep"><TeachingDocuments/>{status}{data&&<B4LessonPrepSlice classId={classId} semesterId={semesterId} {...data} initialSession={params.get("sessionId")} initialSelection={params.get("selectionId")}/>}</div>;
   return <>
     <div className="domain-actions">{tools.map(([label,path])=><Link key={path} href={path+"?"+base}>{label} ↗</Link>)}</div>
     <p role="status" aria-live="polite">{message}</p>

@@ -132,6 +132,7 @@
 | `/api/teacher-observations` | `GET` |
 | `/api/teacher-tasks` | `GET` |
 | `/api/teaching-memory` | `GET`, `PATCH`, `POST` |
+| `/api/teaching/documents` | `GET`, `POST` |
 | `/api/teaching/skill-runs` | `GET`, `POST` |
 | `/api/teaching/skills` | `GET`, `POST` |
 | `/api/v1/system/health` | `GET` |

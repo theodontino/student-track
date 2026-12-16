@@ -2178,3 +2178,53 @@ model QuestionConcept {
   createdAt DateTime @default(now())
   @@unique([dimension,tag,revision])
 }
+
+// Endpoints are compound concept keys or [questionId,versionId]. Removing a link adds a revision.
+model QuestionResearchLink {
+  id String @id @default(cuid())
+  kind String
+  leftKey String
+  rightKey String
+  revision Int
+  active Boolean @default(true)
+  note String
+  createdAt DateTime @default(now())
+  @@unique([kind,leftKey,rightKey,revision])
+  @@index([leftKey])
+  @@index([rightKey])
+}
+
+model TeachingDocument {
+  id String @id @default(cuid())
+  sha256 String
+  kind String
+  title String
+  originalAssetId String
+  createdAt DateTime @default(now())
+  sections TeachingSection[]
+  @@unique([sha256,kind])
+}
+model TeachingSection {
+  id String @id @default(cuid())
+  documentId String
+  document TeachingDocument @relation(fields:[documentId],references:[id],onDelete:Cascade)
+  ordinal Int
+  locator String
+  originalText String
+  revisions TeachingSectionRevision[]
+  @@unique([documentId,ordinal])
+}
+model TeachingSectionRevision {
+  id String @id @default(cuid())
+  sectionId String
+  section TeachingSection @relation(fields:[sectionId],references:[id],onDelete:Cascade)
+  revision Int
+  title String
+  body String
+  depth Int
+  status String
+  tagsJson String
+  questionsJson String
+  createdAt DateTime @default(now())
+  @@unique([sectionId,revision])
+}

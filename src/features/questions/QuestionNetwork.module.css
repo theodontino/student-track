@@ -67,3 +67,33 @@
 .note {
   margin: 7px 0;
 }
+.scroll {
+  overflow: auto;
+}
+.scroll table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.scroll th,
+.scroll td {
+  padding: 6px;
+  border-bottom: 1px solid var(--st-line);
+  white-space: nowrap;
+}
+.net a {
+  color: var(--st-accent);
+}
+.scroll {
+  max-height: 330px;
+  overflow: auto;
+}
+.scroll td:first-child,
+.scroll td:last-child {
+  white-space: normal;
+  min-width: 104px;
+}
+.scroll input[type="number"] {
+  min-width: 50px;
+  width: 64px;
+}

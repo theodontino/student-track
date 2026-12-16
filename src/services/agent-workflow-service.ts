@@ -1,3 +1,5 @@
+import {compareBudget} from "./bank-planning";
+import {teachingOutline} from "./teaching-documents";
 import {researchBank} from "./question-network";
 import {researchContext} from "./research-context";
 import {skillOperation} from "./skill-runs";
@@ -214,6 +216,8 @@ export async function runAgentOperation(input: AgentOperation) {
 
 async function dispatchOperation(input:AgentOperation){
   switch (input.operation) {
+    case "compare_question_budget":{const {operation,...scope}=input;return response(operation,"completed",await compareBudget(scope),[])}
+    case "get_teaching_outline":return response(input.operation,"completed",await teachingOutline(input),[]);
     case "research_question_bank":return response(input.operation,"completed",await researchBank(input,input.offset,input.limit),["get_question_detail"]);
     case "get_research_context":
     case "get_research_dataset":return response(input.operation,"completed",await researchContext(input),["get_question_matrix","get_question_detail"]);

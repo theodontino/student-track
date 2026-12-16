@@ -20,7 +20,7 @@ export const presets:Record<SkillId,Preset> = {
     name:"智能备课",input:"教学重点、已学范围、时间预算与巡堂时长",
     steps:"按主题建立候选池，分别搭配能力。核对版本和先备，区分进门诊断与出门检测，再用真实预览检验时间与替代题。",
     output:"分段教案候选、选题版本、冲突与预览指纹",gate:"只允许预览，保存、批准及导出须另行确认。",
-    tools:["get_lesson_context","query_questions","get_question_detail","prepare_lesson","plan_lesson"],session:true,version:"1.0.0",
+    tools:["compare_question_budget","get_teaching_outline","get_lesson_context","query_questions","get_question_detail","prepare_lesson","plan_lesson"],session:true,version:"1.0.0",
   },
   "st-question-bank":{
     name:"题库选题",input:"知识主题、能力组合、题量、排除条件",

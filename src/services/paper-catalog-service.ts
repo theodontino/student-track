@@ -46,8 +46,10 @@ async function collectPaperCatalog(raw:unknown){
   const matching:Array<{id:string;status:CatalogItemStatus}>=[];
   // Reuse the same pinned-version gate used to publish a paper. Batch reads
   // rather than per-question DB calls; never load student answer text here.
-  for(let i=0;i<questions.length;i+=100){
-    const batch=questions.slice(i,i+100);
+  // A research drilldown should never materialize version bodies outside the selected IDs.
+  const candidates=rank?questions.filter(q=>rank.has(q.id)):questions;
+  for(let i=0;i<candidates.length;i+=100){
+    const batch=candidates.slice(i,i+100);
     const pins=batch.flatMap(q=>q.currentVersionId?[{questionId:q.id,versionId:q.currentVersionId}]:[]);
     const checked=await verifyPinnedLessonActivities(pins,{verificationMode:"teacher_only",excludedKnowledgeTags:[]},prisma);
     const conflicts=new Map(checked.slotConflicts.map(c=>[c.questionId,c.reason]));
