@@ -60,7 +60,7 @@ export function skillOperation(name, args) {
 const scopeOperations = ["list_semesters", "list_classes", "list_students", "list_sessions"];
 export const scopeTool = {
   name: "student_track_scope",
-  description: "仅限 st-skills 合成工作区。list_semesters 确认学期，其他查询都需要 semesterId。可按 classId 查课次和名单，禁止混用 st-trial 的 ID。",
+  description: "仅限当前合成工作区。list_semesters 确认学期，其他查询都需要 semesterId。可按 classId 查课次和名单，禁止混用 st-trial 的 ID。",
   inputSchema: {
     type: "object", required: ["operation"], additionalProperties: false, properties: {
       operation: { type:"string", enum: scopeOperations },

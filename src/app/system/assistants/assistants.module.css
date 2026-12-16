@@ -1,0 +1,15 @@
+.panel{max-width:780px;font-size:14px}
+.panel h2{font-size:21px;font-weight:650}
+.panel header,.row,.actions,.panel button,.panel a{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.panel header{justify-content:space-between}
+.panel section{padding:18px;margin:15px 0;border:1px solid var(--st-line);background:var(--st-panel);border-radius:9px}
+.panel p{color:var(--st-muted);font-size:13px;line-height:1.7;margin:9px 0}
+.panel b,.panel a,.panel p[role]{color:var(--st-accent)}
+.row{border-top:1px solid var(--st-line);padding:12px 0}
+.row strong{flex:1}
+.row span{font-size:13px}
+.panel button,.panel input{border:1px solid var(--st-line);padding:7px 12px;border-radius:6px}
+.panel input{flex:1;min-width:120px}
+.panel button{background:var(--st-tint);color:var(--st-accent);cursor:pointer}
+.panel button:disabled{opacity:.5;cursor:default}
+.panel button:hover:not(:disabled){border-color:currentColor}

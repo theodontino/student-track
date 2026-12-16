@@ -124,6 +124,7 @@
 | `/api/system/llm-cache` | `DELETE`, `GET` |
 | `/api/system/local-tools` | `GET` |
 | `/api/system/logs` | `GET` |
+| `/api/system/mcp` | `GET`, `POST` |
 | `/api/tasks` | `GET` |
 | `/api/teacher-observations/[id]` | `PATCH` |
 | `/api/teacher-observations` | `GET` |

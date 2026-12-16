@@ -4,6 +4,8 @@ import { skillTools, skillOperation, scopeTool, sandboxOperation } from "./st-sk
 import { uri, mimeType, html } from "./st-report-app.mjs";
 import { createInterface } from "node:readline";
 
+import {available, permitted} from "./st-mcp-policy.mjs";
+const synthetic = process.env.STUDENT_TRACK_MCP_PROFILE === "synthetic";
 const endpoint = (() => {
   const url = new URL(process.env.STUDENT_TRACK_AGENT_URL || "http://127.0.0.1:3000/api/agent/v1");
   if (url.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
@@ -23,6 +25,9 @@ async function request(method, body, timeoutMs = 60_000) {
   if (method === "POST" && process.env.STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED !== "1") {
     throw new Error("先向教师说明学生数据可能进入外部模型；完成说明后设置 STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED=1");
   }
+  if (synthetic && method === "POST" && !permitted(body)) {
+    return {ok:false,status:403,data:{error:{code:"not_allowed",message:"合成演练仅开放查询、教案预览及技能运行。"}}};
+  }
   const response = await fetch(endpoint, {
     method,
     headers: {
@@ -40,6 +45,15 @@ async function request(method, body, timeoutMs = 60_000) {
 async function catalog(name) {
   const found = await request("GET");
   if (!found.ok) return found;
+  if (synthetic) {
+    found.data.operations = found.data.operations.filter(op=>available(op.name));
+    const plan = found.data.operations.find(op=>op.name==="plan_lesson");
+    if(plan) {
+      plan.effect="仅允许读取和预览教案";
+      plan.input={...plan.input,action:"read | preview"};
+    }
+    if (name && !available(name)) return {ok:false,status:403,data:{error:{code:"not_allowed"}}};
+  }
   if (!name) return { ok: true, status: 200, data: {
     version: found.data.version, productVersion: found.data.productVersion,
     dataDisclosure: found.data.dataDisclosure,
@@ -47,6 +61,8 @@ async function catalog(name) {
   } };
   const operation = found.data.operations.find((item) => item.name === name);
   const schema = found.data.requestSchema.oneOf.find((item) => item.properties?.operation?.const === name);
+  if(synthetic && name==="plan_lesson" && schema?.properties?.action)
+    schema.properties.action={type:"string",enum:["read","preview"]};
   return operation && schema
     ? { ok: true, status: 200, data: { ...operation, requestSchema: schema } }
     : { ok: false, status: 404, data: { error: { code: "not_found", message: "未找到该 Agent 操作" } } };
@@ -68,7 +84,7 @@ async function discoverSkills() {
 }
 
 async function mcp() {
-  const skillsOnly = process.env.STUDENT_TRACK_SKILLS_ONLY === "1";
+  const skillsOnly = !synthetic && process.env.STUDENT_TRACK_SKILLS_ONLY === "1";
   const sandboxGuide = "st-skills 独立合成技能库。仅用此连接发现技能、确认范围和执行步骤，不要与 st-trial 或其他实例交叉调用。";
   const isNonEmptyString = (value) => typeof value === "string" && value.trim().length > 0;
   const isStringArray = (value) => Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString);
@@ -120,7 +136,7 @@ async function mcp() {
       if (message.method === "initialize") {
         apps=!skillsOnly && message.params?.capabilities?.extensions?.["io.modelcontextprotocol/ui"]?.mimeTypes?.includes(mimeType)===true;
         respond({ protocolVersion: "2025-06-18", capabilities: skillsOnly ? {tools:{}} : {tools:{},resources:{}},
-        instructions: (skillsOnly ? sandboxGuide : "") + "For ST teaching requests, discover current teacher workflows with student_track_skills({}) before choosing skills. Scope and verify each step; do not approve or send.",
+        instructions: (skillsOnly ? sandboxGuide : synthetic ? "统一 ST 合成环境。仅查询、教案预览与技能运行，审批及正式写入留给教师。 " : "") + "For ST teaching requests, discover current teacher workflows with student_track_skills({}) before choosing skills. Scope and verify each step; do not approve or send.",
         serverInfo: { name: skillsOnly ? "st-skills" : "student-track", version: createRequire(import.meta.url)("../package.json").version } });}
       else if(!skillsOnly && message.method==="resources/list")respond({resources:[{uri,mimeType,name:"教学报表"}]});
       else if(!skillsOnly && message.method==="resources/read"){
@@ -132,6 +148,7 @@ async function mcp() {
         const skills = await discoverSkills();
         const available = skillsOnly
           ? [scopeTool, ...skills.map(tool => ({...tool, description:sandboxGuide + tool.description}))]
+          : synthetic ? [...tools.filter(t=>t.name!=="student_track_submit_feedback_drafts"),scopeTool,...skills]
           : [...tools, ...skills];
         respond({ tools: apps ? [...available, reportTool] : available });
       }
@@ -145,6 +162,12 @@ async function mcp() {
             if (name === scopeTool.name && reply.ok) reply.data.next = [];
             respond(mcpResult(reply));
           }
+          continue;
+        }
+        if (synthetic && name === scopeTool.name) {
+          const allowed = sandboxOperation(name,args);
+          if(!allowed) fail(-32602,"Unknown scope operation");
+          else respond(mcpResult(await request("POST",allowed)));
           continue;
         }
         const skill = skillOperation(name, args);

@@ -1,16 +1,17 @@
 "use client";
 
-import { FlaskConical, Palette, Cpu, Cable, HardDrive, Info, Scale, Activity, Download } from "lucide-react";
+import { Bot, FlaskConical, Palette, Cpu, Cable, HardDrive, Info, Scale, Activity, Download } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { getProductCapabilities, type ProductCapability } from "@/lib/product-edition";
 
-const icons=[Activity,FlaskConical,Palette,Cpu,Cable,HardDrive,Download,Info,Scale];
+const icons=[Activity,FlaskConical,Palette,Cpu,Bot,Cable,HardDrive,Download,Info,Scale];
 const items: Array<{ href: string; label: string; capability?: ProductCapability }> = [
   { href: "/approvals?view=operations", label:"运行与授权" },
   { href: "/system/rules", label: "规则实验室" },
   { href: "/system/appearance", label: "外观" },
   { href: "/system/configuration", label: "LLM 配置" },
+  { href: "/system/assistants", label: "外部助教", capability: "integrationSettings" },
   { href: "/system/integrations", label: "集成与工具", capability: "integrationSettings" },
   { href: "/system/maintenance", label: "维护与日志" },
   { href:"/export",label:"导出数据" },

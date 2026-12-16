@@ -44,11 +44,12 @@ beforeAll(async () => {
 });
 afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
-async function run(args: string[], input = "", acknowledged = true, restricted = false) {
+async function run(args: string[], input = "", acknowledged = true, restricted:boolean|"synthetic" = false) {
   const child = spawn(process.execPath, [script, ...args], { env: {
     ...process.env, STUDENT_TRACK_AGENT_URL: `http://127.0.0.1:${port}/api/agent/v1`,
     STUDENT_TRACK_AGENT_TOKEN: token,
-    STUDENT_TRACK_SKILLS_ONLY: restricted ? "1" : "0",
+    STUDENT_TRACK_MCP_PROFILE: restricted==="synthetic"?"synthetic":"",
+    STUDENT_TRACK_SKILLS_ONLY: restricted===true ? "1" : "0",
     STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED: acknowledged ? "1" : "0",
   } });
   let stdout = "";
@@ -125,7 +126,7 @@ test("stdio MCP exposes catalog and forwards a call without printing the token",
 
 const skillList = { method: "tools/list" };
 const invoke = (name:string, args:object) => ({ method:"tools/call", params:{ name, arguments:args } });
-async function exchange(messages: object[], acknowledged = true, restricted = false) {
+async function exchange(messages: object[], acknowledged = true, restricted:boolean|"synthetic" = false) {
   const input = messages.map((m,i)=> JSON.stringify({jsonrpc:"2.0", id:i+1, ...m})).join("\n")+"\n";
   const output = await run(["mcp"],input,acknowledged,restricted);
   expect(output.code).toBe(0);
@@ -205,4 +206,24 @@ test("st-skills exposes only skill and scope tools and blocks direct or disguise
   expect(seen.slice(before).map(v=>v.body)).toEqual([
     {operation:"list_teaching_skills"},...scopeQueries,{operation:"list_teaching_skills"},{operation:"get_skill_run",runId:"test-run"},
   ]);
+});
+
+test("unified synthetic host advertises and enforces the same scope for every alias",async()=>{
+  const before=seen.length;
+  const [init,list,catalog,read,save,write,draft]=await exchange([
+    {method:"initialize"},skillList,invoke("student_track_catalog",{}),
+    invoke("student_track_call",{request:{operation:"list_classes"}}),
+    invoke("student_track_call",{request:{operation:"plan_lesson",action:"save"}}),
+    invoke("student_track_call",{request:{operation:"create_student"}}),
+    invoke("student_track_submit_feedback_drafts",{planId:"test",drafts:[{}]}),
+  ],true,"synthetic");
+  expect(init.result.serverInfo.name).toBe("student-track");
+  const tools=list.result.tools.map((t:{name:string})=>t.name);
+  expect(tools).toContain("student_track_skills");
+  expect(tools).toContain("student_track_call");
+  expect(tools).not.toContain("student_track_submit_feedback_drafts");
+  expect(catalog.result.content[0].text).not.toContain("create_student");
+  expect(read.result.isError).toBe(false);
+  for(const reply of [save,write,draft])expect(reply.result?.isError||reply.error).toBeTruthy();
+  expect(seen.slice(before).map(v=>v.body).filter(Boolean)).toEqual([{operation:"list_teaching_skills"},{operation:"list_classes"}]);
 });

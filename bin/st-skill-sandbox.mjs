@@ -6,7 +6,11 @@ import { join } from "node:path";
 
 const root = join(homedir(), ".local", "share", "st-skill-sandbox");
 process.env.STUDENT_TRACK_AGENT_URL = "http://127.0.0.1:3737/api/agent/v1";
-process.env.STUDENT_TRACK_SKILLS_ONLY = "1";
+if (process.argv[2] === "student-track") process.env.STUDENT_TRACK_MCP_PROFILE = "synthetic";
+else {
+  delete process.env.STUDENT_TRACK_MCP_PROFILE;
+  process.env.STUDENT_TRACK_SKILLS_ONLY = "1";
+}
 try {
   process.env.STUDENT_TRACK_AGENT_TOKEN = readFileSync(join(root,"runtime","token"), "utf8").trim();
 } catch {
