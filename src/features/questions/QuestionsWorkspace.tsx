@@ -44,7 +44,9 @@ interface SelectionCreatedResponse {
 
 export default function QuestionsWorkspace() {
   const semesters = useSemesters();
-  const [semesterId, setSemesterId] = useState("");
+  const [selectedSemester, setSemesterId] = useState<string | null>(null);
+  // null means no initial selection. The empty string is an explicit all-semesters filter.
+  const semesterId = selectedSemester ?? semesters[0]?.id ?? "";
   const classes = useClasses(semesterId);
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -60,7 +62,7 @@ export default function QuestionsWorkspace() {
   const [urlReady, setUrlReady] = useState(false);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    setSemesterId(params.get("semesterId") || "");
+    setSemesterId(params.get("semesterId"));
     setClassId(params.get("classId") || "");
     setSessionId(params.get("sessionId") || "");
     setStudentId(params.get("studentId")||"");
@@ -88,12 +90,6 @@ export default function QuestionsWorkspace() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("question_matrix");
 
   useEffect(() => {
-    if (urlReady && !semesterId && semesters.length > 0) {
-      setSemesterId(semesters[0].id);
-    }
-  }, [semesterId, semesters, urlReady]);
-
-  useEffect(() => {
     let active = true;
     const timer = setTimeout(() => {
       const query = new URLSearchParams({ limit: "200", offset: String(offset), searchText: keyword.trim() });
@@ -105,17 +101,18 @@ export default function QuestionsWorkspace() {
   }, [keyword, offset]);
 
   useEffect(() => {
-    if (!semesterId) {
-      setStudents([]);
-      setSessions([]);
-      return;
-    }
-    void requestJson<StudentSummary[]>(`/api/students?semesterId=${encodeURIComponent(semesterId)}`)
-      .then(setStudents)
-      .catch(() => setStudents([]));
-    void requestJson<SessionSummary[]>(`/api/sessions?semesterId=${encodeURIComponent(semesterId)}`)
-      .then(setSessions)
-      .catch(() => setSessions([]));
+    setStudents([]);
+    setSessions([]);
+    if (!semesterId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void requestJson<StudentSummary[]>(`/api/students?semesterId=${encodeURIComponent(semesterId)}`, { signal })
+      .then(rows => { if (!signal.aborted) setStudents(rows); })
+      .catch(() => { if (!signal.aborted) setStudents([]); });
+    void requestJson<SessionSummary[]>(`/api/sessions?semesterId=${encodeURIComponent(semesterId)}`, { signal })
+      .then(rows => { if (!signal.aborted) setSessions(rows); })
+      .catch(() => { if (!signal.aborted) setSessions([]); });
+    return () => controller.abort();
   }, [semesterId]);
 
   useEffect(()=>{

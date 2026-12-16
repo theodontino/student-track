@@ -12,10 +12,14 @@ export function useSemesters(refreshKey = 0) {
 export function useClasses(semesterId: string, refreshKey = 0) {
   const [items, setItems] = useState<ClassSummary[]>([]);
   useEffect(() => {
-    if (!semesterId) { setItems([]); return; }
-    requestJson<ClassSummary[]>(`/api/semesters/${encodeURIComponent(semesterId)}/classes`)
-      .then(setItems)
-      .catch(() => setItems([]));
+    setItems([]);
+    if (!semesterId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    requestJson<ClassSummary[]>(`/api/semesters/${encodeURIComponent(semesterId)}/classes`, { signal })
+      .then(rows => { if (!signal.aborted) setItems(rows); })
+      .catch(() => { if (!signal.aborted) setItems([]); });
+    return () => controller.abort();
   }, [refreshKey, semesterId]);
   return items;
 }
