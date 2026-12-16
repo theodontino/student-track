@@ -2,6 +2,8 @@
 
 # dependencies
 /node_modules
+/.venv-docling/
+/.cache-docling/
 /.pnp
 .pnp.*
 .yarn/*
