@@ -1,0 +1,52 @@
+.workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;color:var(--st-text);font-size:13px;font-variant-numeric:tabular-nums;container:academic / inline-size}
+.workspace>div{min-width:0;scroll-margin-top:55px}
+.workspace :global(.page-header){margin:0;padding:0;gap:10px;flex-wrap:wrap}
+.workspace :global(.page-header) h1{font-size:22px;font-weight:650}
+.workspace :global(.page-header) p{font-size:12px;color:var(--st-muted)}
+.workspace .actions,.toolbar,.toolbar label,.index,.breadcrumb,.term a{display:flex;align-items:center;gap:8px}
+.workspace .actions,.toolbar,.breadcrumb{flex-wrap:wrap}
+.toolbar span{margin-left:auto;color:var(--st-muted);font-size:12px}
+.toolbar label,.toolbar select{min-height:32px;background:var(--st-panel);border:1px solid var(--st-line);border-radius:5px;padding:4px 9px;max-width:100%;color:var(--st-muted)}
+.toolbar input{font-size:13px;min-width:0;max-width:100%;color:var(--st-text);background:transparent}
+.workspace a,.toolbar button{color:var(--st-accent);text-decoration:none}
+.workspace a:hover{text-decoration:underline}
+.breadcrumb{color:var(--st-muted);font-size:12px}
+.index{position:sticky;top:0;z-index:5;gap:18px;overflow-x:auto;white-space:nowrap;background:var(--st-bg);border-bottom:1px solid var(--st-line);padding:9px 0}
+.index a{color:var(--st-text);font-weight:550}
+.index a:hover{color:var(--st-accent)}
+.list{border:1px solid var(--st-line);border-radius:8px;background:var(--st-panel);overflow:hidden}
+.listHeader,.term{display:grid;grid-template-columns:minmax(140px,2fr) minmax(170px,1fr) 95px 70px;align-items:center;gap:16px;padding:12px 16px}
+.listHeader{font-size:12px;background:var(--st-raised);padding-block:8px;color:var(--st-muted)}
+.term{border-top:1px solid var(--st-line)}
+.term:hover{background:var(--st-tint)}
+.term a:first-child{color:var(--st-text);font-weight:600;overflow-wrap:anywhere}
+.term a svg{color:var(--st-accent);flex:none}
+.term span{color:var(--st-muted);font-size:12px}
+.workspace :global(.semester-metrics){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--st-line);border-radius:7px;gap:0;overflow:hidden}
+.workspace :global(.semester-metrics .ui-metric){background:var(--st-panel);padding:8px 12px;box-shadow:none;border:0;border-radius:0}
+.workspace :global(.ui-metric__value){font-size:18px}
+.workspace :global(.ui-card),.workspace :global(.class-group-card){background:var(--st-panel);border:1px solid var(--st-line);border-radius:8px;box-shadow:none;min-width:0}
+.workspace :global(.ui-card) .toolbar{padding:8px 12px}
+.workspace :global(.semester-session-table) :is(th,td){padding:8px 10px;border-color:var(--st-line);color:var(--st-text);font-size:12px}
+.workspace :global(.semester-session-table) th{background:var(--st-raised);color:var(--st-muted);white-space:nowrap}
+.workspace :global(.semester-session-table) tr:hover td{background:var(--st-tint)}
+.workspace :global(.semester-session-table) td small{display:block;font-size:11px;color:var(--st-muted);white-space:nowrap}
+.workspace :global(.semester-session-table .semester-detail-actions){flex-direction:row;gap:3px;justify-content:flex-end;min-width:180px}
+.workspace :global(.semester-session-table .ui-button){width:auto;font-size:12px;min-height:26px;padding:3px 6px}
+@container academic (max-width:620px){
+ .listHeader{display:none}
+ .term{grid-template-columns:minmax(0,1fr) auto;gap:5px 12px;padding:12px}
+ .term b{grid-area:1/2}
+ .term span{grid-area:2/1}
+ .workspace :global(.ui-metric__detail){display:none}
+ .index{gap:12px;font-size:12px}
+}
+.workspace :global(.page-header__actions){margin-left:auto}
+.workspace :global(.page-header .ui-button),.workspace :global(.ui-section__header .ui-button){min-height:31px;padding:5px 10px;font-size:12px;border-radius:5px;box-shadow:none}
+.workspace :global(.page-header .ui-button--primary),.workspace :global(.ui-section__header .ui-button--primary){color:var(--st-accent);background:var(--st-tint);border-color:color-mix(in srgb,var(--st-accent) 45%,transparent)}
+.workspace :global(.page-header .ui-button--danger),.workspace :global(.semester-session-table .ui-button--danger){background:transparent;box-shadow:none;border-color:transparent;color:var(--st-red)}
+.workspace :global(.page-header .ui-button--danger:hover),.workspace :global(.semester-session-table .ui-button--danger:hover){background:color-mix(in srgb,var(--st-red) 12%,transparent)}
+.workspace :global(.semester-session-table) td:first-child,.workspace :global(.semester-session-table) td:nth-child(2){white-space:nowrap}
+.workspace :global(.semester-session-table .semester-detail-actions){max-width:245px;margin-left:auto}
+.workspace :global(.semester-session-table) td{line-height:1.45}
+.workspace :global(.semester-session-table) td small{margin-top:2px}

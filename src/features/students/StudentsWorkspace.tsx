@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ChevronDown, ChevronRight, ContactRound, Plus, Search, Upload } from "lucide-react";
 import { Button, ConfirmDialog, ErrorState, LoadingState, StatusBanner } from "@/components/ui";
@@ -13,6 +13,7 @@ import { StudentTransferDialog } from "./StudentTransferDialog";
 import StudentDetailWorkspace from "./StudentDetailWorkspace";
 import { useCommand } from "@/features/dashboard/CommandContext";
 import { useStudentsWorkspace } from "./useStudentsWorkspace";
+import type { StudentListItem } from "./types";
 import styles from "./StudentPop.module.css";
 
 const panels = ["profile", "work", "records", "school", "element", "credit"] as const;
@@ -29,6 +30,16 @@ export default function StudentsWorkspace() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const workspace = useStudentsWorkspace();
+  const [target,setTarget] = useState<StudentListItem>();
+  const [notice,setNotice] = useState("");
+  const [actions,setActions] = useState<HTMLDialogElement|null>(null);
+  function showActions(student:StudentListItem) {
+    setTarget(student);
+    setNotice("");
+    actions?.showModal();
+  }
+  const actionScope = new URLSearchParams({semesterId:workspace.selectedSemesterId,studentId:target?.id ?? ""});
+  if(target?.classId)actionScope.set("classId",target.classId);
   const visibleScope = workspace.loadedSemesterId === workspace.selectedSemesterId;
   const studentId = params.id ?? (visibleScope ? workspace.filteredStudents[0]?.id : undefined);
   const { setProfileScope } = useCommand();
@@ -134,6 +145,7 @@ export default function StudentsWorkspace() {
                 const summary = student.semesterSummary;
                 return <Link key={student.id} href={profilePath(student.id)} scroll={false} prefetch={false}
                   aria-label={`打开${student.name}的学生档案`} aria-current={studentId === student.id ? "page" : undefined}
+                  onContextMenu={event=>{event.preventDefault();showActions(student)}}
                   className={styles.rosterStudent}>
                   <span className={styles.initial} aria-hidden="true">{student.name[0]}</span>
                   <span className={styles.rosterIdentity}><strong>{student.name}</strong><small>{student.studentId || "学号未填写"}{student.rosterStatus === "INACTIVE" ? " · 非活跃" : ""}</small></span>
@@ -156,7 +168,7 @@ export default function StudentsWorkspace() {
           ? <StudentDetailWorkspace key={`${studentId}:${workspace.selectedSemesterId}:${workspace.rosterVersion}`}
               id={studentId} semesterId={workspace.selectedSemesterId} panel={activePanel} dimension={dimension}
               chooseView={chooseView} onEdit={workspace.openEdit} onTransfer={workspace.openTransfer}
-              busyStudent={workspace.statusUpdatingId}
+              busyStudent={workspace.statusUpdatingId} onActions={showActions}
               onStatus={(student) => void workspace.setRosterStatus(student, student.rosterStatus === "ACTIVE" ? "inactive" : "active")}
               onDelete={student => { workspace.setDeleteError(""); workspace.setDeleteTarget(student); }}
             />
@@ -166,6 +178,27 @@ export default function StudentsWorkspace() {
               ? <LoadingState label="正在加载学生档案…" />
               : <div className={styles.empty}><ContactRound size={25} /><h2>当前没有可查看的学生</h2><p>可以调整筛选，或在当前学期导入名册。</p></div>}
       </div>
+      <dialog className={styles.photoDialog} ref={setActions} aria-label="学生快捷操作">
+        {target && <>
+          <header><h3>{target.name} · 快捷操作</h3><button onClick={()=>actions?.close()}>关闭</button></header>
+          <section onClick={e=>{if(e.target instanceof Element && e.target.closest("a"))actions?.close()}}>
+            <Link className={styles.textLink} href={profilePath(target.id)}>学生档案</Link>
+            <Link className={styles.textLink} href={"/questions?"+actionScope}>作答矩阵</Link>
+            <Link className={styles.textLink} href={"/tasks?"+actionScope}>委派任务</Link>
+            <Link className={styles.textLink} href={"/teaching?view=interventions&"+actionScope}>个体干预</Link>
+            <Link className={styles.textLink} href={"/clients?view=service&"+actionScope}>服务承诺</Link>
+          </section>
+          <p>复制给外部 Agent · 仅生成候选，需教师审核</p>
+          <section>{["专项练习","重点观察","学习谈话","个体干预计划","家校沟通","元素奖励","学情分析"].map(label=>
+            <button className={styles.secondary} key={label} onClick={async()=>{
+              try{
+                await navigator.clipboard.writeText("请根据 Student Track 的可核实证据提出"+label+"建议，仅提供候选和依据，等待教师审核，不执行或发送。范围 "+actionScope);
+                setNotice("已复制"+label+"任务，未发送");
+              } catch {setNotice("无法复制，请检查剪贴板权限")}
+            }}>{label}</button>)}</section>
+          <p role="status">{notice}</p>
+        </>}
+      </dialog>
       <StudentEditorDialog workspace={workspace} />
       <StudentImportDialog workspace={workspace} />
       <StudentTransferDialog workspace={workspace} />

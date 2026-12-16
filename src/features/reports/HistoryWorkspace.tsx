@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkContext } from "@/features/feedback/WorkContext";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button, EmptyState, Input, LoadingState, PageHeader, Select, StatusBanner } from "@/components/ui";
@@ -233,8 +235,9 @@ export default function HistoryWorkspace() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : "更新归档状态失败"); }
   }
 
-  return <main className="history-workspace">
-    <PageHeader title="反馈历史" description="FeedbackPlan 与多班 FeedbackPlanBatch 是反馈规划、生成和恢复历史的权威来源。按教学上下文查找并继续处理。" />
+  return <main className="history-workspace st-workspace-tool">
+    <WorkContext mode="history" scopeOverride={{semesterId,classId,sessionId,studentId}}/>
+    <PageHeader title="反馈历史" description="按学生、课次或班级组查找计划，恢复任务或查阅已归档的正文。" />
     <section className="grid gap-3 rounded-2xl border border-gray-200 bg-white p-4 md:grid-cols-3">
       <Select aria-label="学期" value={semesterId} onChange={(event) => { setSemesterId(event.target.value); setClassId(""); setSessionId(""); setStudentId(""); }}>
         <option value="">全部学期</option>
@@ -264,7 +267,7 @@ export default function HistoryWorkspace() {
       <Button variant="secondary" onClick={() => void load()}>刷新</Button>
     </section>
     {error && <StatusBanner tone="danger">{error}</StatusBanner>}
-    {loading ? <LoadingState label="加载反馈历史中…" /> : entries.length === 0 ? <EmptyState title="暂无反馈计划" description="调整筛选条件，或从课后工作台创建新的反馈计划。" /> : <section className="mt-4 grid gap-3">
+    {loading ? <LoadingState label="加载反馈历史中…" /> : entries.length === 0 ? <EmptyState title="暂无反馈计划" description="调整筛选条件，或从课后工作台创建新的反馈计划。" /> : <section className="st-history-list"><h2>反馈记录 · {entries.length} 项</h2>
       {entries.map((entry) => {
         if (entry.kind === "batch") {
           const { batch } = entry;

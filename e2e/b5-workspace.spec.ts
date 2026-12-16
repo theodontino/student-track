@@ -34,7 +34,7 @@ test("B5 无凭据拒绝写入，教师通过界面冻结、批准并结算真�
   test.setTimeout(90_000);
   const unauthorized=await request.post("/api/b4/ledgers",{data:{action:"create_commitment",payload:{}}});
   expect(unauthorized.status()).toBe(403);
-  await page.goto(url);
+  await page.goto(url+"#b5-commitments");
   const commitments=page.locator("#b5-commitments");
   await expect(commitments).toBeVisible();
   await commitments.getByText("登记已作出的承诺").click();
@@ -55,6 +55,8 @@ test("B5 无凭据拒绝写入，教师通过界面冻结、批准并结算真�
   await entry.getByLabel("仅冻结为审批批次，暂不结算").check();
   await entry.getByRole("button",{name:"提交履约记录"}).click();
   await confirm(page);
+  await expect(page.getByText("操作完成",{exact:true})).toBeVisible();
+  await page.goto("/approvals");
   const approval=page.locator("#b5-approvals details").filter({has:page.locator("summary").filter({hasText:title})});
   await expect(approval).toBeVisible();
   await approval.locator("summary").click();
@@ -77,7 +79,7 @@ test("B5 无凭据拒绝写入，教师通过界面冻结、批准并结算真�
 
 test("B5 学校考试事实独立录入并投影到外部属性", async ({page,request})=>{
   test.setTimeout(90_000);
-  await page.goto(url);
+  await page.goto(url.replace("/b4-workspace","/system/rules")+"&view=evidence");
   const school=page.getByTestId("b5-school-evidence");
   await expect(school).toBeVisible();
   await school.getByText("登记校内身份",{exact:true}).click();
@@ -105,6 +107,7 @@ test("B5 学校考试事实独立录入并投影到外部属性", async ({page,r
   await school.getByRole("button",{name:"确认考试事实",exact:true}).click();
   await confirm(page);
   await expect(school.locator("summary").filter({hasText:"2026-12-01 · 化学 · 月考"})).toBeVisible();
+  await page.getByRole("link",{name:"规则实验室",exact:true}).first().click();
   // Rule activation must be an explicit teacher confirmation; never infer a rule from the new facts.
   const internal = process.env.STUDENT_TRACK_INTERNAL_CALIBRATION === "1";
   if (internal) {
@@ -136,7 +139,7 @@ test("B5 学校考试事实独立录入并投影到外部属性", async ({page,r
 
 test("B5 续班与独立教学真实业务入口",async({page,request})=>{
   test.setTimeout(90000);
-  await page.goto(url);
+  await page.goto(url+"#b5-renewal");
   const renewal=page.locator("#b5-renewal");
   await expect(renewal).toBeVisible();
   await renewal.getByRole("button",{name:"核对当前班级续班名单"}).click();
@@ -146,6 +149,7 @@ test("B5 续班与独立教学真实业务入口",async({page,request})=>{
   await renewal.getByRole("button",{name:"确认冻结周期"}).click();
   await confirm(page);
   await expect(renewal.getByText("E2E 合成续班周期",{exact:false}).first()).toBeVisible();
+  await page.goto(url+"#b5-student-work");
   const work=page.locator("#b5-student-work");
   await work.getByText("登记独立辅导 / 确认新干预计划",{exact:true}).click();
   await work.getByLabel("业务类型").selectOption("independent_teaching");
@@ -173,7 +177,7 @@ test("RC B 教师评价配置与只读规则回测",async({page,request})=>{
   const {productionCalibrationCandidate}=await import("../src/config/evaluation");
   const headers={"x-st-teacher-confirmation":TEST_TEACHER_CONFIRMATION};
   if(process.env.STUDENT_TRACK_INTERNAL_CALIBRATION !== "1"){
-    await page.goto(url);
+    await page.goto(url.replace("/b4-workspace","/system/rules"));
     await expect(page.getByTestId("rc-b-evaluation")).toBeVisible();
     await expect(page.getByText("规则历史与只读回测")).toHaveCount(0);
     await expect(page.getByLabel("候选规则 JSON")).toHaveCount(0);
@@ -188,7 +192,7 @@ test("RC B 教师评价配置与只读规则回测",async({page,request})=>{
   };
   const baseline=await register("e2e-rc-b-baseline");
   const experiment=await register("e2e-rc-b-experiment");
-  await page.goto(url);
+  await page.goto(url.replace("/b4-workspace","/system/rules"));
   const panel=page.getByTestId("rc-b-evaluation");
   await expect(panel).toBeVisible();
   await panel.getByRole("button",{name:"读取可评价事实"}).click();
@@ -218,13 +222,15 @@ test("报表和账本失败时仍可查看班级并分别重试", async ({ page 
   await expect(page.locator("#b5-class-overview")).toBeVisible();
   const reportsRetry = page.getByRole("button", { name: "重新读取报表" });
   const ledgerRetry = page.getByRole("button", { name: "重新读取业务数据" });
-  await expect(reportsRetry).toBeVisible();
+  await page.goto(url+"#b5-credit");
   await expect(ledgerRetry).toBeVisible();
   await page.unroute(ledger);
   await ledgerRetry.click();
   await expect(ledgerRetry).toHaveCount(0);
+  await page.goto(url);
+  await expect(reportsRetry).toBeVisible();
   await page.unroute(report);
   await reportsRetry.click();
-  await expect(page.locator("#b5-class-overview")).toBeVisible();
+  await expect(page.getByText("实时核心教学指标总览")).toBeVisible();
   await expect(reportsRetry).toHaveCount(0);
 });

@@ -437,8 +437,8 @@ async function seedClass(db: Prisma.TransactionClient, klass: typeof classes[num
 
   const latest = sessionId(index, 7);
   const next = sessionId(index, 8);
-  const lessonQuestions = [questions[5], questions[16], questions[19], questions[22]];
-  const lessonInstructions = ["复测酸化条件", "核对价态", "图示讲评", "迁移到数据题"];
+  const lessonQuestions = [questions[2], questions[7], questions[17], questions[18]];
+  const lessonInstructions = ["复测定容误差", "核对价态", "检验顺序", "迁移到褪色现象"];
   await db.lessonQuestionShortlistItem.createMany({ data: lessonQuestions.map((q, i) => ({
     id: next + "-shortlist-" + i, targetSessionId: next, questionId: q.id, pinnedVersionId: q.versionId, sortOrder: i,
     selectionReason: lessonInstructions[i],
@@ -446,14 +446,14 @@ async function seedClass(db: Prisma.TransactionClient, klass: typeof classes[num
   const studentIds = students.map((s) => s.id).sort();
   const brief = PrepareLessonSchema.parse({
     operation: "prepare_lesson", targetSessionId: next, semesterGoal: "根据实验条件、观察现象和复测数据提出解释。",
-    focusTags: lessonQuestions.map((q) => q.knowledge), studentIds,
-    coveredPrerequisites: [], minutes: 90, targetCount: lessonQuestions.length, excludeSeen: false,
+    focusTags: ["证据推理"], studentIds,
+    coveredPrerequisites: lessonQuestions.map(q=>q.knowledge), minutes: 90, targetCount: lessonQuestions.length, excludeSeen: false,
   });
   const lessonPlan = {
     title: "实验复盘与证据推理", brief, classId, semesterId, studentIds,
     walkMinutes: 18, carryMinutes: 8,
     activities: lessonQuestions.map((q, i) => ({
-      questionId: q.id, versionId: q.versionId, role: ["入门诊断", "推理练习", "图示讲解", "出门测"][i],
+      questionId: q.id, versionId: q.versionId, role: ["入门诊断", "推理练习", "实验讲解", "出门测"][i],
       instruction: lessonInstructions[i], minutes: [10, 14, 24, 16][i], lock: "none",
     })),
     evidenceIds: [], memoryIds: [], annotationIds: {}, issues: [], entryOptions: [], backupCandidates: [], staleSlots: [],
@@ -476,7 +476,7 @@ async function seedClass(db: Prisma.TransactionClient, klass: typeof classes[num
   const planId = klass.id + "-feedback";
   const feedbackAt = at(offset(-2));
   await db.feedbackPlan.create({ data: {
-    id: planId, displayName: "阶段反馈 · 实验数据与证据", type: "stage_trend", outputRequirement: "用课堂观察与复测记录说明一项进步、一个待核对点。",
+    id: planId, structureVersion:2, generationApproach:"restricted", displayName: "阶段反馈 · 实验数据与证据", type: "stage_trend", outputRequirement: "用课堂观察与复测记录说明一项进步、一个待核对点。",
     status: "reviewing", semesterId, classId, sessionId: latest, rangeStartSessionId: sessionId(index, 4),
     rangeEndSessionId: latest, inputFingerprint: hash(planId), createdAt: feedbackAt, updatedAt: feedbackAt,
     items: { create: students.slice(0, 4).map((student, i) => {
@@ -488,6 +488,13 @@ async function seedClass(db: Prisma.TransactionClient, klass: typeof classes[num
       };
     }) },
   } });
+  await db.agentCheckpoint.create({data:{
+    jobId:prefix+"after-class-"+klass.index,revision:1,requestKey:planId+"-handoff",
+    snapshot:json({goal:klass.name+" · 课堂复盘与反馈",sessionIds:[latest],studentIds:students.map(s=>s.id),planIds:[planId],
+      questions:klass.index===1?["实验复测需优先核对控制变量，是否按同题复测？"]:[],
+      next:["核对反馈草稿与事实，等待教师确认。"],
+      results:[0,1,2,3].map(i=>({kind:"feedback_item",ref:planId+"-item-"+i,version:"1",status:!i&&klass.index===1?"pending":"completed"}))})
+  }});
   await db.teacherTask.createMany({ data: lex.map((action, i) => ({
     id: klass.id + "-task-" + i, planId, studentId: students[i].id, classId, action,
     dueType: "date", dueDate: i === 2 ? offset(-2) : dueDate, estimatedMinutes: 5 + i * 4,

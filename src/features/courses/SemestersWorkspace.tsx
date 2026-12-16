@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { ArrowUpRight, CalendarRange, Search } from "lucide-react";
+import styles from "./Academic.module.css";
 import { Button, Dialog, EmptyState, ErrorState, LoadingState, PageHeader, StatusBanner } from "@/components/ui";
 import { requestJson } from "@/lib/api-client";
 import { SemesterDialog } from "./SemesterDialog";
@@ -11,7 +13,7 @@ interface RecycleItem { kind: "semester" | "class"; id: string; name: string; de
 interface RecycleBin { retentionDays: number; semesters: RecycleItem[]; classes: RecycleItem[]; }
 
 export default function SemestersWorkspace() {
-  const router = useRouter();
+  const [search, setSearch] = useState("");
   const [semesters, setSemesters] = useState<Semester[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -63,11 +65,25 @@ export default function SemestersWorkspace() {
   if (loading) return <LoadingState label="正在加载学期…" />;
   if (error) return <ErrorState message={error} action={<Button onClick={() => void load()}>重试</Button>} />;
   const recycleItems = recycleBin ? [...recycleBin.semesters, ...recycleBin.classes] : [];
-  return <main className="semesters-workspace">
-    <PageHeader title="学期 / 课次" description="管理教学周期并进入课次详情。" actions={<div className="semester-detail-actions"><Button variant="secondary" onClick={() => void openRecycleBin()}>回收站</Button><Button onClick={() => setDialogOpen(true)}>新建学期</Button></div>} />
+  const query = search.trim().toLowerCase();
+  const rows = semesters.filter(item => [item.name,item.startDate,item.endDate].join(" ").toLowerCase().includes(query));
+  return <div className={styles.workspace}>
+    <PageHeader title="学期 / 课次" actions={<div className={styles.actions}><Button variant="secondary" onClick={() => void openRecycleBin()}>回收站</Button><Button onClick={() => setDialogOpen(true)}>新建学期</Button></div>} />
+    <div className={styles.toolbar}>
+      <label><Search size={15}/><input type="search" aria-label="搜索学期" value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索学期或日期"/></label>
+      <span>共 {rows.length} 个学期</span>
+    </div>
     {semesters.length === 0
       ? <EmptyState title="暂无学期" description="新建学期后即可开始管理课次。" action={<Button onClick={() => setDialogOpen(true)}>新建第一个学期</Button>} />
-      : <div className="semester-list">{semesters.map((semester) => <button type="button" key={semester.id} onClick={() => router.push(`/semesters/${semester.id}`)}><span><strong>{semester.name}</strong><small>{semester.startDate} → {semester.endDate}</small></span><span><strong>{semester.sessionCount}</strong><small>课次</small></span></button>)}</div>}
+      : !rows.length ? <EmptyState title="未找到匹配学期" /> :
+      <div className={styles.list}>
+        <div className={styles.listHeader}><span>学期</span><span>教学周期</span><span>授课次数</span><span>研究</span></div>
+        {rows.map(item=><div key={item.id} className={styles.term}>
+          <Link href={"/semesters/"+encodeURIComponent(item.id)}><CalendarRange size={16}/>{item.name}</Link>
+          <span>{item.startDate} — {item.endDate}</span><b>{item.sessionCount} 课次</b>
+          <Link href={"/dashboard/classes?"+new URLSearchParams({semesterId:item.id})}>班级<ArrowUpRight size={13}/></Link>
+        </div>)}
+      </div>}
     <SemesterDialog open={dialogOpen} onClose={() => setDialogOpen(false)} onSaved={(semester) => setSemesters((current) => [semester as Semester, ...current])} />
     <Dialog open={recycleOpen} title="回收站" onClose={() => setRecycleOpen(false)}>
       <div className="dialog-form">
@@ -82,5 +98,5 @@ export default function SemestersWorkspace() {
         <div className="dialog-form__actions"><Button variant="secondary" onClick={() => setRecycleOpen(false)}>关闭</Button></div>
       </div>
     </Dialog>
-  </main>;
+  </div>;
 }

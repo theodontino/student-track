@@ -78,6 +78,19 @@ const date = (iso: string) => new Date(iso).toLocaleString("zh-CN");
 const read = (form: FormData, key: string) => String(form.get(key) ?? "").trim();
 const instant = (form: FormData, key: string) => new Date(read(form, key)).toISOString();
 
+const fieldLabels: Record<string,string> = {
+  title:"标题",summary:"摘要",studentId:"学生编号",name:"姓名",reason:"依据",revision:"版本",student:"学生",plan:"计划",displayName:"名称",
+  recipient:"接收方",recipientKind:"接收方类型",content:"正文",text:"内容",finalText:"正式正文",teacherText:"教师正文",itemRevision:"正文版本",
+  payload:"操作详情",items:"项目",classId:"班级编号",semesterId:"学期编号",sessionId:"课次编号",status:"状态",hash:"内容摘要",finalTextHash:"正文摘要",
+  deliveryEvidenceRef:"履约凭据",deliveredAt:"交付时间",balance:"余额",clear:"清算",action:"操作",result:"结果",error:"异常",itemId:"项目编号",
+};
+function decode(raw:string){try{return JSON.parse(raw)}catch{return raw}}
+function ReviewValue({value}:{value:unknown}) {
+  if(Array.isArray(value))return <ol className="domain-review">{value.map((item,i)=><li key={i}><ReviewValue value={item}/></li>)}</ol>;
+  if(value && typeof value==="object")return <dl className="domain-review">{Object.entries(value).map(([key,v])=><div key={key}><dt>{fieldLabels[key]??key}</dt><dd><ReviewValue value={v}/></dd></div>)}</dl>;
+  return <span>{value==null?"未提供":typeof value==="boolean"?(value?"是":"否"):String(value)}</span>;
+}
+
 function Confirmation({ pending, close, submit }: {
   pending: Pending; close: () => void; submit: (secret: string) => void;
 }) {
@@ -98,7 +111,7 @@ function Confirmation({ pending, close, submit }: {
         submit(secret);
       }}>
         <h3 className="font-semibold">{pending.label}</h3>
-        {pending.review !== undefined && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(pending.review,null,2)}</pre>}
+        {pending.review !== undefined && <ReviewValue value={pending.review}/>}
         <details><summary>核对本次操作参数</summary>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(pending.body, null, 2)}</pre>
         </details>
@@ -192,7 +205,9 @@ function Commitments({ ledger, studentId, stage }: { ledger: Ledger; studentId: 
   );
 }
 
-export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Scope) {
+export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId, view }: Scope & {view:string}) {
+  const shared=view==="operations"||view==="queue";
+  const needAssessment=view==="lab"||view==="evidence";
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [assessments, setAssessments] = useState<AssessmentData | null>(null);
   const [batches, setBatches] = useState<Batch[] | null>(null);
@@ -206,17 +221,17 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
   const scopeKey = JSON.stringify([semesterId, studentId]);
   useEffect(() => {
     let live = true;
-    if (!semesterId || !studentId) return;
+    if (!shared && (!semesterId || !classId)) return;
     const query = new URLSearchParams({ semesterId, studentId });
     Promise.allSettled([
-      requestJson<Ledger>("/api/b4/ledgers?" + query),
-      requestJson<AssessmentData>("/api/b4/assessments?" + query),
-      requestJson<{ batches: Batch[] } & NonNullable<typeof health>>("/api/b4/approvals"),
+      view==="service"?requestJson<Ledger>("/api/b4/ledgers?" + query):null,
+      needAssessment?requestJson<AssessmentData>("/api/b4/assessments?" + query):null,
+      shared?requestJson<{ batches: Batch[] } & NonNullable<typeof health>>("/api/b4/approvals"):null,
     ]).then(([l,a,b]) => {
       if (!live) return;
       setLedger(l.status === "fulfilled" ? l.value : null);
       setAssessments(a.status === "fulfilled" ? a.value : null);
-      setBatches(b.status === "fulfilled" ? b.value.batches : null);
+      setBatches(b.status === "fulfilled" ? b.value?.batches??null : null);
       setFailedPanels([
         ...(l.status === "rejected" ? ["账本"] : []),
         ...(a.status === "rejected" ? ["评价"] : []),
@@ -226,7 +241,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
       setHealth(b.status === "fulfilled" ? b.value : null);
     });
     return () => { live = false; };
-  }, [semesterId, studentId, refresh, scopeKey]);
+  }, [semesterId, studentId, classId,refresh, scopeKey,view,needAssessment,shared]);
 
   const stage: PostAction = (endpoint, body, label, review) => {
     if (!busy && loadedScope === scopeKey) setPending({ endpoint, body, label, review });
@@ -248,13 +263,14 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
       setMessage(err instanceof Error ? err.message : "操作未完成");
     } finally { setBusy(false); }
   }
-  if (!studentId || !semesterId) return <p className="text-xs">请选择学生以查看正式账本。</p>;
+  if(!shared && (!classId || !semesterId)) return <p>请选择班级。</p>;
   return <div className="space-y-3" data-testid="b5-ledger-approval-panels">
     <p role="status" className="text-xs">{message}</p>
     {failedPanels.length > 0 && <p role="alert" className="text-sm">
       {failedPanels.join("、")}读取失败。<button className="underline" onClick={()=>setRefresh(n=>n+1)}>重新读取业务数据</button>
     </p>}
-    {loadedScope === scopeKey && <div className="grid gap-3 md:grid-cols-2">
+    {loadedScope !== scopeKey && <p role="status">正在加载…</p>}
+    {loadedScope === scopeKey && <div className="domain-stack">
       {ledger && <><section className={panel} id="b5-credit">
         <h3 className="text-sm font-semibold">Credit 与元素分正式账本</h3>
         <p>当前 Credit：{ledger.credit.current?.toFixed(1) ?? "未知"} · 逾期欠账：{ledger.credit.overdueDebt ?? "未知"} · 按时履约率：{ledger.credit.onTimeRate === null ? "未知" : (100 * ledger.credit.onTimeRate).toFixed(0) + "%"}</p>
@@ -280,7 +296,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
         </details>
       </section>
       <Commitments ledger={ledger} studentId={studentId} stage={stage}/></>}
-      {assessments && <section className={panel}>
+      {assessments && view==="evidence" && <section className={panel}>
         <h3 className="text-sm font-semibold">正式六维评价</h3>
         <p>规则版本：{assessments?.effective.ruleVersion ?? "未启用"}</p>
         {assessments?.effective.dimensions.map(d => <p key={d.key}>{d.label}：{displayDimensionScore(d)} · {states[d.status] ?? d.status}{d.explanation && <span className="block opacity-75">{d.explanation}</span>}</p>)}
@@ -309,25 +325,25 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
           </form>}
         </details>)}
       </section>}
-      {assessments && <B5ConfirmedEvidencePanel experiments={assessments.experiments} facts={assessments.evidence} rules={assessments.rules}
+      {assessments && <B5ConfirmedEvidencePanel view={view} experiments={assessments.experiments} facts={assessments.evidence} rules={assessments.rules}
         activeVersion={assessments.effective.ruleVersion} semesterId={semesterId} studentId={studentId} classId={classId} stage={stage}/>}
-      <B5BusinessPanels key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} stage={stage} refresh={refresh}/>
-      <section className={panel} id="rc-operations">
+      {["policy","overview","renewal","relationships","interventions"].includes(view)&&<B5BusinessPanels view={view} key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} stage={stage} refresh={refresh}/>}
+      {view==="operations"&&<section className={panel} id="rc-operations">
         <h3 className="font-semibold text-sm">运行与授权</h3>
         <p>教师凭据 {health?.teacherConfigured?"已配置":"未配置，正式写入关闭"} · 自动清算 {health?.scheduler?"已启动，仍需教师授权计划":"未启用，授权计划不会自动执行"} · 模型用量及订阅费用未知</p>
         <a className="underline" href="/system/integrations">连接与设备</a> · <a className="underline" href="/system/configuration">模型与配置</a>
         <details><summary>最近操作轨迹 · 输入输出仅显示摘要</summary>
           {health?.traces.map(t=>{const detail=JSON.parse(t.detail);return <details key={t.id} className="border-t py-1"><summary>{new Date(t.createdAt).toLocaleString()} · {detail.operation} · {detail.stage} · {detail.elapsedMs} ms</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(detail,null,2)}</pre></details>;})}
         </details>
-      </section>
-      {ledger && <ElementResetPanel key={classId} classId={classId} stage={stage}/>}
-      {batches && <section className={panel} id="b5-approvals">
-        <h3 className="text-sm font-semibold">冻结教师审批批次与执行门禁</h3>
+      </section>}
+      {view==="reset" && <ElementResetPanel key={classId} classId={classId} stage={stage}/>}
+      {view==="queue"&&batches && <section className={panel} id="b5-approvals">
+        <h3 className="text-sm font-semibold">待审与执行记录</h3>
         {batches.length === 0 && <p>当前暂无冻结审批批次。</p>}
         {batches.map(b => <details className={row} key={b.id}>
           <summary>{b.title} · {states[b.status] ?? b.status} · {b.itemCount} 项</summary>
-          <p className="break-all">批次哈希：{b.batchHash}</p>
-          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all">{(() => { try { return JSON.stringify(JSON.parse(b.frozenItemsJson),null,2); } catch {return "冻结内容无法解析";} })()}</pre>
+          <small>批次凭据 · {b.batchHash.slice(0,12)}</small>
+          <ReviewValue value={decode(b.frozenItemsJson)}/>
           {b.requiresHumanSend && <p>外部发送必须由教师手动完成。</p>}
           {b.noSendOnly && <p>仅预填，不发送。</p>}
           {b.status === "frozen" && <div className="flex gap-2">
@@ -338,7 +354,7 @@ export function B5LedgerAndApprovalPanels({ semesterId, studentId, classId }: Sc
             {b.batchType==="scheduled_reset"?<span>已授权自动调度</span>:<button className={button} onClick={() => stage("approvals",{action:"execute",batchId:b.id,expectedBatchHash:b.batchHash,executionKey:"teacher:batch:"+b.id},"执行已批准批次",JSON.parse(b.frozenItemsJson))}>执行已批准批次</button>}
             <button className={button} onClick={() => stage("approvals",{action:"reject",batchId:b.id,expectedBatchHash:b.batchHash,reason:"教师撤回尚未执行的批准"},"撤回批准")}>撤回批准</button>
           </div>}
-          {b.executionResultJson && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all">{b.executionResultJson}</pre>}
+          {b.executionResultJson && <ReviewValue value={decode(b.executionResultJson)}/>}
         </details>)}
       </section>}
     </div>}

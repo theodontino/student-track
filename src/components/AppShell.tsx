@@ -1,6 +1,6 @@
 "use client";
 
-import { workspacePanel } from "@/features/b4-ui/workspace-links";
+
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -15,7 +15,7 @@ const icons = [LayoutDashboard, UsersRound, GraduationCap, Presentation, Library
 
 type Item = [string, string, ProductCapability?];
 const groups: { label: string; icon: string; items: Item[] }[] = [
-  { label: "首页", icon: "dashboard", items: [["收藏报表", "/"]] },
+  { label: "首页", icon: "dashboard", items: [["收藏报表", "/"], ["Agent 任务", "/tasks"], ["审批中心", "/approvals"]] },
   {
     label: "学生",
     icon: "students",
@@ -30,16 +30,18 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
     items: [
       ["班级仪表", "/dashboard/classes"],
       ["学期 / 课次", "/semesters"],
-      ["教学政策", "/b4-workspace#rc-policy"],
-      ["班级与课堂", "/b4-workspace#b5-class-overview"],
+      ["教学政策", "/classes?view=policy"],
+      ["班级与课堂", "/classes?view=overview"],
     ],
   },
   {
     label: "教学",
     icon: "report",
     items: [
-      ["教学工作台", "/b4-workspace"],
-      ["智能备课", "/b4-workspace#lesson-prep"],
+      ["教学安排", "/teaching"],
+      ["干预与落实", "/teaching?view=interventions"],
+      ["方法与 Skill", "/teaching?view=methods"],
+      ["智能备课", "/teaching?view=prep"],
       ["STEP 接收台", "/step-inbox"],
       ["课后工作台", "/feedback"],
       ["手动评分", "/quick-score"],
@@ -60,12 +62,9 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
     label: "客户",
     icon: "feedback",
     items: [
-      ["客户与续班", "/b4-workspace#b5-renewal"],
-      ["服务承诺", "/b4-workspace#b5-commitments"],
-      ["客户关系", "/b4-workspace#rc-relationship"],
-      ["反馈审核", "/b4-workspace#rc-feedback"],
-      ["反馈历史", "/history"],
-      ["企微家校", "/wecom", "wecomIntegration"],
+      ["服务与承诺", "/clients?view=service"],
+      ["客户关系", "/clients?view=relationships"],
+      ["续班经营", "/clients?view=renewal"],
     ],
   },
   {
@@ -73,7 +72,7 @@ const groups: { label: string; icon: string; items: Item[] }[] = [
     icon: "system",
     items: [
       ["系统中心", "/system/configuration"],
-      ["运行与授权", "/b4-workspace#rc-operations"],
+      ["规则实验室", "/system/rules"],
       ["数据导出", "/export"],
     ],
   },
@@ -108,17 +107,9 @@ function Frame({ children }: { children: ReactNode }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const { enabled } = useWeComAccess();
   const capabilities = getProductCapabilities();
-  const activePath =
-    path === "/b4-workspace"
-      ? ((
-          {
-            students: "/students",
-            classes: "/b4-workspace#b5-class-overview",
-            business: "/b4-workspace#b5-renewal",
-            approvals: "/b4-workspace#rc-operations",
-          } as Record<string, string>
-        )[scope?.panel ?? ""] ?? path)
-      : path;
+  const activePath = path === "/clients" || path === "/classes" || path === "/teaching"
+    ? path + (scope?.view ? "?view=" + scope.view : path === "/clients" ? "?view=service" : path === "/classes" ? "?view=overview" : "")
+    : ["/review","/wecom","/history"].includes(path) ? "/clients?view=relationships" : path;
   const active = groups
     .flatMap((g) => g.items)
     .filter(
@@ -170,34 +161,18 @@ function Frame({ children }: { children: ReactNode }) {
     };
   }, [mobile, menu, peek]);
   function target(href: string) {
-    const [url, hash] = href.split("#");
-    if (
-      !semesterId ||
-      ![
-        "/",
-        "/dashboard/students",
-        "/dashboard/classes",
-        "/students",
-        "/feedback",
-        "/questions",
-        "/questions/library",
-        "/quick-score",
-        "/daily-report",
-        "/b4-workspace",
-      ].includes(url)
-    )
-      return href;
-    const params = new URLSearchParams({ semesterId });
-    if (url === "/b4-workspace") {
-      params.set("panel", workspacePanel("#" + hash) ?? "teaching");
+    const [url, query] = href.split("?");
+    if (!semesterId || url.startsWith("/system") || ["/approvals","/export","/semesters","/step-inbox","/diarize"].includes(url)) return href;
+    const params = new URLSearchParams(query);
+    params.set("semesterId",semesterId);
+    if (scope && ["/history","/feedback","/quick-score","/daily-report","/teaching","/clients","/classes","/tasks"].includes(url)) {
+      if (scope.classId) params.set("classId",scope.classId);
+      if (scope.className) params.set("class",scope.className);
+      if (scope.sessionCode) params.set("sessionCode",scope.sessionCode);
+      if (scope.sessionId) params.set("sessionId",scope.sessionId);
+      if (scope.studentId && ["/teaching","/clients","/tasks"].includes(url)) params.set("studentId",scope.studentId);
     }
-    if (scope && ["/feedback", "/quick-score", "/daily-report", "/b4-workspace"].includes(url)) {
-      if (scope.classId) params.set("classId", scope.classId);
-      if (scope.className) params.set("class", scope.className);
-      if (scope.sessionCode) params.set("sessionCode", scope.sessionCode);
-      if (scope.studentId && url === "/b4-workspace") params.set("studentId", scope.studentId);
-    }
-    return url + "?" + params + (hash ? "#" + hash : "");
+    return url+"?"+params;
   }
   function links(items: Item[]) {
     return items.map(([label, url, cap]) => {
@@ -208,10 +183,6 @@ function Frame({ children }: { children: ReactNode }) {
             {label} <small>Full 版功能</small>
           </span>
         );
-      // Re-entering a cached workspace can restore the previous panel and append a second hash.
-      // Same-page switches still use the workspace handler to preserve active forms.
-      if (url.startsWith("/b4-workspace#") && path !== "/b4-workspace")
-        return <a key={url} href={target(url)} onClick={dismiss}>{label}</a>;
       return (
         <Link
           key={url}
@@ -286,14 +257,9 @@ function Frame({ children }: { children: ReactNode }) {
       <nav ref={rail} className="command-rail" aria-label="主导航">
         {groups.map(({ label, items }, i) => { const Icon = icons[i]; return (
           <div className="command-group" key={label}>
-            {label === "首页" ? (
-              <Link href={target("/")} aria-current={path === "/" ? "page" : undefined} onClick={dismiss}>
-                <Icon aria-hidden />
-                {label}
-              </Link>
-            ) : (
               <button
                 type="button"
+                disabled={path === "/b4-workspace"}
                 aria-expanded={menu === label}
                 className={items.includes(active) ? "current" : ""}
                 onClick={() => setMenu(menu === label ? "" : label)}
@@ -301,11 +267,14 @@ function Frame({ children }: { children: ReactNode }) {
                 <Icon aria-hidden />
                 {label}
               </button>
-            )}
             {menu === label && (
               <div className="command-flyout">
                 <strong>{label}</strong>
                 {links(items)}
+                {label === "客户" && <div className="client-shortcuts">
+                  <small>常用操作</small>
+                  {links([["反馈历史","/history"],["企微家校","/wecom","wecomIntegration"]])}
+                </div>}
                 {label === "设置" && (
                   <a href="https://github.com/theodontino/student-track" target="_blank" rel="noreferrer">
                     源代码 · Apache-2.0

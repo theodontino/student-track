@@ -10,10 +10,20 @@ export async function GET(request: NextRequest) {
     const params = new URL(request.url).searchParams;
     const data = await getAlertDashboard({ semesterId: params.get("semesterId") ?? undefined });
     if (!data.semester || params.get("dimensions") !== "true") return NextResponse.json(data);
-    const ids = data.classOverview.map(row => row.classId).filter(id => id !== "__school__");
+    // Class research also covers groups without an assessed lesson.
+    const groups = await prisma.class.findMany({
+      where: { semesterId: data.semester.id, deletedAt: null, semester: { deletedAt: null } },
+      orderBy: { code: "asc" },
+      select: { id: true, code: true, name: true },
+    });
+    const ids = groups.map(group => group.id);
     const profiles = await readClassProfiles(prisma, data.semester.id, ids).catch(() => null);
     return NextResponse.json({
       ...data,
+      classProfiles: groups.map(group => ({
+        classId: group.id, name: group.name || group.code,
+        profile: profiles?.get(group.id) ?? null,
+      })),
       classOverview: data.classOverview.map(row => ({ ...row, profile: profiles?.get(row.classId) ?? null })),
     });
   } catch (error) {

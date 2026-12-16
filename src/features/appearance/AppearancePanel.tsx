@@ -1,5 +1,8 @@
 "use client";
 
+import {useState} from "react";
+import {useCommand} from "@/features/dashboard/CommandContext";
+import {requestJson} from "@/lib/api-client";
 import { PageHeader } from "@/components/ui";
 import { PALETTES, type PaletteId } from "./palettes";
 import { usePalette } from "./PaletteProvider";
@@ -12,6 +15,17 @@ const samples: Record<PaletteId, readonly string[]> = {
 };
 
 export default function AppearancePanel() {
+  const {workspaceState,reload}=useCommand();
+  const [busy,setBusy]=useState(false);
+  const [note,setNote]=useState("");
+  async function preference(value:string){
+    setBusy(true);
+    try{
+      await requestJson("/api/b4/workspace/state",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({action:"presentation",patch:{preference:value}})});
+      reload();setNote("已保存生成偏好");
+    }catch{setNote("未保存，请重试")}finally{setBusy(false)}
+  }
   const { palette, setPalette } = usePalette();
   return (
     <main className="appearance-workspace">
@@ -32,6 +46,15 @@ export default function AppearancePanel() {
           );
         })}
       </div>
+      <section className="generation-settings">
+        <h2>Agent 生成偏好</h2>
+        <p>影响助教建议展示的内容量。页面疏密仍由底栏控制，业务权限保持不变。</p>
+        <div>{[["minimal","最小","结论与必要的确认"],["auto","自动","按任务选择证据与图表"],["rich","丰富","展开更多分布、对照与依据"]].map(([key,label,detail])=>
+          <button key={key} disabled={busy||!workspaceState} aria-pressed={workspaceState?.presentation.preference===key} onClick={()=>preference(key)}>
+            <b>{label}</b><small>{detail}</small>
+          </button>)}</div>
+        <p role="status">{note}</p>
+      </section>
     </main>
   );
 }

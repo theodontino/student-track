@@ -113,7 +113,7 @@
 | `/api/students/[id]/enrollment` | `PATCH` |
 | `/api/students/[id]/history` | `GET` |
 | `/api/students/[id]/photos/[photoId]/review` | `POST` |
-| `/api/students/[id]/photos` | `GET` |
+| `/api/students/[id]/photos` | `GET`, `POST` |
 | `/api/students/[id]/profile-analytics` | `GET`, `POST` |
 | `/api/students/[id]` | `DELETE`, `GET`, `PUT` |
 | `/api/students/[id]/status` | `PATCH` |
@@ -124,6 +124,7 @@
 | `/api/system/llm-cache` | `DELETE`, `GET` |
 | `/api/system/local-tools` | `GET` |
 | `/api/system/logs` | `GET` |
+| `/api/tasks` | `GET` |
 | `/api/teacher-observations/[id]` | `PATCH` |
 | `/api/teacher-observations` | `GET` |
 | `/api/teacher-tasks` | `GET` |

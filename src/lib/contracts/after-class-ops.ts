@@ -23,6 +23,7 @@ export const afterClassOps = [
     stage: z.enum(["generated", "delivered", "answered"]), reference: id }),
   z.object({ operation: z.literal("save_checkpoint"), jobId: id, requestKey: id, expectedRevision: z.int().nonnegative(),
     snapshot: z.object({
+      panels: z.array(z.enum(["guidance","products","observations","feedback","next"])).max(5).optional(),
       goal: text, studentIds: ids, sessionIds: ids, planIds: ids,
       results: z.array(z.object({ ref: id, version: id,
         kind: z.enum(["feedback_item", "recording", "commitment", "reward", "response", "external"]).optional(),

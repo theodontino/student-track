@@ -226,10 +226,12 @@ export default function QuestionsWorkspace({ initialQuery }: { initialQuery: str
     }
   }
 
-  async function handleCopySelection() {
+  async function handleCopySelection(asTask = false) {
     if (!selectionResult) return;
     try {
-      await navigator.clipboard.writeText(selectionResult.selectionId);
+      await navigator.clipboard.writeText(asTask
+        ? "请读取 ST 选区 " + selectionResult.selectionId + "，核对授权、口径与版本，仅分析所选学生和题目。区分知识缺口与提示依赖，给出有证据的下一讲候选练习。不修改正式记录。"
+        : selectionResult.selectionId);
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } catch {
@@ -292,9 +294,12 @@ export default function QuestionsWorkspace({ initialQuery }: { initialQuery: str
                 可直接复制并贴给外部 Agent（如 Claude / Codex / OpenClaw）结合当前筛选条件与口径继续讨论。
               </span>
             </div>
-            <Button variant="secondary" uiSize="sm" onClick={handleCopySelection}>
-              {copied ? "已复制" : "复制引用"}
+            <Button variant="secondary" uiSize="sm" onClick={()=>handleCopySelection()}>
+              复制引用
             </Button>
+            <Button uiSize="sm" onClick={()=>handleCopySelection(true)}>复制分析任务</Button>
+            {copied && <span role="status">已复制</span>}
+            <a href={"/teaching?"+new URLSearchParams({view:"prep",selectionId:selectionResult.selectionId,...(semesterId?{semesterId}:{}),...(classId?{classId}:{})})}>用于备课 ↗</a>
           </div>
         </StatusBanner>
       )}

@@ -1,0 +1,34 @@
+.system-center.st-settings{display:grid;width:100%;grid-template-columns:165px minmax(0,1fr);gap:24px;align-items:start}
+.st-settings>aside{position:sticky;top:0;background:var(--st-panel);border-radius:9px;border:1px solid var(--st-line);padding:9px}
+.st-settings>aside h1{font-size:16px;display:flex;align-items:center;gap:7px;margin:8px 8px 18px}
+.st-settings>aside svg{color:var(--st-accent);flex:none}
+.st-settings .system-nav{display:grid;margin:0;gap:2px;border:0;padding:0}
+.st-settings .system-nav a{padding:9px 10px;display:flex;align-items:center;gap:9px;font-weight:500;font-size:13px}
+.st-settings .system-nav a:not([aria-current]) svg{color:var(--st-muted)}
+.st-settings .system-nav a[aria-current]{background:var(--st-tint);color:var(--st-accent)}
+.settings-body,.settings-body main,.settings-body section{min-width:0;max-width:100%}
+.settings-body .system-configuration-grid{display:grid;grid-template-columns:minmax(160px,26%) minmax(0,1fr);gap:12px}
+.settings-body .ui-section{border:1px solid var(--st-line);background:var(--st-panel);box-shadow:none;border-radius:8px}
+.settings-body .ui-section__header{padding:12px 15px}
+.settings-body .ui-section__header h2{font-size:14px}
+.settings-body .ui-section__header p{font-size:12px}
+.settings-body .llm-profile-list button{box-shadow:none;border-radius:6px}
+.settings-body .system-maintenance-workspace{display:grid;gap:12px}
+.settings-body .system-backup-action{padding:12px}
+.settings-body .system-about-hero{background:var(--st-panel);padding:20px;color:var(--st-text);box-shadow:none}
+.settings-body :is(.system-log-table-wrap,.system-license-table){overflow:auto}
+.settings-body pre{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:1250px){
+.system-center.st-settings{grid-template-columns:minmax(0,1fr);gap:14px}
+.st-settings>aside{position:static}
+.st-settings .system-nav{display:flex;overflow:auto;flex-wrap:nowrap;white-space:nowrap}
+.st-settings>aside h1{margin:4px 10px}
+}
+@media(max-width:760px){.settings-body .system-configuration-grid{grid-template-columns:minmax(0,1fr)}}
+.generation-settings {margin-top:20px;font-size:13px}
+.generation-settings h2{font-weight:650;font-size:16px}
+.generation-settings p{color:var(--st-muted);margin:6px 0 14px}
+.generation-settings>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px}
+.generation-settings button{display:grid;gap:5px;background:var(--st-panel);padding:14px;border:1px solid var(--st-line);border-radius:8px;text-align:left}
+.generation-settings button[aria-pressed=true]{color:var(--st-accent);background:var(--st-tint);border-color:currentColor}
+.generation-settings small{color:var(--st-muted);font-size:12px}

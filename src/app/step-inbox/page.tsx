@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkContext } from "@/features/feedback/WorkContext";
+
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 
@@ -584,11 +586,12 @@ export default function StepInboxPage() {
   const connected = usbStatus?.connected ?? false;
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="step-inbox st-workspace-tool">
+    <WorkContext mode="inbox" scopeOverride={{}}/>
       {/* Page header */}
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+        <div className="py-3">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900">
             STEP 课次接收台
           </h1>
           <p className="mt-1 text-sm text-slate-500 leading-relaxed">
@@ -597,7 +600,7 @@ export default function StepInboxPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
+      <main className="space-y-3">
         {/* ─── USB Status Card ─── */}
         <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">

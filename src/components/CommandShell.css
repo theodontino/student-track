@@ -208,41 +208,6 @@
 .command-finder section a:hover {
   color: var(--color-brand-600);
 }
-.command-workspace nav[aria-label="工作台分区"] {
-  border-bottom: 1px solid var(--color-border);
-  padding: 4px 0;
-  gap: 4px;
-}
-.command-workspace nav[aria-label="工作台分区"] button {
-  border: 0;
-  border-radius: 4px;
-  padding: 8px 14px;
-}
-.command-workspace nav[aria-label="工作台分区"] [aria-current="page"] {
-  background: #243d58;
-  color: #b7dcff;
-}
-.command-workspace[data-panel="students"]
-  [data-testid="b5-ledger-approval-panels"]
-  > .grid
-  > :is(#rc-operations, #rc-policy, #rc-feedback, #b5-renewal, #b5-commitments, #b5-class-overview, #b5-approvals, #b5-reset),
-.command-workspace[data-panel="classes"]
-  [data-testid="b5-ledger-approval-panels"]
-  > .grid
-  > section:not(#b5-class-overview, #rc-policy),
-.command-workspace[data-panel="business"]
-  [data-testid="b5-ledger-approval-panels"]
-  > .grid
-  > section:not(#rc-feedback, #b5-student-work, #b5-renewal, #b5-commitments, #b5-credit),
-.command-workspace[data-panel="approvals"]
-  [data-testid="b5-ledger-approval-panels"]
-  > .grid
-  > section:not(#rc-operations, #b5-approvals, #b5-reset) {
-  display: none;
-}
-.command-workspace[data-panel="classes"] #b5-class-overview {
-  grid-column: 1/-1;
-}
 .st-sample {border:1px solid var(--st-line);border-radius:5px;color:var(--st-gold);padding:3px 6px;font-size:11px}
 
 @media(max-width:1340px) {
@@ -254,3 +219,29 @@
  .command-flags button svg {display:none}
  .command-term select {max-width:92px}
 }
+
+.command-shell {
+ --color-canvas:var(--st-bg);--color-surface:var(--st-panel);--color-glass:var(--st-panel);
+ --color-surface-subtle:var(--st-raised);--color-surface-hover:var(--st-tint);
+ --color-ink:var(--st-text);--color-ink-soft:var(--st-text);--color-muted:var(--st-muted);--color-subtle:var(--st-muted);
+ --color-border:var(--st-line);--color-brand-50:var(--st-tint);--color-brand-700:var(--st-accent);
+ --radius-lg:9px;--radius-md:7px;--radius-sm:5px;
+}
+.command-shell .ui-section,.command-shell .ui-metric {box-shadow:none;border-radius:8px;background:var(--st-panel)}
+.command-shell .ui-section__header h2 {font-size:15px}
+.command-shell .ui-section__header {padding:14px 16px}
+.command-shell .ui-btn {box-shadow:none;font-size:13px}
+.command-shell .ui-page-header h1 {font-size:22px}
+.command-shell .ui-field {border-radius:6px;font-size:13px}
+.command-shell .export-workspace{max-width:880px;margin:auto}
+.export-range {display:flex;gap:8px;margin-block:16px}
+.export-range button{border:1px solid var(--st-line);border-radius:6px;padding:6px 14px;font-size:13px;background:var(--st-panel)}
+.export-range button:hover{color:var(--st-accent)}
+.command-shell .export-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:18px;gap:16px}
+.command-shell .export-form > :nth-child(n+3){grid-column:1/-1}
+.command-shell .export-sheet-list ol{display:flex;gap:10px;flex-wrap:wrap;list-style:none;margin:10px 0;padding:0}
+.export-sheet-list li{padding:6px 9px;border-radius:5px;background:var(--st-raised)}
+.command-shell .command-bottom>a:first-child{color:var(--st-violet)!important;background:color-mix(in srgb,var(--st-violet) 13%,transparent)}
+@media(max-width:570px){.command-shell .export-form{grid-template-columns:minmax(0,1fr)}}
+.client-shortcuts{display:grid;border-top:1px solid var(--st-line);margin-top:6px;padding-top:6px}.client-shortcuts small{color:var(--st-muted);padding:4px 10px}
+.command-flyout .client-shortcuts{display:grid;gap:16px}.task-desk progress{accent-color:var(--st-accent)}

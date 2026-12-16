@@ -49,6 +49,7 @@ type PreviewResponse = {
         questionId: string;
         versionId: string;
         role: string;
+        instruction: string;
         minutes: number;
         lock: "none" | "question" | "module";
       }>;
@@ -61,14 +62,15 @@ type PreviewResponse = {
 export function B4LessonPrepSlice({
   semesterId,
   sessions,
-  selectionSnapshots,
+  selectionSnapshots, initialSession, initialSelection,
 }: {
+  initialSession?:string|null; initialSelection?:string|null;
   semesterId?: string;
   sessions: readonly LessonPrepSessionOption[];
   selectionSnapshots: readonly SelectionSnapshotOption[];
 }) {
-  const [sessionId, setSessionId] = useState(sessions[0]?.id ?? "");
-  const [snapshotId, setSnapshotId] = useState(selectionSnapshots[0]?.id ?? "");
+  const [sessionId, setSessionId] = useState(sessions.find(s=>s.id===initialSession)?.id ?? sessions[0]?.id ?? "");
+  const [snapshotId, setSnapshotId] = useState(selectionSnapshots.find(s=>s.id===initialSelection)?.id ?? "");
   const [minutes, setMinutes] = useState(120);
   const [walkMinutes, setWalkMinutes] = useState(20);
   const [lessonMode, setLessonMode] = useState<"sync" | "preview">("sync");
@@ -86,12 +88,20 @@ export function B4LessonPrepSlice({
   const edits = lockDraft.scope === scopeKey ? Object.entries(lockDraft.edits).map(([n,change]) => ({number:Number(n),...change})) : [];
   const inputKey = JSON.stringify([scopeKey, edits]);
   const [resultKey, setResultKey] = useState("");
+  const [previewScope,setPreviewScope]=useState("");
+  const changes=lockDraft.scope===scopeKey?lockDraft.edits:{};
+  function changeSlot(number:number,edit:typeof changes[number]) {
+    setConfirmation("");
+    setLockDraft({scope:scopeKey,edits:{...changes,[number]:{...changes[number],...edit}}});
+  }
+  const allocated=result?.preview.lesson.activities.reduce((total,a)=>total+(changes[a.number]?.minutes??a.minutes),0)??0;
+
 
   async function runPreview() {
     if (!selectedSessionId) return;
     setLoading(true);
     setError("");
-    setResult(null);
+    setConfirmation("");
     try {
       const data = await requestJson<PreviewResponse>("/api/b4/lesson-prep/preview", {
         method: "POST",
@@ -108,6 +118,7 @@ export function B4LessonPrepSlice({
       setResult(data);
       setSavedRevision(data.preview.revision);
       setResultKey(inputKey);
+      setPreviewScope(scopeKey);
     } catch (err) {
       setError(err instanceof Error ? err.message : "生成备课预览失败");
     } finally {
@@ -116,12 +127,12 @@ export function B4LessonPrepSlice({
   }
 
   return (
-    <section aria-label="智能备课纵向预览" className="space-y-3 rounded border border-[var(--color-border)] p-4">
+    <section aria-label="智能备课" className="space-y-3 rounded border border-[var(--color-border)] p-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-base font-semibold">智能备课纵切预览（只读）</h3>
+          <h3 className="text-base font-semibold">课程设计</h3>
           <p className="text-xs opacity-75">
-            复用 plan_lesson(preview)、版本锁定与先备门禁；保存或导出须经教师确认，不自动写入教案。
+            调整时间与选题，核对先备条件，再确认保存或导出。
           </p>
         </div>
         <button
@@ -214,8 +225,27 @@ export function B4LessonPrepSlice({
         </div>
       )}
 
-      {result && resultKey !== inputKey && <p className="text-xs">备课条件或锁定已变化，请重新预览后保存。</p>}
-      {result && resultKey === inputKey && (
+      {(!result || previewScope !== scopeKey) && <section className="prep-budget">
+        <div className="domain-row"><strong>课堂时间预算</strong><span>{minutes} 分钟</span>
+          {[45,60,90,120].map(value=><button key={value} disabled={loading} aria-pressed={minutes===value}
+            onClick={()=>{setConfirmation("");setMinutes(value);setWalkMinutes(Math.min(walkMinutes,value));}}>{value} 分</button>)}
+        </div>
+        {minutes>0 && walkMinutes>=0 && walkMinutes<=minutes ? <>
+          <div className="prep-strip"><i style={{flex:minutes-walkMinutes}}/><i style={{flex:walkMinutes}}/></div>
+          <div className="domain-row"><b>讲练 {minutes-walkMinutes} 分钟</b><span>巡堂 {walkMinutes} 分钟</span></div>
+        </> : <p role="alert">请检查总时长与巡堂时间。</p>}
+        <div className="domain-row"><h3>候选来源</h3>
+          <a href={"/questions?"+new URLSearchParams({semesterId:semesterId??"",sessionId:selectedSessionId})}>选择作答证据 ↗</a>
+          <a href={"/questions/library?"+new URLSearchParams({semesterId:semesterId??"",sessionId:selectedSessionId})}>浏览题库 ↗</a>
+        </div>
+        {selectionSnapshots.length ? <div className="prep-sources">{selectionSnapshots.slice(0,6).map((snapshot,i)=>
+          <button key={snapshot.id} disabled={loading} aria-pressed={snapshot.id===selectedSnapshotId}
+            onClick={()=>{setConfirmation("");setSnapshotId(snapshot.id===selectedSnapshotId?"":snapshot.id);}}>
+            选区 {i+1} · {snapshot.studentCount} 人 × {snapshot.questionCount} 题
+          </button>)}</div> : <p>尚无可选快照，可以直接预览，或先在作答矩阵圈选证据。</p>}
+      </section>}
+      {result && resultKey !== inputKey && <p role="status">草稿已变更，请重新预览后保存。<button onClick={()=>setLockDraft({scope:scopeKey,edits:{}})}>清除调整</button></p>}
+      {result && previewScope === scopeKey && (
         <div data-testid="b4-lesson-prep-result" className="space-y-2 rounded border border-[var(--color-border)] p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <strong>
@@ -223,7 +253,7 @@ export function B4LessonPrepSlice({
               （合计 {result.preview.totalMinutes} 分钟）
             </strong>
             <span>
-              交付门禁：{result.preview.lesson.activities.length === 0 ? "无可用题目，暂不可交付" : result.preview.deliverable ? "可进入教师审核保存" : "先备范围未确认，暂不可正式交付"}
+              当前预览 · {result.preview.lesson.activities.length === 0 ? "无可用题目，暂不可交付" : result.preview.deliverable ? "可进入教师审核保存" : "先备范围未确认，暂不可正式交付"}
             </span>
           </div>
 
@@ -244,30 +274,31 @@ export function B4LessonPrepSlice({
             <p className="opacity-75">当前条件未命中符合核验与排除约束的可用题目（缺口 {result.preview.shortfall} 题）。</p>
           ) : (
             <ul className="space-y-1">
+              <li className="domain-row"><strong>讲练安排 · {allocated} 分钟</strong>
+                <span>与预览差 {allocated-result.preview.lesson.activities.reduce((sum,a)=>sum+a.minutes,0)} 分钟 · 重新预览后按未锁定模块调配</span></li>
               {result.preview.lesson.activities.map((a) => {
                 const isLocked = a.lock !== "none";
                 return (
                   <li key={`${a.number}-${a.questionId}`} className="flex flex-wrap items-center justify-between gap-2 border-t pt-1">
-                    <span>
-                      #{a.number} [{a.role}] 题 {a.questionId} · 版本 {a.versionId}
-                    </span>
-                    <span className="flex items-center gap-2">
+                    <div className="domain-activity">
+                      <strong>{a.number}　{a.role}</strong>
+                      <p>{a.instruction}</p>
+                      <details><summary>题目与版本</summary><p>{a.questionId} · {a.versionId}</p>
+                        <a href={"/questions?"+new URLSearchParams({semesterId:semesterId??"",questionId:a.questionId})}>查看作答与版本 ↗</a></details>
+                    </div>
+                    <span className="flex flex-wrap items-center gap-2">
                       {!isLocked&&<>
-                        <button type="button" onClick={()=>setLockDraft({scope:scopeKey,edits:{...(lockDraft.scope===scopeKey?lockDraft.edits:{}),[a.number]:{lock:"question"}}})}>锁定题目</button>
-                        <select aria-label={"替换第"+a.number+"题"} className="max-w-36" defaultValue="" onChange={e=>{
+                        <button type="button" onClick={()=>changeSlot(a.number,{lock:"question"})}>锁定题目</button>
+                        <select aria-label={"替换第"+a.number+"题"} className="max-w-36" value={result.preview.lesson.backupCandidates.findIndex(c=>c.versionId===changes[a.number]?.replacement?.versionId)} onChange={e=>{
                           const c=result.preview.lesson.backupCandidates[Number(e.target.value)];
-                          if(c&&e.target.value)setLockDraft({scope:scopeKey,edits:{...(lockDraft.scope===scopeKey?lockDraft.edits:{}),[a.number]:{replacement:{questionId:c.questionId,versionId:c.versionId}}}});
-                        }}><option value="">备选替换</option>{result.preview.lesson.backupCandidates.map((c,i)=><option key={c.versionId} value={i}>{c.questionId} · {c.triggerCondition}</option>)}</select>
+                          changeSlot(a.number,{replacement:c?{questionId:c.questionId,versionId:c.versionId}:undefined});
+                        }}><option value="-1">备选替换</option>{result.preview.lesson.backupCandidates.map((c,i)=><option key={c.versionId} value={i}>备选 {i+1} · {c.triggerCondition}</option>)}</select>
                       </>}
-                      <span>{a.minutes} 分钟 · 锁定={a.lock}</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setLockDraft({scope:scopeKey,edits:{...(lockDraft.scope===scopeKey?lockDraft.edits:{}),[a.number]:{lock:isLocked?"none":"module"}}})
-                        }
-                        className="rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[11px]"
-                      >
-                        {isLocked ? "取消锁定" : "锁定模块"}
+                      <label><input aria-label={"模块 "+a.number+" 时长"} style={{width:70}} type="number" min={1} max={240} disabled={a.lock==="module"}
+                        value={changes[a.number]?.minutes??a.minutes} onChange={e=>changeSlot(a.number,{minutes:e.target.valueAsNumber||undefined})}/> 分钟</label>
+                      <button type="button" aria-pressed={(changes[a.number]?.lock??a.lock)!=="none"}
+                        onClick={()=>changeSlot(a.number,{lock:(changes[a.number]?.lock??a.lock)==="none"?"module":"none"})}>
+                        {(changes[a.number]?.lock??a.lock)==="none"?"锁定模块":"取消锁定"}
                       </button>
                     </span>
                   </li>
@@ -276,6 +307,7 @@ export function B4LessonPrepSlice({
             </ul>
           )}
 
+          {resultKey===inputKey&&<>
           <label className="block text-xs">教师确认凭据（保存/导出时使用）
             <input type="password" autoComplete="off" value={confirmation}
               onChange={e => setConfirmation(e.target.value)} className="block rounded border px-2 py-1" />
@@ -409,6 +441,7 @@ export function B4LessonPrepSlice({
 
           {statusMessage && <p className="rounded bg-emerald-500/10 p-2 text-emerald-700">{statusMessage}</p>}
 
+          </>}
           <p className="opacity-75">
             备选池：{result.preview.lesson.backupCandidates.length} 题 · 版本过期槽位：{result.preview.lesson.staleSlots.length} 个 · 当前已保存修订：{savedRevision > 0 ? `r${savedRevision}` : "未保存"}
           </p>

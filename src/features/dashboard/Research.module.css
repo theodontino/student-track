@@ -1,0 +1,60 @@
+.research{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;color:var(--st-text);font-size:13px;font-variant-numeric:tabular-nums;container:study / inline-size}
+.heading,.board header,.board h2,.board nav,.heading label,.members,.members a{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.heading h1{font-size:22px;font-weight:650;letter-spacing:-.02em}
+.heading label{margin-left:auto;font-size:12px;color:var(--st-muted)}
+.heading select{width:auto;max-width:190px;font-size:13px;color:var(--st-text);background:var(--st-panel)}
+.research .heading a,.board a{color:var(--st-accent);font-size:12px;text-decoration:none}
+.board{min-width:0}
+.board h2{font-size:15px;font-weight:620;gap:6px}
+.board header{justify-content:space-between;gap:8px;padding:8px 0}
+.board header span,.board p,.board small,.board .unavailable{font-size:12px;color:var(--st-muted)}
+.comparison,.study{margin:12px 0 16px;background:var(--st-panel);border:1px solid var(--st-line);border-radius:8px;overflow:hidden}
+.board .comparison .row{display:grid;grid-template-columns:minmax(122px,1.8fr) repeat(6,minmax(0,1fr));align-items:center;gap:4px;padding:10px 8px;border:0;border-left:3px solid transparent;border-radius:0;background:var(--st-panel);box-shadow:none}
+.board .comparison .row+.row{border-top:1px solid var(--st-line)}
+.board .comparison .row[data-active=true]{border-left-color:var(--st-accent);background:var(--st-tint)}
+.name{display:grid;gap:3px;padding:0 4px;overflow-wrap:anywhere}
+.board .name button{text-align:left;font-weight:620;font-size:14px}
+.name span{font-size:11px;color:var(--st-gold)}
+.name [data-danger=true]{color:var(--st-red)}
+.unavailable{grid-column:span 6;text-align:center}
+.board .row .cell{position:relative;display:flex;align-items:flex-start;flex-direction:column;gap:4px;padding:6px 5px;border-radius:5px;overflow:hidden;--accent:var(--st-accent);color:var(--st-text)}
+.board .row .cell[data-group=lower]{--accent:var(--st-gold)}
+.board .row .cell:is(:hover,[aria-pressed=true]){background:var(--st-raised)}
+.board .cell span,.board .cell small{font-size:11px;color:var(--st-muted)}
+.board .cell small{display:block}
+.cell b{font-size:16px;color:var(--accent)}
+.cell i{height:3px;background:var(--accent);position:absolute;bottom:0;left:0}
+.study{display:grid;grid-template-columns:1fr 2fr;margin-bottom:6px;padding:16px;gap:14px}
+.stats{display:grid;gap:8px;color:var(--st-muted);font-size:12px}
+.stats span{display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap}
+.stats strong{font-size:25px;color:var(--st-accent)}
+.stats b{color:var(--st-text)}
+.bins{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:end}
+.bins button{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;color:var(--st-muted);font-size:11px;gap:5px;height:135px}
+.bins b{font-size:12px;color:var(--st-text)}
+.bins i{width:60%;min-height:1px;background:var(--st-blue);border-radius:4px 4px 0 0}
+.bins button:is(:hover,[aria-pressed=true]) i{background:var(--st-accent)}
+.members{margin-top:12px}
+.members a{background:var(--st-panel);border:1px solid var(--st-line);border-radius:5px;padding:6px 10px;gap:7px}
+.members b{color:var(--st-text)}
+.research :global(.dashboard-overview){min-width:0;gap:12px}
+.research :global(.dashboard-metrics){grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border:1px solid var(--st-line);border-radius:7px;overflow:hidden}
+.research :global(.dashboard-metrics .ui-metric){padding:9px 14px;border-radius:0;border:none;background:var(--st-panel);box-shadow:none}
+.research :global(.dashboard-metrics .ui-metric__value){font-size:21px}
+.research :global(.ui-card),.research :global(.dashboard-attention-column){border-radius:7px;box-shadow:none;border-color:var(--st-line);background:var(--st-panel)}
+.research :global(.dashboard-alert-row){padding:10px;gap:7px}
+@container study (max-width:740px){
+ .board .comparison .row{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .name,.unavailable{grid-column:1/-1}
+ .board .cell small{display:inline}
+ .study{grid-template-columns:1fr}
+ .stats{display:flex;justify-content:space-between;flex-wrap:wrap}
+ .heading label{margin-left:0}
+}
+@container study (max-width:470px){
+ .research :global(.dashboard-metrics .ui-metric){padding:7px}
+ .research :global(.dashboard-metrics .ui-metric__detail){display:none}
+ .stats span{display:grid}
+ .study{padding:10px}
+}
+.caption{font-size:12px;color:var(--st-muted);margin-top:3px}

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Activity, BookOpen, CircleCheck, ClipboardList, FileStack, Grid2X2, TrendingUp } from "lucide-react";
 import type { PaperCatalogSummary } from "@/lib/contracts/paper-catalog";
+import { CoverageMap } from "./CoverageMap";
 import { leafTag } from "./PaperCatalogControls";
 import styles from "./QuestionArea.module.css";
 
@@ -55,6 +56,8 @@ export default function PaperCatalogOverview({ summary, onSelect }: { summary?: 
     <section className={styles.assetSection}>
       <div className={styles.assetHeading}><h2><Grid2X2 size={16} aria-hidden="true" />知识 × 能力覆盖</h2><span className={styles.tag}>{summary.coverage.length} 个组合</span></div>
       {summary.coverage.length ? <>
+        <CoverageMap summary={summary} onSelect={onSelect}/>
+        <details><summary>按组合查看明细</summary>
         <table className={styles.assetTable}>
           <thead><tr><th scope="col">知识路径</th><th scope="col">能力标签</th><th scope="col">题量</th><th scope="col">已双重确认</th></tr></thead>
           <tbody>{summary.coverage.slice(0, limit).map((row) => <tr key={JSON.stringify([row.knowledge, row.capability])}>
@@ -62,7 +65,7 @@ export default function PaperCatalogOverview({ summary, onSelect }: { summary?: 
           </tr>)}</tbody>
         </table>
         {summary.coverage.length > limit && <button className={styles.quiet} type="button" onClick={() => setLimit((current) => current + 20)}>查看更多组合</button>}
-      </> : <div className={styles.empty}>暂无同时标注知识与能力的题目</div>}
+      </details></> : <div className={styles.empty}>暂无同时标注知识与能力的题目</div>}
       <p>按当前题目版本去重，已双重确认指两个标签都由教师确认。数据时间 {new Date(summary.asOf).toLocaleString("zh-CN")}。</p>
     </section>
   </>;

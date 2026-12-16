@@ -12,7 +12,8 @@ import CommunicationPreferencePanel from "./CommunicationPreferencePanel";
 import { useStudentDetailWorkspace } from "./useStudentDetailWorkspace";
 import { formatNumber, shortDate, StudentProfileResearch } from "./StudentProfileResearch";
 import { StudentLedger, StudentSchoolFacts } from "./StudentRelations";
-import { StudentResponseResearch } from "./StudentResponseResearch";
+import { StudentPhoto } from "./StudentPhoto";
+import { LearningPortrait, StudentResponseResearch } from "./StudentResponseResearch";
 import type { StudentPanel } from "./StudentsWorkspace";
 import type { StudentDetail, StudentListItem } from "./types";
 import styles from "./StudentPop.module.css";
@@ -23,6 +24,7 @@ interface Props {
   panel: StudentPanel;
   dimension: DimensionEntry["key"];
   chooseView: (panel: StudentPanel, dimension?: DimensionEntry["key"]) => void;
+  onActions: (student: StudentListItem) => void;
   onEdit: (student: StudentListItem) => void;
   onTransfer: (student: StudentListItem) => void;
   onStatus: (student: StudentListItem) => void;
@@ -38,7 +40,7 @@ const studentViews = [
 ] as const;
 
 export default function StudentDetailWorkspace({
-  id, semesterId, panel, dimension, chooseView, onEdit, onTransfer, onStatus, onDelete, busyStudent,
+  id, semesterId, panel, dimension, chooseView, onActions, onEdit, onTransfer, onStatus, onDelete, busyStudent,
 }: Props) {
   const workspace = useStudentDetailWorkspace(id, semesterId);
   const { student, loading, loadError, fetchStudent } = workspace;
@@ -51,7 +53,7 @@ export default function StudentDetailWorkspace({
   if (student.classId) scope.set("classId", student.classId);
   const matrixHref = student.classId && semesterId ? "/questions?" + scope.toString() : null;
   const formalAccess = student.rosterStatus && semesterId;
-  const formalHref = "/b4-workspace?" + scope + "&panel=students#rc-profile";
+  const formalHref = "/teaching?view=interventions&" + scope;
   const school = student.research?.school?.identities.find(row => {
     const today = student.research?.profile?.asOfMs ?? Date.now();
     const date = shortDate(today);
@@ -65,8 +67,8 @@ export default function StudentDetailWorkspace({
   return (
     <article className={styles.detail} aria-label={`${student.name}的学生档案`}>
       {loadError && <StatusBanner tone="danger">{loadError} <button onClick={() => void fetchStudent()}>重试</button></StatusBanner>}
-      <header className={styles.identity}>
-        <div className={styles.avatar} aria-hidden="true">{student.name[0]}</div>
+      <header className={styles.identity} onContextMenu={e=>{e.preventDefault();onActions(student)}}>
+        <StudentPhoto name={student.name} id={student.id} />
         <div className={styles.identityMain}>
           <div className={styles.studentTitle}><h2>{student.name}</h2>
             <span data-status={student.rosterStatus ?? "none"}>{student.rosterStatus === "ACTIVE" ? "在读" : student.rosterStatus === "INACTIVE" ? "非活跃" : "当前学期未入册"}</span>
@@ -76,6 +78,7 @@ export default function StudentDetailWorkspace({
           {student.labels.length > 0 && <div className={styles.labels}>{student.labels.map(label => <span key={label.id}>{label.name}</span>)}</div>}
         </div>
         <div className={styles.profileActions}>
+          <button type="button" className={styles.secondary} onClick={()=>onActions(student)}>委派</button>
           <button type="button" className={styles.secondary} onClick={() => onEdit(student)} disabled={!semesterId}><Pencil size={14} /> 编辑资料</button>
           <details className={styles.actionMenu}>
             <summary aria-label="更多学生操作" title="更多学生操作"><MoreHorizontal size={19} /></summary>
@@ -83,7 +86,7 @@ export default function StudentDetailWorkspace({
               {student.statusEffectiveAt && <small>状态生效 {shortDate(student.statusEffectiveAt)}</small>}
               {student.classId && <button onClick={() => onTransfer(student)}>转班</button>}
               {student.rosterStatus && <button disabled={busyStudent === id} onClick={() => onStatus(student)}>{student.rosterStatus === "ACTIVE" ? "设为非活跃" : "恢复在读"}</button>}
-              {formalAccess && <Link href={formalHref}>评价、观察与审批</Link>}
+              {formalAccess && <Link href={formalHref}>观察与干预</Link>}
               <button onClick={() => onDelete(student)} data-tone="negative">删除学生</button>
             </div>
           </details>
@@ -112,7 +115,10 @@ export default function StudentDetailWorkspace({
       {panel === "profile" && <div className={styles.overview}>
         <StudentProfileResearch student={student} dimension={dimension} onDimension={key => chooseView("profile", key)}
           onSchool={() => chooseView("school")} matrixHref={matrixHref} onRetry={() => void fetchStudent()} />
-        <StudentFacts student={student} chooseView={chooseView} matrixHref={matrixHref} />
+        <div className={styles.workspacePanels}>
+          {formalAccess && <LearningPortrait semesterId={semesterId} studentId={id} matrixHref={"/questions?"+scope} />}
+          <StudentFacts student={student} chooseView={chooseView} matrixHref={matrixHref} />
+        </div>
       </div>}
       {panel === "work" && <div className={styles.workspacePanels}>
         <div className={styles.workIntro}><div><h3>本学期学习证据</h3><p>课次与检查点保留原来的评分口径。逐题核对可查看初答、提示与改答。</p></div>
@@ -130,7 +136,10 @@ export default function StudentDetailWorkspace({
         <StudentTeachingMemory studentId={student.id} semesterId={semesterId || undefined} />
         <CommunicationPreferencePanel studentId={student.id} />
       </div>}
-      {panel === "school" && <StudentSchoolFacts student={student} onRetry={() => void fetchStudent()} />}
+      {panel === "school" && <>
+        {formalAccess && <Link className={styles.textLink} href={"/system/rules?view=evidence&"+scope}>登记校内考试 <ArrowUpRight size={14}/></Link>}
+        <StudentSchoolFacts student={student} onRetry={() => void fetchStudent()} />
+      </>}
       {(panel === "element" || panel === "credit") && <StudentLedger kind={panel} student={student} semesterId={semesterId} />}
       <span className={styles.scope}>{summary?.semester.name ?? "当前所选学期"}</span>
     </article>

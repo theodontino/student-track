@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import {StudentChanges, TeachingStatus, Weaknesses} from "./HomeResearch";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ArrowDownRight, ArrowUpRight, ArrowRight, ChartNoAxesCombined, ChartPie, Layers3, X, Maximize2 } from "lucide-react";
 import type { DashboardReports } from "@/services/b4-ui/dashboard-reports";
@@ -21,7 +22,7 @@ function matrix(semesterId: string, p: Point) {
   return "/questions?" + new URLSearchParams({semesterId, classId:p.classId, sessionId:p.id});
 }
 
-export function LiveBoard({data, semesterId}: {data:DashboardReports; semesterId:string}) {
+export function LiveBoard({data, semesterId, research = false}: {data:DashboardReports; semesterId:string; research?:boolean}) {
   const [filter, setFilter] = useState({ range: 8, excluded: [] as string[] });
   const { range, excluded } = filter;
   const storageKey = "st-trend:" + semesterId;
@@ -64,7 +65,9 @@ export function LiveBoard({data, semesterId}: {data:DashboardReports; semesterId
   const open = (i:number | null) => {setPart(i); detail.current?.showModal();};
   const currentPart = part === null ? null : breakdown[part];
   const focus = highlight !== null ? breakdown[highlight] : null;
-  return <div className={s.grid}>
+  const study=research && !!data.research;
+  return <div className={s.grid} data-study={study}>
+    {study && <StudentChanges data={data} semesterId={semesterId} points={points}/>}
     <section className={s.trend}>
       <header><h2><ChartNoAxesCombined/>班级独立作答趋势</h2>
         <div className={s.switcher}>{[4,8].map(v => <button key={v} aria-pressed={range===v} onClick={() => {updateFilter({range:v, excluded});}}>近 {v} 讲</button>)}</div>
@@ -124,6 +127,10 @@ export function LiveBoard({data, semesterId}: {data:DashboardReports; semesterId
       </div> : <div className={s.empty}>本学期尚无关联课次的已交作答 <Link href={"/questions?semesterId="+encodeURIComponent(semesterId)}>查看作答矩阵 →</Link></div>}
       <footer><span>独立正确 / 已交 · 按各班课次对齐</span><button onClick={()=>open(null)}>逐讲研究 <ArrowRight/></button></footer>
     </section>
+    {study ? <>
+      <Weaknesses data={data} semesterId={semesterId} points={points}/>
+      <TeachingStatus data={data} semesterId={semesterId}/>
+    </> : <>
     <section>
       <header><h2><ChartPie/>{showRenewal?"续班进度":"作答构成"}</h2>
         {current && complete && <div className={s.switcher}><button aria-pressed={!renewal} onClick={()=>setRenewal(false)}>作答</button><button aria-pressed={renewal} onClick={()=>setRenewal(true)}>续班</button></div>}
@@ -166,6 +173,7 @@ export function LiveBoard({data, semesterId}: {data:DashboardReports; semesterId
       </Link>)}</div> : <div className={s.empty}>暂无有效的能力标注</div>}
       <footer><span>已标注 {data.annotated} 题 · 教师核实 {data.verified} 题</span><Link href={href}>浏览选题 <ArrowRight/></Link></footer>
     </section>
+    </>}
     <dialog className={s.detail} ref={detail} aria-label="逐讲研究" onClick={e=>{if(e.target===detail.current)detail.current.close();}}>
       <article>
         <header><h2>{currentPart?.label??"逐讲研究"}</h2><button aria-label="关闭课次明细" onClick={()=>detail.current?.close()}><X/></button></header>

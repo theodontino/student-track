@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkContext } from "@/features/feedback/WorkContext";
+
 import { useState } from "react";
 import { Button, ConfirmDialog, EmptyState, StatusBanner } from "@/components/ui";
 import { CheckpointAssessmentDialog } from "@/features/courses/CheckpointAssessmentDialog";
@@ -15,7 +17,8 @@ export default function QuickScoreWorkspace() {
   const workspace = useQuickScorePage();
   const [assessmentOpen, setAssessmentOpen] = useState(false);
   return (
-    <main className="quick-score-workspace">
+    <main className="quick-score-workspace st-workspace-tool">
+    <WorkContext mode="score"/>
       <QuickScoreContextPanel workspace={workspace} />
       {workspace.selectedSession?.type === "CHECKPOINT" && <StatusBanner tone="info"><span>这是教学检查点，不要求考勤，也不进入课堂均分。考试可直接保存原始得分与满分。</span><Button onClick={() => setAssessmentOpen(true)} disabled={workspace.editingDisabled || workspace.changedCount > 0}>录入原始成绩</Button>{workspace.changedCount > 0 && <small>请先保存当前评分修改。</small>}</StatusBanner>}
       {assessmentOpen && workspace.selectedSession?.id && <CheckpointAssessmentDialog key={workspace.selectedSession.id} sessionId={workspace.selectedSession.id} onClose={() => setAssessmentOpen(false)} onSaved={async () => { await workspace.retryLoad(); }} />}

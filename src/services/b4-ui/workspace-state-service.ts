@@ -1,3 +1,4 @@
+import { checkpointIndex } from "./task-surface";
 import { z } from "zod";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { OUTLINER_GROUPS, packTabPlacements, type HomePlacement } from "@/lib/b4-ui/home-grid";
@@ -141,7 +142,8 @@ export async function saveOutlinerPreferences(
 }
 
 export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
-  const [approvals, commitments, tasks, workIds, savedViews] = await Promise.all([
+  const [jobs, approvals, commitments, tasks, workIds, savedViews] = await Promise.all([
+    checkpointIndex(db,limit),
     db.approvalBatch.findMany({
       where: { status: { in: ["frozen", "approved"] } },
       orderBy: { frozenAt: "desc" },
@@ -185,7 +187,7 @@ export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
     if(!enrollment)return [];
     return [{id:w.id,title:w.student.name+" · "+w.title,meta:({candidate:"未批准候选",planned:"待落实",in_progress:"落实中",awaiting_review:"待效果评估"} as Record<string,string>)[w.status]??w.status,
       dueAt:w.dueAt?.getTime()??null,manualBlocked:w.status==="candidate"||w.status==="awaiting_review",
-      href:"/b4-workspace?"+new URLSearchParams({semesterId:w.semesterId,classId:enrollment.classId,studentId:w.studentId})+"#b5-student-work"}];
+      href:"/teaching?view=interventions&"+new URLSearchParams({semesterId:w.semesterId,classId:enrollment.classId,studentId:w.studentId})+"#b5-student-work"}];
   });
   return {
     independent_interventions:independent,
@@ -213,7 +215,7 @@ export async function queryOutlinerLiveFeed(db: PrismaClient, limit = 10) {
       meta: `${v.reportKind} · ${v.viewMode}`,
     })),
     // Historical checkpoints are not authoritative live Agent task states.
-    agent_tasks: [] as Array<{id:string;title:string;meta:string}>,
+    agent_tasks: jobs,
   };
 }
 

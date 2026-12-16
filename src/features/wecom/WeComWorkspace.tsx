@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkContext } from "@/features/feedback/WorkContext";
+
 import Link from "next/link";
 import { useState } from "react";
 import { LoadingState, PageHeader, StatusBanner, Tabs } from "@/components/ui";
@@ -16,10 +18,11 @@ export default function WeComWorkspace() {
 
   if (!access.hydrated) return <LoadingState label="正在检查企微家校入口…" />;
 
-  return <main className="wecom-workspace">
+  return <main className="wecom-workspace st-workspace-tool">
+    <WorkContext mode="wecom" scopeOverride={{}}/>
     <PageHeader
       title="企微家校"
-      description="显式扫描 handoff 中转包，在 Student Track 内完成提取、课次匹配与教师复核。"
+      description="接收企微材料，核对学生和课次后再入库。"
       actions={<Link className="wecom-workspace__settings-link" href="/system/integrations#wecom-access">工具状态与使用须知</Link>}
     />
     {!access.enabled ? <>

@@ -1,3 +1,4 @@
+import { GET as photoPreview, POST as uploadPhoto } from "@/app/api/students/[id]/photos/route";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -270,6 +271,21 @@ describe("session recording archive", () => {
 });
 
 describe("student photo archive", () => {
+  it("imports a pending teacher candidate and limits previews to the matching student", async () => {
+    const bytes = await sharp({create:{width:20,height:16,channels:3,background:"blue"}}).png().toBuffer();
+    const params = Promise.resolve({id:fixture.student.id});
+    const url = "http://localhost/api/students/test/photos";
+    const response = await uploadPhoto(new Request(url,{method:"POST",body:new Uint8Array(bytes),headers:{
+      "content-length":String(bytes.length),"content-type":"application/octet-stream"
+    }}),{params});
+    const item = await response.json();
+    expect(item.status).toBe("pending");
+    expect(await getCurrentStudentAvatar(fixture.student.id)).toBeNull();
+    const preview = await photoPreview(new Request(url+"?avatar="+item.id),{params});
+    expect(preview.headers.get("content-type")).toBe("image/jpeg");
+    expect(preview.headers.get("cache-control")).toContain("no-store");
+    expect((await photoPreview(new Request(url+"?avatar="+item.id),{params:Promise.resolve({id:"test-missing"})})).status).toBe(404);
+  });
   it("keeps source versions, produces STEP avatars and changes current photo only after review", async () => {
     const firstBytes = await sharp({
       create: { width: 320, height: 200, channels: 3, background: { r: 20, g: 120, b: 220 } },

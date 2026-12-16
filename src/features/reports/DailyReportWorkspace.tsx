@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkContext } from "@/features/feedback/WorkContext";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import SemesterPicker from "@/components/SemesterPicker";
 import {
@@ -166,7 +168,7 @@ function FactsView({ bundle }: { bundle: TeachingSummaryBundle }) {
       </article>)}
     </div> : <StatusBanner tone="info">本范围没有普通课堂统计；如有检查点，其证据会在下方独立显示。</StatusBanner>}
     <CheckpointEvidenceSection sessions={checkpointSessions} />
-    <Section title="确定性待办" description="这里只陈述数据库中可以直接证明的缺漏，不由 AI 推断">
+    <Section title="确定性待办" description="这里列出有课堂记录佐证的缺漏">
       {facts.pendingItems.length === 0 ? <StatusBanner tone="success">本范围没有发现确定性待办。</StatusBanner> : <div className="grid gap-2">{facts.pendingItems.map((item, index) => <a href={item.href} key={`${item.sessionCode}-${item.type}-${index}`} className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"><span>{item.sessionCode} · {item.label}</span><Badge tone="warning">{item.count}</Badge></a>)}</div>}
     </Section>
   </div>;
@@ -292,7 +294,8 @@ export default function DailyReportWorkspace() {
     } : current);
   }
 
-  return <div className="mx-auto max-w-6xl space-y-5">
+  return <div className="teaching-summary st-workspace-tool">
+    <WorkContext mode="report" scopeOverride={view==="session"?{semesterId,sessionCode}:{semesterId,date}}/>
     <PageHeader
       title="教学总结"
       description="先查看可验证的课堂事实，再按需生成教师内部 AI 解读与家校沟通观察。"
@@ -336,6 +339,6 @@ export default function DailyReportWorkspace() {
       <Section title="家校沟通观察" description="教师内部待办；与现有警告、持续关注和考勤提醒完全隔离">
         <TeacherObservationsPanel items={bundle.observations} onStatusChange={updateObservation} />
       </Section>
-    </> : legacyReport ? <Section title="旧版班级日报" description="这是 v0.21.0 之前保存的兼容历史记录"><div className="whitespace-pre-wrap rounded-xl border border-blue-100 bg-blue-50 p-5 text-sm leading-7 text-gray-700">{legacyReport}</div></Section> : error ? <ErrorState message={error} action={<Button onClick={() => void load()}>重试</Button>} /> : <EmptyState title="请选择总结范围" description="选择课次，或切换到按日期查看当天全部班级。" />}
+    </> : legacyReport ? <Section title="旧版班级日报" description="使用当时留存的教学记录"><div className="whitespace-pre-wrap rounded-xl border border-blue-100 bg-blue-50 p-5 text-sm leading-7 text-gray-700">{legacyReport}</div></Section> : error ? <ErrorState message={error} action={<Button onClick={() => void load()}>重试</Button>} /> : <EmptyState title="请选择总结范围" description="选择课次，或切换到按日期查看当天全部班级。" />}
   </div>;
 }

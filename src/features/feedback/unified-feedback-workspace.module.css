@@ -108,3 +108,24 @@
 @media (max-width: 800px) { .entrances, .strategyGrid, .commonMaterialEditor, .classOverrideFields, .snapshotGrid { grid-template-columns: 1fr; }.commonMaterialActions { justify-content: flex-start; }.taskHeader, .runSummary, .actions, .materialIntakeActions, .readonlyScopeSummary, .studentClassActions, .stickyPlanActions, .planDocumentHeader, .documentHeading { align-items: stretch; flex-direction: column; }.materialIntakeHeader { grid-template-columns: 1fr; }.materialIntakeSummary { justify-content: flex-start; }.materialConfirmAction { align-items: stretch !important; justify-content: flex-start; }.materialConfirmAction small { max-width: none; text-align: left; }.materialDialogSummary { align-items: flex-start; flex-direction: column; }.classOverrideFields label:first-child { grid-column: auto; }.fileList { justify-content: flex-start; }.actions > div:last-child { width: 100%; }.actions > div:last-child > * { flex: 1; text-align: center; }.stickyPlanActions > button { width: 100%; }.classDefaultEditor { min-width: 0; width: 100%; }.classDefaultEditor > summary { text-align: left; }.documentStudents > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }.documentFooterActions { flex-direction: column; }.documentFooterActions > * { width: 100%; } }
 @media (max-width: 800px) { .taskRail, .candidateGrid, .summaryStrip, .strategyRows, .moduleGrid, .factSources, .groupClasses, .batchClasses > div { grid-template-columns: 1fr; }.studioHeader, .candidates header, .groupScope > header { align-items: stretch; flex-direction: column; } }
 @media (max-width: 560px) { .taskCard { padding: .75rem; }.materialIntakeHeader { padding-inline: .75rem; }.materialRow { grid-template-columns: minmax(0, 1fr) 2.5rem; grid-template-rows: auto auto auto; gap: .2rem .5rem; padding: .45rem .65rem; }.materialSourceName { grid-column: 1; grid-row: 1; }.materialSourceCounts { grid-column: 1; grid-row: 2; text-align: left; }.materialSourceStatus { grid-column: 1; grid-row: 3; justify-content: flex-start; }.materialMoreButton { grid-column: 2; grid-row: 1 / span 3; min-width: 2.75rem; min-height: 2.75rem; }.materialIntakeActions > div, .materialConfirmAction { width: 100%; }.materialIntakeActions button { min-height: 2.75rem; }.materialConfirmAction > button { width: 100%; }.compactMaterialStrategy { grid-template-columns: 1fr; }.compactMaterialStrategy > *, .compactMaterialStrategy > small, .compactMaterialStrategy > p, .compactMaterialStrategy > a { grid-column: 1; justify-self: stretch; }.studentRows article { grid-template-columns: minmax(0, 1fr) auto; }.studentRows article > span { grid-column: 1; padding-left: 1.35rem; }.studentRows article > div { grid-column: 2; grid-row: 1 / span 2; flex-direction: column; }.studentRows article > div button { min-height: 2.75rem; }.taskRail button { padding: .55rem; }.taskRail button small { display: none; }.documentStudents > div { grid-template-columns: 1fr; }.planDocumentHeader > div { align-items: stretch; flex-wrap: wrap; }.planDocumentHeader > div button { flex: 1; } }
+
+.page { grid-template-columns:minmax(0,1fr);gap:10px }
+.page > :global(.st-work-context),.page > :global(.page-header) {margin-bottom:0}
+.page .taskCard {padding:0;border:0;background:none;box-shadow:none;gap:10px;grid-template-columns:minmax(0,1fr)}
+.page .taskRail {background:transparent;border:0;border-radius:0;gap:4px;padding:0;border-bottom:1px solid var(--st-line)}
+.page .taskRail button {border:0;border-bottom:2px solid transparent;border-radius:0;padding:8px 10px;box-shadow:none}
+.page .taskRail button.activeRail {background:var(--st-tint);border-color:var(--st-accent)}
+.page .taskRail button strong {font-size:13px;font-weight:600}
+.page .taskRail button span {width:22px;height:22px;border-radius:5px;background:var(--st-raised);font-weight:500}
+.page .taskRail button.activeRail :is(span,strong) {color:var(--st-accent)}
+.page .studioHeader h2 {font-size:16px}
+.page .studioHeader .eyebrow {display:none}
+.page :is(.stageContent,.studioStage,.planStage,.documentStage) {min-width:0;gap:10px}
+.page :is(.materialIntake,.groupScope,.commonLesson,.strategy,.candidates,.documentModules) {border-radius:7px;box-shadow:none}
+.page .taskCard :is(.materialIntake,.groupScope,.commonLesson,.strategy) {background:var(--st-panel);border-color:var(--st-line)}
+@container workarea (max-width:700px) {
+  .page .taskRail { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .page .taskRail button {display:block;padding:7px 4px;text-align:center}
+  .page .taskRail button span,.page .taskRail button small {display:none}
+  .page .studioHeader {flex-direction:column;align-items:stretch}
+}

@@ -17,7 +17,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
     `/b4-workspace?semesterId=${TEST_FIXTURE.semester.id}&classId=${TEST_FIXTURE.class.id}&studentId=${TEST_FIXTURE.students[0].id}`,
   );
 
-  await expect(page.getByRole("heading", { name: "教学与学生工作台" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "班级与课堂" })).toBeVisible();
   await expect(page.locator('[data-region="top-resource-alert-bar"]')).toBeVisible();
   await expect(page.locator('[data-region="outliner"]')).toBeVisible();
   await expect(page.locator('[data-region="bottom-quick-bar"]')).toBeVisible();
@@ -32,6 +32,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
   await expect(page.getByRole("cell", { name: "在读人数" })).toHaveCount(0);
   await searchInput.fill("");
 
+  await page.goto("/teaching?view=prep&semesterId="+TEST_FIXTURE.semester.id+"&classId="+TEST_FIXTURE.class.id);
   await page.getByRole("button", { name: "预览备课方案（只读）" }).click();
   await expect(page.locator('[data-testid="b4-lesson-prep-result"]')).toBeVisible();
   await expect(page.locator('[data-testid="b4-lesson-prep-result"]')).toContainText("巡堂 20 分钟");
@@ -41,6 +42,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
   await page.getByRole("button", { name: "展开右侧简表" }).click();
   await expect(page.locator('[data-region="outliner"]')).toBeVisible();
 
+  await page.goto("/classes?view=research&semesterId="+TEST_FIXTURE.semester.id+"&classId="+TEST_FIXTURE.class.id+"&studentId="+TEST_FIXTURE.students[0].id);
   await page.getByRole("tab", { name: "学生 POP" }).click();
   await expect(page.getByText(`${TEST_FIXTURE.students[0].name} · POP 概览`)).toBeVisible();
   await expect(page.locator('[data-testid="pop-six-dimensions"]')).toBeVisible();
@@ -55,6 +57,7 @@ test("Beta 4 只读工作台渲染真实指标、本地筛选排序、POP 六维
   await expect(page.locator('[data-testid="pop-six-dimensions"]')).toHaveCount(0);
   await expect(page.getByText("实时核心教学指标总览")).toBeVisible();
   await page.getByLabel("选择班级").selectOption(TEST_FIXTURE.class.id);
+  await page.getByRole("tab", { name:"学生 POP" }).click();
   await expect(page.locator('[data-testid="pop-six-dimensions"]')).toBeVisible();
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);

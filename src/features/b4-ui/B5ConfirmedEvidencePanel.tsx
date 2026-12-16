@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { requestJson } from "@/lib/api-client";
-import { teacherCalibrationCandidate, productionCalibrationCandidate, rulesSchema } from "@/config/evaluation";
+import { dimensions,teacherCalibrationCandidate, productionCalibrationCandidate, rulesSchema } from "@/config/evaluation";
 import { RCBEvaluationPanel } from "./RCBEvaluationPanel";
 import type { PostAction } from "./B5LedgerAndApprovalPanels";
 
@@ -201,6 +201,18 @@ function RulePanel({rules,activeVersion,stage}:{rules:EvaluationRuleOption[];act
   const [error,setError]=useState("");
   const [selected,setSelected]=useState("");
   const rule=rules.find(r=>r.id===selected);
+  const [selectedDimension,choose]=useState<(typeof dimensions)[number]>("initiative");
+  const config=(()=>{try{return rulesSchema.safeParse(JSON.parse(draft)).data}catch{return undefined}})();
+  const fields=[
+    ["halfLifeDays","半衰期（天）"],["staleDays","过期（天）"],["minEpisodes","最低证据数"],["minSessions","最低课次"],
+    ["minCoverage","最低覆盖率"],["gain","增益"],["shrinkage","收缩系数"],["earlyWeight","早期权重"],
+  ] as const;
+  const names={initiative:"主动性",ability:"学习能力",compliance:"依从性",external:"外部表现",internal:"内部表现",relationship:"客户关系"};
+  function update(next:unknown){
+    const check=rulesSchema.safeParse(next);
+    if(!check.success){setError("请检查参数范围，当前修改未应用。"+check.error.issues[0].message);return false}
+    setDraft(JSON.stringify(check.data,null,2));setError("");return true;
+  }
   return <section className={card}>
     <h3 className="text-sm font-semibold">六维规则版本</h3>
     <p>当前全局规则：{activeVersion??"未启用"}。候选参数未校准，只有教师明确核对、注册并激活后才用于正式计算。</p>
@@ -210,7 +222,23 @@ function RulePanel({rules,activeVersion,stage}:{rules:EvaluationRuleOption[];act
         stage("assessments",{action:"register_rules",rules:parsed},"注册不可变规则版本",parsed);
       }catch(err){setError(err instanceof Error?err.message:"规则无效");}}}>
         <button type="button" className={button} onClick={()=>setDraft(JSON.stringify(productionCalibrationCandidate,null,2))}>载入评价生产候选（默认关闭）</button>
-        <textarea aria-label="候选规则 JSON" className={field+" font-mono"} rows={12} value={draft} onChange={e=>setDraft(e.target.value)}/>
+        {rule&&<button type="button" onClick={()=>setDraft(rule.configJson)}>从 {rule.version} 复制参数</button>}
+        {config&&<>
+          <label>新版本名<input className={field} defaultValue={config.version} key={config.version}
+            onBlur={e=>{if(!update({...config,version:e.target.value}))e.target.value=config.version}}/></label>
+          <label>调整属性<select className={field} value={selectedDimension}
+            onChange={e=>choose(e.target.value as typeof selectedDimension)}>{dimensions.map(d=><option value={d} key={d}>{names[d]}</option>)}</select></label>
+          <div className="domain-parameters">{fields.map(([key,label])=>{
+            const params=config.policies[selectedDimension];
+            return <label key={selectedDimension+key+params[key]}>{label}<input className={field} type="number" step="any" required
+              defaultValue={params[key]} onBlur={e=>{
+                const updated={...config,policies:{...config.policies,[selectedDimension]:{...params,[key]:e.target.valueAsNumber}}};
+                if(!update(updated))e.target.value=String(params[key]);
+              }}/></label>
+          })}</div>
+        </>}
+        <details open={!config}><summary>高级参数 · 曲线、参与修正及事件权重</summary>
+        <textarea aria-label="候选规则 JSON" className={field+" font-mono"} rows={12} value={draft} onChange={e=>setDraft(e.target.value)}/></details>
         {error&&<p role="alert">{error}</p>}<button className={button}>注册候选规则</button>
       </form>
     </details>
@@ -224,13 +252,15 @@ function RulePanel({rules,activeVersion,stage}:{rules:EvaluationRuleOption[];act
     </>}
   </section>;
 }
-export function B5ConfirmedEvidencePanel({experiments,facts,rules,activeVersion,studentId,semesterId,classId,stage}:{
-  experiments:boolean;facts:ConfirmedEvidenceData;rules:EvaluationRuleOption[];activeVersion:string|null;studentId:string;semesterId:string;classId:string;stage:PostAction;
+export function B5ConfirmedEvidencePanel({view,experiments,facts,rules,activeVersion,studentId,semesterId,classId,stage}:{
+  view:string;experiments:boolean;facts:ConfirmedEvidenceData;rules:EvaluationRuleOption[];activeVersion:string|null;studentId:string;semesterId:string;classId:string;stage:PostAction;
 }) {
   return <>
-    <SchoolFacts facts={facts} studentId={studentId} semesterId={semesterId} stage={stage}/>
-    <OpportunityFacts key={classId} facts={facts} studentId={studentId} semesterId={semesterId} classId={classId} stage={stage}/>
-    {experiments && <RulePanel rules={rules} activeVersion={activeVersion} stage={stage}/>}
-    <RCBEvaluationPanel experiments={experiments} key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} rules={rules} activeVersion={activeVersion} stage={stage}/>
+    {view==="evidence"&&<><SchoolFacts facts={facts} studentId={studentId} semesterId={semesterId} stage={stage}/>
+    <OpportunityFacts key={classId} facts={facts} studentId={studentId} semesterId={semesterId} classId={classId} stage={stage}/></>}
+    {view==="lab"&&!experiments&&<section><h3>当前评分规则</h3><strong>{activeVersion??"尚未启用"}</strong>
+      <p>当前环境未开放实验参数编辑、版本回测与激活。下方仍可核对评价来源。</p></section>}
+    {view==="lab"&&experiments && <RulePanel rules={rules} activeVersion={activeVersion} stage={stage}/>}
+    {view==="lab"&&<RCBEvaluationPanel experiments={experiments} key={semesterId+":"+classId+":"+studentId} scope={{semesterId,classId,studentId}} rules={rules} activeVersion={activeVersion} stage={stage}/>}
   </>;
 }

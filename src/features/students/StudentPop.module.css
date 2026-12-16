@@ -378,3 +378,40 @@
 .path summary { color:var(--st-accent);cursor:pointer;padding:4px 0 0 }
 .delta { gap:5px 14px;padding:5px 0 }
 .requirements { font-size:12px;color:var(--st-gold) }
+
+.avatar { position:relative; overflow:hidden }
+.avatar img { width:100%; height:100%; object-fit:cover }
+.avatar svg { position:absolute; bottom:0;right:0;color:white;background:#10202dba;padding:2px;border-radius:4px }
+.avatar i { position:absolute; top:4px;right:4px;background:var(--st-gold);width:8px;height:8px;border-radius:50% }
+.photoDialog { width:min(460px,94vw); padding:16px;background:var(--st-panel);color:var(--st-text);border:1px solid var(--st-line);border-radius:10px;margin:auto;font-size:13px }
+.photoDialog::backdrop { background:#06131f88 }
+.photoDialog p { color:var(--st-muted);margin-block:8px;font-size:12px }
+.photoDialog header,.photoDialog section { display:flex;align-items:center;gap:10px;flex-wrap:wrap }
+.photoDialog header { justify-content:space-between }
+.photoDialog section { padding:10px 0;border-top:1px solid var(--st-line) }
+.photoDialog section div { flex:1 }
+.photoDialog img { border-radius:6px }
+.photoDialog input { width:80%;font-size:12px }
+.photoDialog input::file-selector-button { color:var(--st-accent);padding:6px 10px;margin-right:7px;background:var(--st-tint);border-radius:5px;cursor:pointer }
+.learnGrid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) }
+.tagColumn { padding:9px 6px }
+.tagColumn + .tagColumn { border-left:1px solid var(--st-line) }
+.tagColumn h3 { color:var(--st-muted);font-size:11px;padding-inline:5px;margin-bottom:4px }
+.tagColumn h3 small { float:right }
+.tagColumn > div { max-height:193px;overflow-y:auto;scrollbar-width:thin }
+.tagColumn button { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;width:100%;text-align:left;font-size:12px;padding:6px;border-radius:5px }
+.tagColumn span,.scopeEvidence a span { white-space:nowrap;overflow:hidden;text-overflow:ellipsis }
+.tagColumn b { font-weight:500;font-size:11px;color:var(--st-muted) }
+.tagColumn button:hover,.scopeEvidence a:hover { background:var(--st-raised) }
+.tagColumn [aria-pressed=true] { background:var(--st-tint);color:var(--st-accent) }
+.tagColumn i { grid-column:1/-1;display:flex;height:4px;overflow:hidden;border-radius:3px;background:var(--st-line) }
+.tagColumn em,.scopeHint span::before { background:var(--st-accent) }
+.tagColumn em+em,.scopeHint span:nth-child(2)::before { background:var(--st-gold) }
+.scopeHint { display:flex;align-items:center;gap:9px;flex-wrap:wrap;color:var(--st-muted);font-size:10px;padding:7px 11px;border-top:1px solid var(--st-line) }
+.scopeHint span::before { content:"";display:inline-block;margin-right:4px;width:7px;height:7px;border-radius:50% }
+.scopeEvidence { font-size:12px;padding:10px;overflow-wrap:anywhere;border-top:1px solid var(--st-line) }
+.scopeEvidence button { float:right }
+.scopeEvidence >div { max-height:176px;overflow:auto }
+.scopeEvidence a { display:grid;gap:3px;padding:6px 3px }
+.scopeEvidence a small { color:var(--st-muted) }
+@container (min-width:690px) { .overview { grid-template-columns:minmax(0,1.22fr) minmax(0,1fr) } }

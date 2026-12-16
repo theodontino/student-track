@@ -1,5 +1,7 @@
 "use client";
 
+import { WorkContext } from "@/features/feedback/WorkContext";
+
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PageHeader } from "@/components/ui";
@@ -183,7 +185,8 @@ export default function DiarizeWorkspace() {
   }
 
   return (
-    <main className="diarize-workspace">
+    <main className="diarize-workspace st-workspace-tool">
+    <WorkContext mode="audio" scopeOverride={{}}/>
       <PageHeader title="录音转写" description="把课后回顾录音转成文字稿，再送入课后工作台。" />
       <p className="diarize-workspace__note">转写方式和任务编号会在切换页面后恢复；浏览器不会保存未提交的音频文件，离开前会提醒。</p>
       <div className="diarize-workspace__layout">

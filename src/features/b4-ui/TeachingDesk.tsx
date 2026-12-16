@@ -8,7 +8,7 @@ const button="rounded border px-2 py-1 disabled:opacity-50";
 const box="rounded-lg border p-3 space-y-2 text-xs scroll-mt-24";
 const val=(f:FormData,k:string)=>String(f.get(k)??"").trim();
 
-export function TeachingDesk({desk:d,scope,stage}:{desk:Desk;scope:{semesterId:string;classId:string;studentId:string};stage:PostAction}){
+export function TeachingDesk({desk:d,scope,stage,view}:{view:string;desk:Desk;scope:{semesterId:string;classId:string;studentId:string};stage:PostAction}){
   const [notice,setNotice]=useState("");
   async function drafts(planId:string){
     const items=d.approved.filter(i=>i.planId===planId);
@@ -28,6 +28,8 @@ export function TeachingDesk({desk:d,scope,stage}:{desk:Desk;scope:{semesterId:s
     }catch(e){setNotice(e instanceof Error?e.message:"无法导出");}
   }
   const [query,setQuery]=useState("");
+  const [reading,readItem]=useState("");
+  const active=d.feedback.find(item=>item.id===reading)??d.feedback[0];
   const [selected,setSelected]=useState<string[]>([]);
   const {semesterId,classId,studentId}=scope;
   const current=d.policies[0];
@@ -37,7 +39,7 @@ export function TeachingDesk({desk:d,scope,stage}:{desk:Desk;scope:{semesterId:s
   };
   const chosen=d.feedback.filter(i=>selected.includes(i.id+":"+i.finalTextHash));
   return <>
-    <section className={box} id="rc-profile">
+    {view==="interventions"&&<section className={box} id="rc-profile">
       <h3 className="text-base font-semibold">{d.member.student.name} · {d.member.student.studentId}</h3>
       <p>机构名册 · {d.member.rosterStatus==="ACTIVE"?"在读":"停读"}　<a className="underline" href={"/students/"+encodeURIComponent(studentId)}>独立档案</a></p>
       {!d.school.length&&<p>校内身份待核实</p>}
@@ -64,8 +66,8 @@ export function TeachingDesk({desk:d,scope,stage}:{desk:Desk;scope:{semesterId:s
         </form>
         {d.traits.map(t=><p key={t.label+t.revision}>{t.label} · r{t.revision} · {t.state} · {t.evidence} · 复查 {t.review}</p>)}
       </details>
-    </section>
-    <section className={box} id="rc-policy">
+    </section>}
+    {view==="policy"&&<section className={box} id="rc-policy">
       <h3 className="font-semibold text-sm">班级发展目标与教学政策</h3>
       <p>{d.currentPolicy?d.currentPolicy.goal+" · "+d.currentPolicy.constraint:"今日无生效政策"} · 教案按实际课次日期匹配</p>
       <details><summary>制定、修订或退出</summary>
@@ -85,12 +87,12 @@ export function TeachingDesk({desk:d,scope,stage}:{desk:Desk;scope:{semesterId:s
           {!!s.revision&&s.approved!==s.revision&&<button className={button} onClick={()=>decide("教案 "+s.code+" r"+s.revision,{kind:"lesson",sessionId:s.id,revision:s.revision,expectedRevision:s.decision})}>冻结本版教案</button>}
         </div>)}
       </details>
-    </section>
-    <section id="rc-feedback" className={box}>
+    </section>}
+    {view==="relationships"&&<section id="rc-feedback" className={box}>
       <h3 className="font-semibold text-sm">本班反馈审核 · {d.feedback.length} 份待复核</h3>
       <details><summary>待跟进 {d.tasks.length} · 班级未完成承诺 {d.commitments.length}</summary>
         {d.tasks.map(t=><p key={t.id}>{t.dueDate??"按课次"} · {t.action}</p>)}
-        {d.commitments.map(c=><a className="block underline" href={"/b4-workspace?"+new URLSearchParams({...scope,studentId:c.studentId})+"#b5-commitments"} key={c.id}>{c.dueDate} · {c.action}</a>)}
+        {d.commitments.map(c=><a className="block underline" href={"/clients?"+new URLSearchParams({...scope,studentId:c.studentId,view:"service"})} key={c.id}>{c.dueDate} · {c.action}</a>)}
       </details>
       <details><summary>已批准的个人反馈 · 最近 {d.approved.length} 份 · 企微草稿包</summary>
         <p>请逐项核对对象和正文。草稿包只供 WCG 无发送预填，实际收件人和发送状态须另行确认。</p>
@@ -101,8 +103,19 @@ export function TeachingDesk({desk:d,scope,stage}:{desk:Desk;scope:{semesterId:s
         <p role="status">{notice}</p>
       </details>
       <button className={button} onClick={()=>setSelected(d.feedback.slice(0,100).map(i=>i.id+":"+i.finalTextHash))}>选中前 100 份以内</button> <button className={button} onClick={()=>setSelected([])}>清空选择</button>
-      <div className="max-h-72 overflow-auto">{d.feedback.map(i=>{const key=i.id+":"+i.finalTextHash;return <label key={key} className="block border-t py-2 whitespace-pre-wrap"><input type="checkbox" checked={selected.includes(key)} onChange={e=>setSelected(e.target.checked?[...selected,key]:selected.filter(k=>k!==key))}/> <b>{i.student?.name} · {i.plan.displayName} · r{i.itemRevision}</b><br/>{i.finalText}</label>;})}</div>
+      {active&&<div className="feedback-review">
+        <aside aria-label="待审名单">{d.feedback.map(i=>{
+          const key=i.id+":"+i.finalTextHash;
+          return <div key={key} className="feedback-person">
+            <input type="checkbox" aria-label={"选择 "+i.student?.name+" 反馈 r"+i.itemRevision} checked={selected.includes(key)} onChange={e=>setSelected(e.target.checked?[...selected,key]:selected.filter(k=>k!==key))}/>
+            <button aria-pressed={active.id===i.id} onClick={()=>readItem(i.id)}>{i.student?.name}<small>r{i.itemRevision}</small></button>
+          </div>})}</aside>
+        <div key={active.id} className="feedback-body">
+          <h3>{active.student?.name} · r{active.itemRevision}</h3><p>{active.plan.displayName}</p>
+          {active.finalText}
+        </div>
+      </div>}
       <button disabled={!chosen.length||chosen.length>100} className={button} onClick={()=>stage("approvals",{action:"freeze",payload:{batchType:"feedback_approval",title:"反馈内部审核",items:chosen.map(i=>({itemId:i.id,summary:i.student!.name+" · r"+i.itemRevision,payload:{itemId:i.id,revision:i.itemRevision,hash:i.finalTextHash}}))}},"冻结所选反馈，执行后仅批准正文",chosen)}>冻结 {chosen.length} 份 · 不发送</button>
-    </section>
+    </section>}
   </>;
 }

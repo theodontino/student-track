@@ -142,7 +142,7 @@ export function B4OutlinerPanel({ itemsByGroup, prefs: saved, onSave, disabled }
                   <div className={styles.items}>
                     {visible.length === 0 ? (
                       <p className={styles.empty}>
-                        {group === "agent_tasks" ? "未接入实时任务状态" : "暂无记录"}
+                        {group === "agent_tasks" ? "暂无可核实的任务记录" : "暂无记录"}
                       </p>
                     ) : (
                       visible.map((item) => (

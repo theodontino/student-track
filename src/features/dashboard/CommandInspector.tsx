@@ -94,7 +94,7 @@ export function CommandInspector({ work, teaching, semester }: { work: string; t
         ? `${cycle.name} · 核实成交 ${cycle.paid} / ${cycle.eligible}，目标 ${cycle.target}`
         : "暂无已确认周期",
       icon: "history",
-      url: work + "#b5-renewal",
+      url: work.replace("/teaching?", "/clients?view=renewal&"),
     },
     {
       name: "Agent 用量",
@@ -131,7 +131,7 @@ export function CommandInspector({ work, teaching, semester }: { work: string; t
       name: "审批",
       count: feed?.approvals.length,
       icon: "check",
-      url: work + "#b5-approvals",
+      url: "/approvals",
       detail: "全局简表中的审批批次，需教师本人核对后操作。",
       rows: feed?.approvals.map((v) => v.title + " · " + v.meta),
     },
@@ -139,7 +139,7 @@ export function CommandInspector({ work, teaching, semester }: { work: string; t
       name: "逾期",
       count: feed ? outlinerItems.service_commitments.filter((i) => i.overdue).length : undefined,
       icon: "history",
-      url: work + "#b5-commitments",
+      url: work.replace("/teaching?", "/clients?view=service&"),
       detail: "全局简表中已到期仍未完成的服务承诺。",
       rows: outlinerItems.service_commitments.filter((i) => i.overdue).map((i) => i.title + " · " + i.meta),
     },

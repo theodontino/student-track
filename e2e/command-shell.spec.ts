@@ -119,15 +119,15 @@ test("同页切换学生、客户和备课分区时保留班级和学生", async
     panel: "students",
   });
   await page.goto("/b4-workspace?" + params + "#b5-pop");
-  await expect(page.getByTestId("pop-six-dimensions")).toBeVisible();
+  await expect(page.getByTestId("student-six-dimensions")).toBeVisible();
   await expect(page.locator("#b5-renewal")).not.toBeVisible();
   await page.locator(".command-rail").getByRole("button", { name: "客户", exact: true }).click();
-  await page.locator(".command-flyout").getByText("客户与续班").click();
+  await page.locator(".command-flyout").getByText("续班经营").click();
   await expect(page.locator("#b5-renewal")).toBeVisible();
-  await expect(page.getByTestId("pop-six-dimensions")).toBeHidden();
+  await expect(page.getByTestId("student-six-dimensions")).toBeHidden();
   await page.locator(".command-bottom").getByText("智能备课").click();
   await expect(page.locator("#lesson-prep")).toBeVisible();
-  await expect(page.getByLabel("选择学生", { exact: true })).toHaveValue(TEST_FIXTURE.students[0].id);
+  await expect(page).toHaveURL(new RegExp("studentId="+TEST_FIXTURE.students[0].id));
   await expect(page.getByLabel("选择班级", { exact: true })).toHaveValue(TEST_FIXTURE.class.id);
 });
 
@@ -139,12 +139,13 @@ test("合并后的业务入口保留工作台分区和目标内容", async ({ pa
   for (const [group, link, target] of [
     ["班级", "教学政策", "rc-policy"],
     ["客户", "客户关系", "rc-relationship"],
-    ["客户", "反馈审核", "rc-feedback"],
-    ["设置", "运行与授权", "rc-operations"],
+    ["首页", "审批中心", "b5-approvals"],
   ]) {
     await page.locator(".command-rail").getByRole("button", { name: group, exact: true }).click();
     await page.locator(".command-flyout").getByRole("link", { name: link, exact: true }).click();
     await expect(page.locator("#" + target)).toBeVisible();
+    if(target==="rc-relationship")await expect(page.locator("#rc-feedback")).toBeVisible();
+    if(target==="b5-approvals"){await page.getByRole("link",{name:"运行与授权",exact:true}).click();await expect(page.locator("#rc-operations")).toBeVisible();}
     if (target === "rc-relationship") await expect(page.locator("#" + target)).toHaveAttribute("open", "");
   }
 });

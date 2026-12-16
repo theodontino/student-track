@@ -37,7 +37,7 @@ export function CommandHome() {
   );
   const tiles = workspaceState?.tiles;
   const indices = [...new Set(tiles?.map((t) => t.tabIndex))].sort((a, b) => a - b);
-  const index = selected === -1 || indices.includes(selected) ? selected : -2;
+  const index = selected === -1 || selected === -3 || indices.includes(selected) ? selected : -2;
   useEffect(() => {
     if (index < 0 || !tiles) return;
     const controller = new AbortController();
@@ -93,6 +93,7 @@ export function CommandHome() {
           <button aria-pressed={index === -2} onClick={() => select(-2)}>
             重点跟踪
           </button>
+          <button aria-pressed={index === -3} onClick={() => select(-3)}>作答与题库</button>
           <button aria-pressed={index === -1} onClick={() => select(-1)}>
             教学概览
           </button>
@@ -105,14 +106,14 @@ export function CommandHome() {
         {workspaceState && <FavoriteManager key={semesterId} indices={indices} index={index} select={select} />}
       </div>
       {feedError && <button onClick={reload}>收藏读取失败，重试</button>}
-      {index === -2 ? (
+      {index === -2 || index === -3 ? (
         boardError || (failure && !board) ? (
           <>
             <button onClick={reload}>报表读取失败 · 重试</button>
             {alerts && <CommandReports key={semesterId + "-" + revision} data={alerts} />}
           </>
         ) : board ? (
-          <LiveBoard key={semesterId} data={board} semesterId={semesterId} />
+          <LiveBoard research={index === -2} key={semesterId} data={board} semesterId={semesterId} />
         ) : alerts && !semesterId ? (
           <Link href="/semesters">创建学期，开始查看教学报表 →</Link>
         ) : (

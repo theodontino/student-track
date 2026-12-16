@@ -85,7 +85,7 @@ export function CommandBars({
   if (scope?.className) params.set("class", scope.className);
   const teaching = params.size ? "?" + params : "";
   if (scope?.studentId) params.set("studentId", scope.studentId);
-  const work = "/b4-workspace" + (params.size ? "?" + params : "");
+  const work = "/teaching?" + params;
   if (scope?.sessionId) params.set("sessionId", scope.sessionId);
   async function copy() {
     try {
@@ -143,15 +143,16 @@ export function CommandBars({
         </div>
       </header>
       <footer className="command-bottom" data-region="bottom-quick-bar">
-        <button onClick={copy} disabled={!semesterId} title="复制当前作用域给 Agent">
+        <Link href={"/tasks?delegate=1&"+params} title="委派任务与查看进度">
           <Bot />
           Agent
-        </button>
-        <Link href={work + "#lesson-prep"}><BookOpenCheck/>智能备课</Link>
+        </Link>
+        <button title="复制当前作用域给 Agent" onClick={copy} disabled={!semesterId}>复制范围</button>
+        <Link href={work + "&view=prep"}><BookOpenCheck/>智能备课</Link>
         <Link href={"/questions" + teaching}><ClipboardList/>试卷分析</Link>
         <Link href={"/feedback" + teaching}><MessagesSquare/>家长反馈</Link>
-        <Link href={work + "#b5-student-work"}><ListChecks/>落实审查</Link>
-        <Link href="/semesters"><CalendarDays/>教学安排</Link>
+        <Link href={work + "&view=interventions"}><ListChecks/>落实审查</Link>
+        <Link href={work}><CalendarDays/>教学安排</Link>
         <button className="command-mini" onClick={openFinder} title="搜索页面或工具" aria-label="快速打开业务页面">
           ⌘ K
         </button>

@@ -58,6 +58,7 @@ export interface AttendanceReminder {
 
 export interface DashboardData {
   semester: { id: string; name: string; startDate: string; endDate: string } | null;
+  classProfiles?: Pick<ClassOverview, "classId" | "name" | "profile">[];
   classOverview: ClassOverview[];
   classAlerts: ClassAlert[];
   studentAlerts: StudentAlert[];

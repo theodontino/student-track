@@ -2,7 +2,7 @@
 
 import ClassOverviewGrid from "./ClassOverviewGrid";
 import { DashboardAttentionPanel, DashboardAttendancePanel, DashboardWarningPanel } from "./DashboardAlerts";
-import { ClassDashboardMetrics, StudentDashboardMetrics } from "./DashboardMetrics";
+import { StudentDashboardMetrics } from "./DashboardMetrics";
 import DashboardTeacherObservations from "./DashboardTeacherObservations";
 import TeacherTaskPanel from "./TeacherTaskPanel";
 import type { DashboardData } from "./types";
@@ -26,7 +26,6 @@ export function StudentDashboardOverview({ data, semesterId }: DashboardViewProp
 
 export function ClassDashboardOverview({ data }: DashboardViewProps) {
   return <div className="dashboard-overview">
-    <ClassOverviewGrid semesterId={data.semester?.id} classes={data.classOverview} alerts={data.classAlerts} />
-    <ClassDashboardMetrics data={data} />
+    <ClassOverviewGrid key={data.semester?.id} data={data} />
   </div>;
 }

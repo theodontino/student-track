@@ -22,8 +22,8 @@ type Attempt = {
 };
 
 // Same grain and ordering as the matrix. A later missing submission must also supersede an earlier answer.
-export function lessonSeries(rows: Attempt[], now: Date) {
-  const latest = new Map<string, Attempt>();
+function latestAttempts<T extends Attempt>(rows:T[], now: Date) {
+  const latest = new Map<string, T>();
   for (const row of rows) {
     if (
       !row.sessionId ||
@@ -34,6 +34,11 @@ export function lessonSeries(rows: Attempt[], now: Date) {
       continue;
     latest.set(JSON.stringify([row.classId, row.sessionId, row.studentId, row.questionId]), row);
   }
+  return Array.from(latest.values()).filter(row => row.submissionStatus === "submitted");
+}
+
+export function lessonSeries(rows: Attempt[], now: Date) {
+  const latest = latestAttempts(rows, now);
   type Point = {
     id: string;
     classId: string;
@@ -99,7 +104,9 @@ export async function readDashboardReports(semesterId: string) {
       orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
       select: {
         studentId: true,
+        student: { select: { name:true } },
         questionId: true,
+        questionVersionId:true,
         classId: true,
         sessionId: true,
         submissionStatus: true,
@@ -171,8 +178,46 @@ export async function readDashboardReports(semesterId: string) {
     ];
   });
   const tags = catalog.capability.map(({ tag, count }) => ({ tag, count })).sort((a, b) => b.count - a.count);
+  const now = new Date();
+  const series = lessonSeries(rows, now);
+  const active = new Set(series.flat().map(point=>point.id));
+  const answers = latestAttempts(rows, now).filter(row=>row.sessionId && active.has(row.sessionId));
+  const questionIds = [...new Set(answers.map(row => row.questionId))];
+  const tagsByQuestion = new Map<string, {dimension:string; tag:string; questionVersionId:string|null}[]>();
+  for(let i=0; i<questionIds.length; i+=400) {
+    const annotations = await prisma.questionAnnotation.findMany({
+      where: {questionId:{in:questionIds.slice(i,i+400)},isActive:true,dimension:{in:["knowledge_point","capability"]}},
+      select:{questionId:true,questionVersionId:true,dimension:true,tag:true},
+    });
+    for (const tag of annotations) {
+      const group = tagsByQuestion.get(tag.questionId) ?? [];
+      group.push(tag);
+      tagsByQuestion.set(tag.questionId,group);
+    }
+  }
+  const people = new Map<string,{id:string; name:string; sessionId:string; correct:number; count:number}>();
+  const pairs = new Map<string,{sessionId:string; knowledge:string; capability:string; wrong:number; count:number}>();
+  for (const row of answers) {
+    const sessionId=row.sessionId!;
+    const key=JSON.stringify([row.studentId,sessionId]);
+    const person=people.get(key) ?? {id:row.studentId,name:row.student.name,sessionId,count:0,correct:0};
+    person.count++;
+    if(row.classification==="independent_correct") person.correct++;
+    people.set(key,person);
+    if(!["independent_correct","prompted_correct","independent_wrong","prompted_wrong"].includes(row.classification)) continue;
+    const tags = tagsByQuestion.get(row.questionId)?.filter(a=>!a.questionVersionId || a.questionVersionId===row.questionVersionId) ?? [];
+    const labels = (dim:string)=>new Set(tags.filter(a=>a.dimension===dim).map(a=>a.tag));
+    for(const knowledge of labels("knowledge_point")) for(const capability of labels("capability")){
+      const pairKey=JSON.stringify([sessionId,knowledge,capability]);
+      const pair=pairs.get(pairKey) ?? {sessionId,knowledge,capability,wrong:0,count:0};
+      pair.count++;
+      if(row.classification==="independent_wrong" || row.classification==="prompted_wrong") pair.wrong++;
+      pairs.set(pairKey,pair);
+    }
+  }
   return {
-    series: lessonSeries(rows, new Date()),
+    research:{people:[...people.values()],pairs:[...pairs.values()]},
+    series,
     renewal,
     tags,
     questionCount: catalog.nominal,

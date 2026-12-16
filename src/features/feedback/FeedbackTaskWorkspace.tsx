@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import Link from "next/link";
-import packageMetadata from "../../../package.json";
+import { WorkContext } from "./WorkContext";
+import { FeedbackPlanStudio } from "./FeedbackPlanStudio";
+import { createEmptyLessonFeedbackMaterial } from "@/lib/feedback-materials";
 import SemesterPicker from "@/components/SemesterPicker";
 import { Badge, Button, PageHeader, StatusBanner } from "@/components/ui";
 import { SessionDialog } from "@/features/courses";
@@ -526,7 +528,23 @@ function scopeMatchesEntry(entry: FeedbackTaskClassDraft, run: FeedbackIntakeRun
   );
 }
 
-export default function FeedbackTaskWorkspace({ initialPlanId = "", initialBatchId = "" }: { initialPlanId?: string; initialBatchId?: string }) {
+type TaskWorkspaceProps = {initialPlanId?: string; initialBatchId?: string; embedded?: boolean};
+
+export default function FeedbackTaskWorkspace(props:TaskWorkspaceProps) {
+  if (!props.embedded) return <StandaloneTask {...props}/>;
+  if (!props.initialPlanId) return <StatusBanner tone="warning">尚未关联反馈计划</StatusBanner>;
+  // The task host owns navigation. Mount only the identified plan, without intake hydration,
+  // automatic last-plan selection or URL effects from the standalone workspace.
+  return <section className="st-workspace-tool st-embedded-review" aria-label="核对与编辑反馈">
+    <FeedbackPlanStudio key={props.initialPlanId} embeddedPlanId={props.initialPlanId} workspace={{
+      activeStep:"export", setActiveStep:()=>undefined, draftId:"", confirmed:true,
+      context:{semesterId:"",className:"",sessionCode:""},
+      lessonMaterial:createEmptyLessonFeedbackMaterial(""),contextStudents:[],confirmedAssessmentEvidence:{},
+    }} />
+  </section>;
+}
+
+function StandaloneTask({ initialPlanId = "", initialBatchId = "" }: { initialPlanId?: string; initialBatchId?: string }) {
   const context = useFeedbackTaskContext();
   const [state, dispatch] = useReducer(feedbackTaskReducer, { planId: initialPlanId, batchId: initialBatchId }, initialState);
   const [planManagerRefreshKey, setPlanManagerRefreshKey] = useState(0);
@@ -2279,8 +2297,11 @@ export default function FeedbackTaskWorkspace({ initialPlanId = "", initialBatch
   const semesterMaterialsHref = `/semesters/${encodeURIComponent(context.context.semesterId)}#semester-common-materials`;
   const hasPlanDocument = Boolean(state.planId || state.batchId);
 
-  return <main className={styles.page}>
-    <PageHeader title="课后工作台" description="录入负责核验材料并沉淀课堂事实；每份反馈计划独立保存规划、生成结果与复核进度，三步可随时回看。" actions={<div className={styles.headerActions}><Badge tone="info">{packageMetadata.version}</Badge><Link className="ui-button ui-button--ghost ui-button--md" href="/feedback/tools">高级工具</Link></div>} />
+  return <main className={styles.page+" st-workspace-tool"}>
+    <WorkContext mode="feedback" planId={state.planId} batchId={state.batchId} scopeOverride={{
+      semesterId:context.context.semesterId,classId:context.context.classId,sessionCode:context.context.sessionCode
+    }}/>
+    <PageHeader title="课后工作台" description="按课次核对材料，或继续复核助教已生成的反馈。" actions={<div className={styles.headerActions}><Link className="ui-button ui-button--ghost ui-button--md" href="/history">查看历史</Link><Link className="ui-button ui-button--ghost ui-button--md" href="/feedback/tools">高级工具</Link></div>} />
     <FeedbackPlanManager semesterId={context.context.semesterId} currentPlanId={state.planId} currentBatchId={state.batchId} refreshKey={planManagerRefreshKey} onOpen={(target) => void openFeedbackTask(target)} onArchived={releaseArchivedTask} />
     {(error || context.error) && <StatusBanner tone="danger">{error || context.error}</StatusBanner>}{notice && <StatusBanner tone="info">{notice}</StatusBanner>}
     <section className={styles.taskCard}>

@@ -544,6 +544,7 @@ function planHasGenerationTrace(plan: Plan) {
 }
 
 export interface FeedbackPlanPanelProps {
+  embeddedPlanId?: string;
   workspace: FeedbackPlanWorkspace;
   presentation?: "legacy" | "studio";
   batchControl?: FeedbackPlanBatchControl;
@@ -556,9 +557,9 @@ export interface FeedbackPlanPanelProps {
   onNextItem?: (currentItemId: string) => void;
 }
 
-export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchControl, focusItemId, externalNavigator = false, batchSelection, onNextItem }: FeedbackPlanPanelProps) {
+export function FeedbackPlanPanel({ embeddedPlanId, workspace, presentation = "legacy", batchControl, focusItemId, externalNavigator = false, batchSelection, onNextItem }: FeedbackPlanPanelProps) {
   const showPanel = workspace.activeStep === "review" || workspace.activeStep === "generate" || workspace.activeStep === "export";
-  const requestedPlanId = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("planId");
+  const requestedPlanId = embeddedPlanId ?? (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("planId"));
   const [type, setType] = useState<FeedbackPlanType>("event_micro");
   const [generationApproach, setGenerationApproach] = useState<FeedbackGenerationApproach>("restricted");
   const [generationClosureType, setGenerationClosureType] = useState<string>(defaultFeedbackGenerationPreferences("event_micro").closureType);
@@ -780,7 +781,7 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
     if (activePlan && activePlan.id !== candidateId) setActivePlan(null);
     let cancelled = false;
     setPlanLoading(true);
-    void fetch(`/api/report/feedback-plans/${candidateId}`)
+    void fetch(`/api/report/feedback-plans/${encodeURIComponent(candidateId)}`)
       .then(async (response) => {
         if (!response.ok) throw new Error("无法恢复当前课次的反馈计划");
         return response.json() as Promise<{ plan: Plan }>;
@@ -999,6 +1000,10 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
   }
 
   function openPlanRevision() {
+    if (embeddedPlanId) {
+      window.open("/feedback?" + new URLSearchParams({planId:embeddedPlanId,view:"plan"}), "_blank", "noopener,noreferrer");
+      return;
+    }
     const url = new URL(window.location.href);
     url.searchParams.set("view", "plan");
     window.location.assign(`${url.pathname}?${url.searchParams.toString()}${url.hash}`);
@@ -1529,7 +1534,7 @@ export function FeedbackPlanPanel({ workspace, presentation = "legacy", batchCon
     {batchActionResult && <StatusBanner tone={batchActionResult.tone}>{batchActionResult.message}</StatusBanner>}
     {isReview && !activePlan && hasUnconfirmedDraft && <StatusBanner tone="warning">当前结构化记录尚未写入，生成入口已锁定。请先在上方完成“确认写入”；之后候选学生和证据会自动刷新。</StatusBanner>}
     {contextMetaError && <StatusBanner tone="danger"><span>当前课次信息读取失败：{contextMetaError}</span><Button uiSize="sm" variant="secondary" onClick={() => setContextMetaReloadKey((key) => key + 1)}>重试读取课次</Button></StatusBanner>}
-    {archivedReadOnly && <StatusBanner tone="warning">已归档，只读；请在反馈历史中取消归档后修改。</StatusBanner>}
+    {archivedReadOnly && <StatusBanner tone="warning">{activePlan?.archivedAt ? "已归档，只读；请在反馈历史中取消归档后修改。" : "历史版本只读。请另存为新计划后修改。"}</StatusBanner>}
     {!isReview && !activePlan && (planLoading || !plansLoaded) && <StatusBanner tone="info">正在读取反馈计划…</StatusBanner>}
     {!isReview && !activePlan && !planLoading && plansLoaded && !requestedPlanId && <StatusBanner tone="warning"><span>当前课次还没有可恢复的反馈计划，请先回到“复核”步骤创建计划。</span><Button uiSize="sm" variant="secondary" onClick={() => workspace.setActiveStep("review")}>返回复核</Button></StatusBanner>}
     {activePlan?.generationCapacity && <p aria-label="模型请求并发">模型请求 {activePlan.generationCapacity.active}/{Math.min(activePlan.generationCapacity.maximum, activePlan.generationCapacity.providers.reduce((total, provider) => total + provider.capacity, 0)) || 1} · 等待 {activePlan.generationCapacity.providers.reduce((total, provider) => total + provider.waiting, 0)}{activePlan.generationCapacity.providers.some((provider) => provider.cooldownMs > 0) ? " · 服务繁忙，等待后自动重试" : ""}</p>}

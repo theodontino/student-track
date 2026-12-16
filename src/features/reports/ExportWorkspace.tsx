@@ -36,6 +36,10 @@ export default function ExportWorkspace() {
 
   return <main className="export-workspace">
     <PageHeader title="数据导出" description="选择时间范围，导出学生数据的 Excel 文件。" />
+    <div className="export-range">{[7,30,90].map(days=><button type="button" key={days} onClick={()=>{
+      const day=new Date(today);day.setUTCDate(day.getUTCDate()-days+1);
+      setStartDate(day.toISOString().slice(0,10));setEndDate(today);setStatus("");setError("");
+    }}>近 {days} 天</button>)}</div>
     <Section title="导出范围" description="文件包含学生档案、指标历史、关键事件、家校沟通和考勤五个工作表。">
       <div className="export-form">
         <FormField id="export-start" label="开始日期"><Input id="export-start" type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} /></FormField>

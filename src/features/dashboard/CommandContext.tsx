@@ -46,11 +46,12 @@ type WorkspaceStateResponse = {
     commitments: Array<{ studentId: string; dueAt: number | null; id: string; title: string; meta: string }>;
     alerts: Array<{ dueAt: number | null; id: string; title: string; meta: string }>;
     saved_views: Array<{ id: string; title: string; meta: string }>;
-    agent_tasks: Array<{ id: string; title: string; meta: string }>;
+    agent_tasks: Array<{ blocked?: boolean; id: string; title: string; meta: string }>;
   };
 };
 
 type Scope = {
+  view?: string;
   panel: string;
   sessionId: string;
   semesterId: string;
@@ -70,6 +71,7 @@ function ScopeReader({ onChange }: { onChange: (scope: Scope) => void }) {
           ? null
           : readStoredTeachingContext(window.sessionStorage);
       onChange({
+        view: params.get("view") || "",
         panel: params.get("panel") || "",
         semesterId: params.get("semesterId") || stored?.semesterId || "",
         classId: params.get("classId") || stored?.classId || "",
@@ -274,7 +276,7 @@ function useCommandData() {
         id: metric.id,
         title: metric.label,
         meta: String(metric.value ?? "未知"),
-        href: "/b4-workspace?semesterId=" + encodeURIComponent(semesterId),
+        href: "/classes?view=research&semesterId=" + encodeURIComponent(semesterId),
         manualBlocked: false,
         overdue: false,
         dueAt: null,
@@ -287,7 +289,7 @@ function useCommandData() {
         title: cycle.name + " · 续班",
         meta: cycle.eligible ? cycle.paid + "/" + cycle.eligible : "未知",
         progress: cycle.eligible ? { value: cycle.paid, total: cycle.eligible } : undefined,
-        href: "/b4-workspace?" + new URLSearchParams({ semesterId, classId: cycle.classId }) + "#b5-renewal",
+        href: "/clients?view=renewal&" + new URLSearchParams({ semesterId, classId: cycle.classId }) + "#b5-renewal",
         manualBlocked: false,
         overdue: false,
         dueAt: null,
@@ -315,7 +317,7 @@ function useCommandData() {
       id: `apv-${a.id}`,
       title: a.title,
       meta: a.meta,
-      href: "/b4-workspace#b5-approvals",
+      href: "/approvals",
       manualBlocked: true,
       overdue: false,
       dueAt: null,
@@ -326,7 +328,7 @@ function useCommandData() {
       title: c.title,
       meta: c.meta,
       href: students.some((s) => s.id === c.studentId && s.classId)
-        ? `/b4-workspace?${new URLSearchParams({ semesterId, classId: students.find((s) => s.id === c.studentId)?.classId ?? "", studentId: c.studentId })}#b5-commitments`
+        ? `/clients?view=service&${new URLSearchParams({ semesterId, classId: students.find((s) => s.id === c.studentId)?.classId ?? "", studentId: c.studentId })}#b5-commitments`
         : undefined,
       manualBlocked: false,
       overdue: c.dueAt !== null && c.dueAt < clock,
@@ -335,9 +337,10 @@ function useCommandData() {
 
     const agentTaskEntries: B4OutlinerEntry[] = (workspaceState?.outlinerFeed.agent_tasks ?? []).map((t) => ({
       id: `agt-${t.id}`,
+      href: "/tasks?" + new URLSearchParams({jobId:t.id}),
       title: t.title,
       meta: t.meta,
-      manualBlocked: false,
+      manualBlocked: !!t.blocked,
       overdue: false,
       dueAt: null,
     }));

@@ -1007,7 +1007,9 @@ export async function getStudentLongitudinalProfile(
     const classification = ResponseClassificationSchema.parse(resp.classification);
     const submissionStatus = SubmissionStatusSchema.parse(resp.submissionStatus);
     const linkedObservations = matchObservations(resp.sessionId, resp.session?.date ?? resp.occurredAt);
-    const activeTags = resp.question.annotations.map((ann) => ({
+    const activeTags = resp.question.annotations
+      .filter(ann => !ann.questionVersionId || ann.questionVersionId === resp.questionVersionId)
+      .map((ann) => ({
       id: ann.id,
       dimension: ann.dimension,
       tag: ann.tag,

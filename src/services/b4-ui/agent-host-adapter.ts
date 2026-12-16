@@ -14,6 +14,7 @@ export const AGENT_UI_COMPONENT_KINDS = [
 export type AgentHostSurface = "web_dashboard" | "mcp_apps" | "markdown_chat" | "cli_json";
 
 export interface AgentUiHostCapabilities {
+  taskSurface: { operation: string; panels: readonly string[]; open: string; densities: readonly string[]; preferences: readonly string[] };
   protocolVersion: typeof AGENT_UI_CATALOG_VERSION;
   allowedComponentKinds: readonly string[];
   registeredQueries: readonly string[];
@@ -29,6 +30,7 @@ export interface AgentUiHostCapabilities {
 
 export function getAgentUiProtocolManifest(): AgentUiHostCapabilities {
   return {
+    taskSurface: {operation:"save_checkpoint", panels:["guidance","products","observations","feedback","next"],open:"/tasks?jobId={jobId}",densities:["chat","dashboard","outliner"],preferences:["minimal","auto","rich"]},
     protocolVersion: AGENT_UI_CATALOG_VERSION,
     allowedComponentKinds: AGENT_UI_COMPONENT_KINDS,
     registeredQueries: [
