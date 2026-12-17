@@ -344,6 +344,9 @@ describe("Beta 1 §7 STEP Elements & Independent Reward Settlement", () => {
   });
 
   it("Row 2: recovers Semantic Field observations/attendance on cardless failure, isolates needs_attention classroom-result, and validates audio anchor bounds", async () => {
+  // Exercise the Full integration explicitly even when CI defaults to Core.
+  vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "full");
+  vi.stubEnv("STUDENT_TRACK_EDITION", "full");
     const { suffix, semester, klass, students: [s1, s2] } = await createSyntheticRoster("row2");
     const session = await prisma.classSession.create({
       data: { code: `20990310${suffix.slice(-2)}`, semesterId: semester.id, semesterNumber: 1, lessonNumber: 1, type: "REGULAR", date: "2099-03-10", classId: klass.id },

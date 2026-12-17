@@ -21,7 +21,7 @@ export default function AboutPanel() {
       <Section className="system-about-card" title={capabilities.audioTranscription ? "可选集成" : "Core 能力边界"} description={capabilities.audioTranscription ? "外部工具不属于 Student Track 发布物。" : "录音转写与企微家校仅在 Full 版提供。"} actions={<span aria-hidden="true">03</span>}>
         <p>{capabilities.audioTranscription
           ? "WeComCatch、Apple 本机语音识别 和云端模型按显式配置接入；未配置时不影响学生档案和课堂记录等核心能力。"
-          : "Core 不探测、不启动也不调用 录音转写 或 WCG；普通 LLM、学生档案和反馈工作流仍可使用。"}</p>
+          : "Core 不探测、不启动也不调用录音转写或 WCG；普通 LLM、学生档案和反馈工作流仍可使用。"}</p>
       </Section>
     </div>
     <Section title="版本更新" description="只展示正式版本和当前开发线中用户能直接感受到的变化。">

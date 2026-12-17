@@ -87,7 +87,7 @@ test("RC 独立题篮与固定试卷跨刷新并导出",async({page,request})=>{
   await page.getByRole("searchbox", { name: "搜索题库" }).fill(stem);
   const article=page.locator("article").filter({hasText:stem});
   await expect(article.getByText("范围可用",{exact:true})).toBeVisible();
-  await page.getByRole("button", { name: /离子反应/ }).click();
+  await page.getByRole("button", { name: /^离子反应\s+\d+$/ }).click();
   await page.getByLabel("能力标签", { exact: true }).selectOption("合成能力推导");
   await page.getByRole("checkbox", { name: "仅当前范围可用" }).check();
   await article.getByRole("button", { name: "加入题篮" }).click();

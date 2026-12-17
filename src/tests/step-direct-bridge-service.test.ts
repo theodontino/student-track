@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { ASSISTANT_ROSTER_RAW_TEXT_PREFIX } from "@/lib/classroom-import-source";
 import {
@@ -106,10 +106,14 @@ function resultEnvelope(transferId: string, revision: number, stepSessionId: str
 }
 
 beforeEach(async () => {
+  // Exercise the Full integration explicitly even when CI defaults to Core.
+  vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "full");
+  vi.stubEnv("STUDENT_TRACK_EDITION", "full");
   fixture = await createFixture();
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await prisma.stepBridgeTransfer.deleteMany({ where: { sessionId: fixture.session.id } });
   await prisma.draftRecord.deleteMany({ where: { sessionCode: fixture.session.code } });
   await prisma.classSession.delete({ where: { id: fixture.session.id } });

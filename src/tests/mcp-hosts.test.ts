@@ -66,6 +66,7 @@ it("registers both fresh hosts only after a teacher confirms on this origin",asy
   vi.stubEnv("STUDENT_TRACK_TEACHER_CONFIRMATION_VERIFIER",
     ["scrypt-v1",salt.toString("hex"),scryptSync(secret,salt,32).toString("hex")].join("$"));
   vi.stubEnv("STUDENT_TRACK_EDITION","full");
+  vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION","full");
   vi.spyOn(bridge,"hostHome").mockReturnValue(home);
   vi.spyOn(bridge,"checkBridge").mockResolvedValue(true);
   try{

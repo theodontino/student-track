@@ -97,7 +97,7 @@ test.describe("Student Track Core edition", () => {
 
       await page.goto("/system/about");
       await expect(page.getByText("Core 版", { exact: true })).toBeVisible();
-      await expect(page.getByText(/Core 不探测、不启动也不调用 FunASR、通义听悟、阿里云 ASR 或 WCG/)).toBeVisible();
+      await expect(page.getByText(/Core 不探测、不启动也不调用录音转写或 WCG/)).toBeVisible();
 
       const pdfResponse = await request.post("/api/feedback/assessment-pdf", {
         multipart: { sessionCode: "" },

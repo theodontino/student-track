@@ -14,6 +14,9 @@ import { TEST_FIXTURE } from "../../scripts/test-fixture-data";
 let root = "";
 
 beforeEach(async () => {
+  // Exercise the Full integration explicitly even when CI defaults to Core.
+  vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "full");
+  vi.stubEnv("STUDENT_TRACK_EDITION", "full");
   root = await fs.mkdtemp(path.join(os.tmpdir(), "student-track-wcg-photo-"));
   vi.stubEnv("STUDENT_TRACK_MEDIA_ROOT", root);
   vi.stubEnv("WECOMCATCH_API_BASE_URL", "http://127.0.0.1:3210");

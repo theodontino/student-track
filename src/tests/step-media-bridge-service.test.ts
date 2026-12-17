@@ -55,6 +55,9 @@ async function createFixture() {
 }
 
 beforeEach(async () => {
+  // Exercise the Full integration explicitly even when CI defaults to Core.
+  vi.stubEnv("NEXT_PUBLIC_STUDENT_TRACK_EDITION", "full");
+  vi.stubEnv("STUDENT_TRACK_EDITION", "full");
   root = await fs.mkdtemp(path.join(os.tmpdir(), "student-track-step-media-"));
   vi.stubEnv("STUDENT_TRACK_MEDIA_ROOT", root);
   fixture = await createFixture();

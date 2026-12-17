@@ -6,6 +6,11 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version:"2.0.0-rc.3",
+    title:"助教标注审核与课堂录音",
+    changes:["按组核对助教提交的标签和题间关系，复用教师校准过的名称。","备课时分别估算独练、讲解和合讲补充时间。","macOS Full 使用 Apple 本机转写，按原文证据核对助教整理的课堂事实。"],
+  },
+  {
     version:"2.0.0-rc.2",
     title:"题库研究与教学资料",
     changes:["按小问、考法和考试来源检索，比较题篮与课时预算。","分段修订大纲、讲义和课件，向外部助教共享已选内容。","macOS Full 支持本地版面分析与缺字页 OCR，收题前须核对。"],
