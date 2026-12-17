@@ -55,14 +55,14 @@ export default function LocalToolStatusPanel() {
       actions={<Button variant="secondary" onClick={() => void load()} disabled={loading}>{loading ? "检查中…" : "重新检查"}</Button>}
     >
       <div className="local-tools-panel__body">
-        <StatusBanner tone="warning">音频转写使用 auto 模式时会依次尝试通义听悟、本地 FunASR 和阿里云 ASR，音频可能上传到云端。</StatusBanner>
+        <StatusBanner tone="info">Apple 本机离线转写，不上传音频。后续模型分析另行确认。</StatusBanner>
         {error && <ErrorState message={error} action={<Button onClick={() => void load()}>重试</Button>} />}
         {loading && !data ? <LoadingState label="正在检查本地工具…" /> : <div className="local-tool-grid" aria-live="polite">
           {data?.tools.map((tool) => {
             const open = expanded.has(tool.id);
             return <article key={tool.id} className={`local-tool-card is-${tool.status}`}>
               <header>
-                <div className="local-tool-card__identity"><span aria-hidden="true">{tool.id === "funasr" ? "ASR" : "WC"}</span><div><h3>{tool.name}</h3><p>{tool.summary}</p></div></div>
+                <div className="local-tool-card__identity"><span aria-hidden="true">{tool.id === "apple-speech" ? "ASR" : "WC"}</span><div><h3>{tool.name}</h3><p>{tool.summary}</p></div></div>
                 <Badge tone={STATUS_TONE[tool.status]}>{STATUS_LABEL[tool.status]}</Badge>
               </header>
               {tool.notice && <p className="local-tool-card__notice">{tool.notice}</p>}

@@ -6,5 +6,5 @@ import { getProductCapabilities } from "@/lib/product-edition";
 
 export default function IntegrationsPanel() {
   const capabilities = getProductCapabilities();
-  return <main className="system-integrations-workspace"><PageHeader title="集成与本地工具" description="检查 STEP、WeComCatch、FunASR 及本机依赖，启用可选的本地工具入口。" />{capabilities.stepDirectBridge && <StepBridgePanel />}<LocalToolStatusPanel /><div id="wecom-access" className="system-integration-anchor"><WeComAccessPanel /></div></main>;
+  return <main className="system-integrations-workspace"><PageHeader title="集成与本地工具" description="检查 STEP、WeComCatch、Apple 本机语音识别 及本机依赖，启用可选的本地工具入口。" />{capabilities.stepDirectBridge && <StepBridgePanel />}<LocalToolStatusPanel /><div id="wecom-access" className="system-integration-anchor"><WeComAccessPanel /></div></main>;
 }

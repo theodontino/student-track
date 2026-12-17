@@ -11,7 +11,7 @@ import {
   taskToView,
   updateDiarizeTask,
 } from "@/lib/diarize-tasks";
-import { normalizeHotwordText } from "@/lib/diarize-hotwords";
+
 
 let tempDir = "";
 const originalDataDir = process.env.DIARIZE_DATA_DIR;
@@ -27,14 +27,6 @@ afterEach(() => {
 });
 
 describe("diarize task files", () => {
-  it("normalizes hotwords from legacy and active formats", () => {
-    expect(normalizeHotwordText("# comment\n侯氏制碱法|索尔维制碱法\n氯化钠\n侯氏制碱法\n")).toEqual([
-      "侯氏制碱法",
-      "索尔维制碱法",
-      "氯化钠",
-    ]);
-  });
-
   it("creates, lists, updates, and reads a task result", async () => {
     const task = await createDiarizeTask({
       engine: "local",
@@ -68,7 +60,7 @@ describe("diarize task files", () => {
     const retry = await createRetryDiarizeTask(source);
     await expect(fs.promises.readFile(retry.inputPath, "utf8")).resolves.toBe("audio-bytes");
     expect(retry.retryOf).toBe(source.id);
-    expect(retry.engine).toBe("auto");
+    expect(retry.engine).toBe("local");
   });
 
   it("rebases stored task paths after the data directory moves", async () => {

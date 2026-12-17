@@ -7,8 +7,6 @@ import {
   taskToView,
   updateDiarizeTask,
 } from "./diarize-tasks";
-import { buildDiarizeHotwordFile } from "./diarize-hotwords";
-
 export type DiarizeEvent =
   | { type: "task"; task: Awaited<ReturnType<typeof taskToView>> }
   | { type: "log"; stream: "stdout" | "stderr"; content: string }
@@ -27,27 +25,8 @@ export async function runDiarizeTask(task: DiarizeTask, emit: Emit): Promise<Dia
   emit({ type: "task", task: await taskToView(currentTask) });
 
   const runner = path.join(process.cwd(), "diarize.sh");
-  const args = [
-    currentTask.inputPath,
-    "--engine", currentTask.engine,
-    "--output-dir", currentTask.outputDir,
-  ];
-  if (currentTask.speakerCount !== null) {
-    args.push("--speaker-count", String(currentTask.speakerCount));
-  }
-
-  const env = { ...process.env };
-  try {
-    const hotwords = await buildDiarizeHotwordFile(currentTask);
-    env.FUNASR_HOTWORD = hotwords.path;
-    appendDiarizeLog(
-      currentTask,
-      `==> Student Track 热词: ${hotwords.totalCount} 个，其中学生姓名 ${hotwords.studentNameCount} 个\n`,
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    appendDiarizeLog(currentTask, `==> Student Track 热词生成失败，继续转写: ${message}\n`);
-  }
+  const args = [currentTask.inputPath,currentTask.outputDir];
+  const env = {NODE_ENV: process.env.NODE_ENV, HOME:process.env.HOME, PATH:process.env.PATH, TMPDIR:process.env.TMPDIR,LANG:"en_US.UTF-8"};
 
   return new Promise((resolve) => {
     const child = spawn(runner, args, {
@@ -104,7 +83,7 @@ export async function runDiarizeTask(task: DiarizeTask, emit: Emit): Promise<Dia
 
       currentTask = await updateDiarizeTask(currentTask.id, {
         status: "failed",
-        error: `转写脚本退出，code=${code}`,
+        error: code===69?"请检查 Apple 语音识别和简体中文语音资源":code===65?"未检测到语音":"Apple 本机转写失败，请检查系统版本、开发工具及音频格式",
         finishedAt: new Date().toISOString(),
       });
       emit({ type: "error", message: currentTask.error || "转写失败", task: await taskToView(currentTask, true) });

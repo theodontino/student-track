@@ -191,14 +191,14 @@ test.describe.serial("v0.20.1 interaction polish", () => {
       contentType: "application/json",
       body: JSON.stringify({
         checkedAt: "2026-07-16T00:00:00.000Z",
-        tools: [{ id: "funasr", name: "音频转写 / FunASR", status: "available", summary: "静态检查通过", checks: [{ id: "entry", label: "项目转写入口", status: "available", detail: "入口可执行", path: "/tmp/funasr/diarize.sh" }] }],
+        tools: [{ id: "apple-speech", name: "音频转写 / Apple Speech", status: "available", summary: "静态检查通过", checks: [{ id: "entry", label: "项目转写入口", status: "available", detail: "入口可执行", path: "/tmp/apple-speech/diarize.sh" }] }],
       }),
     }));
     await page.goto("/system/integrations");
     await expect(page.getByRole("heading", { name: "本地工具状态" })).toBeVisible();
-    await expect(page.getByText("/tmp/funasr/diarize.sh")).toHaveCount(0);
+    await expect(page.getByText("/tmp/apple-speech/diarize.sh")).toHaveCount(0);
     await page.getByRole("button", { name: "查看 1 项检查详情" }).click();
-    await expect(page.getByText("/tmp/funasr/diarize.sh")).toBeVisible();
+    await expect(page.getByText("/tmp/apple-speech/diarize.sh")).toBeVisible();
     await expect(page.locator("#wecom-access")).toBeVisible();
     await expect(page.getByRole("heading", { name: "企微家校工作区" })).toBeVisible();
     await expect(page.getByText("WeComCatch 手动同步")).toHaveCount(0);

@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getLocalToolsStatus,
-  inspectFunASR,
+
   inspectWccHandoff,
   preflightDiarize,
   resolveWccHandoffPaths,
@@ -32,18 +32,10 @@ function writeFile(targetPath: string, content = "fixture", executable = false) 
   if (executable) fs.chmodSync(targetPath, 0o755);
 }
 
-function installFunASRFixture(cwd: string, homeDir: string, includeVenv = true) {
-  const toolDir = path.join(homeDir, "tools", "funasr-diarize");
-  writeFile(path.join(cwd, "diarize.sh"), "#!/bin/sh\n", true);
-  writeFile(path.join(toolDir, "diarize_auto.sh"), "#!/bin/sh\n", true);
-  writeFile(path.join(toolDir, "diarize.sh"), "#!/bin/sh\n", true);
-  writeFile(path.join(toolDir, "diarize_tingwu.sh"), "#!/bin/sh\n", true);
-  writeFile(path.join(toolDir, "diarize_aliyun.sh"), "#!/bin/sh\n", true);
-  if (includeVenv) writeFile(path.join(toolDir, "venv", "bin", "python"), "#!/bin/sh\n", true);
-  writeFile(path.join(toolDir, "hotwords_active.txt"), "chemistry\n");
-  fs.mkdirSync(path.join(cwd, "data", "diarize"), { recursive: true });
+function installSpeechFixture(cwd:string){
+ writeFile(path.join(cwd,"diarize.sh"),"#!/bin/sh",true);
+ writeFile(path.join(cwd,"native","LocalSpeech.swift"));
 }
-
 function installWccHandoffFixture(cwd: string) {
   const root = path.join(cwd, "wcc-exchange");
   fs.mkdirSync(path.join(root, "v1", "packages"), { recursive: true });
@@ -69,7 +61,7 @@ describe("local-tool-status-service", () => {
 
   fullOnlyIt("reports available fixtures without returning API token contents", () => {
     const { cwd, homeDir } = temporaryProject();
-    installFunASRFixture(cwd, homeDir);
+    installSpeechFixture(cwd);
     const exchangeRoot = installWccHandoffFixture(cwd);
     const commandDir = path.join(cwd, "commands");
     writeFile(path.join(commandDir, "ffmpeg"), "#!/bin/sh\n", true);
@@ -86,25 +78,19 @@ describe("local-tool-status-service", () => {
     });
 
     expect(result.tools.map((tool) => [tool.id, tool.status])).toEqual([
-      ["funasr", "available"],
+      ["apple-speech", "available"],
       ["wecomcatch", "available"],
     ]);
     expect(JSON.stringify(result)).not.toContain("never-return-this");
   });
 
-  fullOnlyIt("uses warnings for optional FunASR dependencies and blocks only selected core paths", () => {
-    const { cwd, homeDir } = temporaryProject();
-    installFunASRFixture(cwd, homeDir, false);
-    const options = { cwd, homeDir, env: { PATH: "" } };
-
-    expect(inspectFunASR(options).status).toBe("warning");
-    expect(preflightDiarize("auto", options)).toEqual({ ready: true, blockers: [] });
-    expect(preflightDiarize("local", options)).toMatchObject({
-      ready: false,
-      blockers: [expect.stringContaining("Python")],
-    });
-  });
-
+  fullOnlyIt("requires the native helper and refuses cloud transcription",()=>{
+ const {cwd}=temporaryProject();
+ expect(preflightDiarize("local",{cwd}).ready).toBe(false);
+ installSpeechFixture(cwd);
+ expect(preflightDiarize("local",{cwd}).ready).toBe(true);
+ expect(preflightDiarize("tingwu",{cwd}).ready).toBe(false);
+ });
   fullOnlyIt("reports an unusable handoff path without inspecting WCC runtime", () => {
     const { cwd, homeDir } = temporaryProject();
     const blockedParent = path.join(cwd, "blocked");

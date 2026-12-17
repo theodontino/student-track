@@ -89,10 +89,6 @@ export function DiarizeTaskComposer({
         </div>
       </div>
 
-      {(engine === "tingwu" || engine === "auto") && (
-        <StatusBanner tone="warning">{engine === "auto" ? "自动模式当前优先使用云端，音频可能上传；如需完全本地处理，请选择“本地”。" : "听悟模式会调用阿里云并上传音频到 OSS。"}</StatusBanner>
-      )}
-
       <div className="flex flex-wrap gap-3">
         <Button onClick={onStartTask} disabled={busy || !audioFile}>{busy ? "处理中…" : "开始转写"}</Button>
         {activeTask?.status === "failed" && <Button variant="secondary" onClick={() => onRetryTask(activeTask.id)} disabled={busy}>重试</Button>}

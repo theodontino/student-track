@@ -31,9 +31,7 @@ export function isDiarizeSessionState(value: unknown): value is DiarizeSessionSt
 }
 
 export const DIARIZE_ENGINES: Array<{ value: DiarizeEngine; label: string; note: string }> = [
-  { value: "auto", label: "自动", note: "先云端，失败后降级" },
-  { value: "local", label: "本地", note: "不上传云端" },
-  { value: "tingwu", label: "听悟", note: "使用阿里云" },
+  { value: "local", label: "Apple 本机转写", note: "简体中文 · 离线 · 带时间轴" },
 ];
 
 export const DIARIZE_STATUS_LABEL: Record<DiarizeTaskStatus, string> = {

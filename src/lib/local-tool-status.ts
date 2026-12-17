@@ -9,7 +9,7 @@ export interface LocalToolCheck {
 }
 
 export interface LocalToolStatus {
-  id: "funasr" | "wecomcatch";
+  id: "apple-speech" | "wecomcatch";
   name: string;
   status: LocalToolAvailability;
   summary: string;

@@ -26,8 +26,8 @@ describe("GET /api/system/local-tools", () => {
     getLocalToolsStatus.mockReturnValue({
       checkedAt: "2026-07-12T00:00:00.000Z",
       tools: [{
-        id: "funasr",
-        name: "FunASR",
+        id: "apple-speech",
+        name: "Apple Speech",
         status: "warning",
         summary: "warning",
         checks: [],
@@ -39,7 +39,7 @@ describe("GET /api/system/local-tools", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       checkedAt: "2026-07-12T00:00:00.000Z",
-      tools: [expect.objectContaining({ id: "funasr", status: "warning" })],
+      tools: [expect.objectContaining({ id: "apple-speech", status: "warning" })],
     });
     expect(getLocalToolsStatus).toHaveBeenCalledOnce();
   });

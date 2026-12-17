@@ -95,7 +95,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Start-
 | 教学总结 | 按课次或日期汇总确定性教学事实，按需生成教师 AI 解读，并管理可追溯的家校沟通观察 |
 | 数据导出 | 6 Sheet Excel：档案/学期班级归属/指标/事件/沟通/考勤，日期范围可恢复 |
 | 学期管理 | 学期列表/详情、学期班级创建与编辑、课次创建/删除/排序 |
-| 系统中心 | 四套本地配色、LLM 配置、WeCom/FunASR 集成状态、第三方工具入口、数据库备份、操作日志、项目介绍与开源许可 |
+| 系统中心 | 四套本地配色、LLM 配置、WeCom/Apple Speech 集成状态、第三方工具入口、数据库备份、操作日志、项目介绍与开源许可 |
 | 企微家校 | 阅读第三方工具使用须知后启用；显式扫描 WCG handoff 包及不可变修订、在本机完成提取与 replacement/correction 教师复核，并写回不可变回执 |
 
 ## 前端结构

@@ -220,13 +220,17 @@ describe("session recording archive", () => {
 
 
     const {readRecordingChunk,submitRecordingAnalysis}=await import("@/services/recording-analysis");
-    const {fingerprint}=await readRecordingChunk({operation:"read_recording_chunk",recordingId:recording.id});
+    const {fingerprint,evidence}=await readRecordingChunk({operation:"read_recording_chunk",recordingId:recording.id});
     const chunk={index:0,lessonFacts:[{kind:"content",text:"氧化还原",quote:"氧化还原反应"}],studentEvents:[]};
     const input={operation:"submit_recording_analysis",recordingId:recording.id,fingerprint,chunks:[chunk]};
     await expect(submitRecordingAnalysis({...input,fingerprint:"0".repeat(64)})).rejects.toThrow();
     await expect(submitRecordingAnalysis({...input,chunks:[chunk,chunk]})).rejects.toThrow();
     await expect(submitRecordingAnalysis({...input,chunks:[{...chunk,lessonFacts:[{...chunk.lessonFacts[0],quote:"虚构"}]}]})).rejects.toThrow();
+    await expect(submitRecordingAnalysis({...input,chunks:[{...chunk,lessonFacts:[{...chunk.lessonFacts[0],quote:"@999999"}]}]})).rejects.toThrow();
+    chunk.lessonFacts[0].quote=evidence.find(r=>r.text.includes("氧化还原"))!.id;
     const saved=await submitRecordingAnalysis(input);
+    const draft=await prisma.draftRecord.findUniqueOrThrow({where:{id:saved.draftId!}});
+    expect(JSON.parse(draft.parsedResult).lessonFacts[0].quote.text).toBe(transcribedText);
     expect(saved.status).toBe("review_pending");
     await expect(submitRecordingAnalysis(input)).rejects.toThrow();
     expect((await prisma.classSession.findUniqueOrThrow({where:{id:fixture.session.id}})).transcriptFactsSnapshot).toBeNull();

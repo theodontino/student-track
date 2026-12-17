@@ -34,7 +34,7 @@ function errorMessage(error: unknown, fallback: string) {
 export default function DiarizeWorkspace() {
   const router = useRouter();
   const [audioFile, setAudioFile] = useState<File | null>(null);
-  const [engine, setEngine] = useState<DiarizeEngine>("auto");
+  const [engine, setEngine] = useState<DiarizeEngine>("local");
   const [tasks, setTasks] = useState<DiarizeTask[]>([]);
   const [activeTask, setActiveTask] = useState<DiarizeTask | null>(null);
   const [logs, setLogs] = useState("");
@@ -50,7 +50,7 @@ export default function DiarizeWorkspace() {
     validate: isDiarizeSessionState,
     restore: (saved) => {
       if (!saved) return;
-      setEngine(saved.engine);
+      setEngine("local");
       if (saved.activeTaskId) void openTask(saved.activeTaskId);
     },
   });

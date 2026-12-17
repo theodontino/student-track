@@ -17,18 +17,6 @@ interface LocalToolStatusOptions {
   homeDir?: string;
 }
 
-interface ResolvedFunASRPaths {
-  projectRunner: string;
-  toolDir: string;
-  autoRunner: string;
-  localRunner: string;
-  tingwuRunner: string;
-  aliyunRunner: string;
-  venvPython: string;
-  hotwords: string;
-  dataDir: string;
-}
-
 interface ResolvedWccHandoffPaths {
   exchangeRoot: string;
   packages: string;
@@ -57,37 +45,6 @@ function resolveOverride(
   homeDir: string,
 ) {
   return value?.trim() ? expandPath(value.trim(), baseDir, homeDir) : fallback;
-}
-
-export function resolveFunASRPaths(options: LocalToolStatusOptions = {}): ResolvedFunASRPaths {
-  const cwd = options.cwd ?? process.cwd();
-  const env = options.env ?? process.env;
-  const homeDir = options.homeDir ?? os.homedir();
-  const defaultToolDir = path.join(homeDir, "tools", "funasr-diarize");
-  const toolDir = resolveOverride(
-    env.STUDENT_TRACK_DIARIZE_TOOL_DIR ?? env.CHEM_TRACK_DIARIZE_TOOL_DIR,
-    defaultToolDir,
-    cwd,
-    homeDir,
-  );
-  const defaultVenv = path.join(homeDir, "tools", "funasr-diarize", "venv");
-
-  return {
-    projectRunner: path.join(cwd, "diarize.sh"),
-    toolDir,
-    autoRunner: path.join(toolDir, "diarize_auto.sh"),
-    localRunner: path.join(toolDir, "diarize.sh"),
-    tingwuRunner: path.join(toolDir, "diarize_tingwu.sh"),
-    aliyunRunner: path.join(toolDir, "diarize_aliyun.sh"),
-    venvPython: path.join(resolveOverride(env.FUNASR_VENV, defaultVenv, cwd, homeDir), "bin", "python"),
-    hotwords: resolveOverride(
-      env.STUDENT_TRACK_BASE_HOTWORDS ?? env.CHEM_TRACK_BASE_HOTWORDS,
-      path.join(toolDir, "hotwords_active.txt"),
-      cwd,
-      homeDir,
-    ),
-    dataDir: resolveOverride(env.DIARIZE_DATA_DIR, path.join(cwd, "data", "diarize"), cwd, homeDir),
-  };
 }
 
 export function resolveWccHandoffPaths(options: LocalToolStatusOptions = {}): ResolvedWccHandoffPaths {
@@ -164,19 +121,6 @@ function dataDirectoryReady(targetPath: string) {
   return Boolean(parent && canAccess(parent, fs.constants.W_OK | fs.constants.X_OK));
 }
 
-function findExecutable(command: string, env: Readonly<Record<string, string | undefined>>, cwd: string) {
-  if (command.includes(path.sep)) {
-    const candidate = path.isAbsolute(command) ? command : path.resolve(cwd, command);
-    return executableFile(candidate) ? candidate : null;
-  }
-
-  for (const entry of (env.PATH ?? "").split(path.delimiter)) {
-    const candidate = path.join(entry || cwd, command);
-    if (executableFile(candidate)) return candidate;
-  }
-  return null;
-}
-
 function check(
   id: string,
   label: string,
@@ -200,104 +144,17 @@ function summaryFor(status: LocalToolAvailability) {
   return "缺少必要的本地依赖";
 }
 
-export function inspectFunASR(options: LocalToolStatusOptions = {}): LocalToolStatus {
-  const env = options.env ?? process.env;
-  const cwd = options.cwd ?? process.cwd();
-  const paths = resolveFunASRPaths(options);
-  const ffmpeg = findExecutable("ffmpeg", env, cwd);
-  const ffprobe = findExecutable("ffprobe", env, cwd);
-  const dataDirExists = isDirectory(paths.dataDir);
-  const checks: LocalToolCheck[] = [
-    check(
-      "project-runner",
-      "项目转写入口",
-      executableFile(paths.projectRunner) ? "available" : "unavailable",
-      executableFile(paths.projectRunner) ? "入口可执行" : "缺少可执行的 diarize.sh",
-      paths.projectRunner,
-    ),
-    check(
-      "tool-directory",
-      "FunASR 工具目录",
-      readableDirectory(paths.toolDir) ? "available" : "unavailable",
-      readableDirectory(paths.toolDir) ? "目录可读取" : "目录不存在或不可读取",
-      paths.toolDir,
-    ),
-    check(
-      "auto-runner",
-      "自动转写入口",
-      executableFile(paths.autoRunner) ? "available" : "unavailable",
-      executableFile(paths.autoRunner) ? "入口可执行" : "auto 模式入口不存在或不可执行",
-      paths.autoRunner,
-    ),
-    check(
-      "local-runner",
-      "本地转写入口",
-      executableFile(paths.localRunner) ? "available" : "warning",
-      executableFile(paths.localRunner) ? "入口可执行" : "local 模式入口不存在或不可执行",
-      paths.localRunner,
-    ),
-    check(
-      "tingwu-runner",
-      "通义听悟入口",
-      executableFile(paths.tingwuRunner) ? "available" : "warning",
-      executableFile(paths.tingwuRunner) ? "入口可执行" : "tingwu 模式入口不存在或不可执行",
-      paths.tingwuRunner,
-    ),
-    check(
-      "aliyun-runner",
-      "阿里云 ASR 入口",
-      executableFile(paths.aliyunRunner) ? "available" : "warning",
-      executableFile(paths.aliyunRunner) ? "入口可执行" : "阿里云回退入口不存在或不可执行",
-      paths.aliyunRunner,
-    ),
-    check(
-      "venv-python",
-      "本地 Python 环境",
-      executableFile(paths.venvPython) ? "available" : "warning",
-      executableFile(paths.venvPython) ? "虚拟环境 Python 可执行" : "本地模式所需 Python 不存在或不可执行",
-      paths.venvPython,
-    ),
-    check(
-      "ffmpeg",
-      "ffmpeg",
-      ffmpeg ? "available" : "warning",
-      ffmpeg ? "命令可执行" : "PATH 中未找到 ffmpeg",
-      ffmpeg ?? undefined,
-    ),
-    check(
-      "ffprobe",
-      "ffprobe",
-      ffprobe ? "available" : "warning",
-      ffprobe ? "命令可执行" : "PATH 中未找到 ffprobe",
-      ffprobe ?? undefined,
-    ),
-    check(
-      "base-hotwords",
-      "基础热词",
-      readableFile(paths.hotwords) ? "available" : "warning",
-      readableFile(paths.hotwords) ? "热词文件可读取" : "未找到基础热词；仍可使用学生姓名热词",
-      paths.hotwords,
-    ),
-    check(
-      "data-directory",
-      "转写数据目录",
-      dataDirectoryReady(paths.dataDir) ? "available" : "unavailable",
-      dataDirectoryReady(paths.dataDir)
-        ? dataDirExists ? "目录可写" : "目录尚未创建，父目录可写"
-        : "目录不可写且无法安全创建",
-      paths.dataDir,
-    ),
+export function inspectAppleSpeech(options: LocalToolStatusOptions = {}): LocalToolStatus {
+  const cwd=options.cwd??process.cwd();
+  const data=resolveOverride((options.env??process.env).DIARIZE_DATA_DIR,path.join(cwd,"data","diarize"),cwd,options.homeDir??os.homedir());
+  const runner=path.join(cwd,"diarize.sh");
+  const swift=path.join(cwd,"native","LocalSpeech.swift");
+  const checks=[
+    check("runner","Apple Speech",executableFile(runner)&&readableFile(swift)?"available":"unavailable","本机转写入口与 Swift 源文件",runner),
+    check("data","输出目录",dataDirectoryReady(data)?"available":"unavailable","本地转写档案",data)
   ];
-  const status = overallStatus(checks);
-
-  return {
-    id: "funasr",
-    name: "音频转写 / FunASR",
-    status,
-    summary: summaryFor(status),
-    checks,
-    notice: "auto 模式会依次尝试通义听悟、本地 FunASR 和阿里云 ASR；音频可能上传到云端服务。",
-  };
+  const status=overallStatus(checks);
+  return {id:"apple-speech",name:"Apple 本机语音识别",status,checks,summary:summaryFor(status),notice:"仅检查入口和目录。转写需要 macOS 26+、Swift 工具链和已安装的简体中文语音资源。"};
 }
 
 export function inspectWccHandoff(options: LocalToolStatusOptions = {}): LocalToolStatus {
@@ -348,7 +205,7 @@ export function getLocalToolsStatus(options: LocalToolStatusOptions = {}): Local
   assertProductCapability("localToolStatus");
   return {
     checkedAt: new Date().toISOString(),
-    tools: [inspectFunASR(options), inspectWccHandoff(options)],
+    tools: [inspectAppleSpeech(options), inspectWccHandoff(options)],
   };
 }
 
@@ -356,21 +213,7 @@ export function preflightDiarize(
   engine: DiarizeEngine,
   options: LocalToolStatusOptions = {},
 ): LocalToolPreflight {
-  const paths = resolveFunASRPaths(options);
-  const blockers: string[] = [];
-  const engineRunner = engine === "auto"
-    ? paths.autoRunner
-    : engine === "local"
-      ? paths.localRunner
-      : paths.tingwuRunner;
-
-  if (!executableFile(paths.projectRunner)) blockers.push("项目转写入口 diarize.sh 不存在或不可执行");
-  if (!readableDirectory(paths.toolDir)) blockers.push("FunASR 工具目录不存在或不可读取");
-  if (!executableFile(engineRunner)) blockers.push(`${engine} 模式入口不存在或不可执行`);
-  if (engine === "local" && !executableFile(paths.venvPython)) {
-    blockers.push("local 模式所需虚拟环境 Python 不存在或不可执行");
-  }
-  if (!dataDirectoryReady(paths.dataDir)) blockers.push("转写数据目录不可写且无法安全创建");
-
-  return { ready: blockers.length === 0, blockers };
+  const blockers=inspectAppleSpeech(options).checks.filter(c=>c.status==="unavailable").map(c=>c.label+"不可用");
+  if(engine==="tingwu") blockers.push("已停用云端转写，请选择本机转写");
+  return {ready:!blockers.length,blockers};
 }

@@ -69,3 +69,11 @@ export function splitTranscript(rawText: string, size = TRANSCRIPT_CHUNK_CHARS):
   }
   return chunks;
 }
+
+// Offsets refer to the original transcript, never to corrected text.
+export function transcriptEvidence(chunk: {text:string;start:number}) {
+  return Array.from(chunk.text.matchAll(/[^\r\n]{1,450}/gu), match=>{
+    const start=chunk.start+match.index;
+    return {id:"@"+start,start,text:match[0]};
+  }).filter(row=>row.text.trim());
+}

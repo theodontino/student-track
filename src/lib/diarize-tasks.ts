@@ -120,7 +120,7 @@ export async function createDiarizeTask(input: {
   const task: DiarizeTask = {
     id,
     title: input.title?.trim() || inputFileName,
-    engine: input.engine,
+    engine: "local",
     speakerCount: input.speakerCount ?? null,
     status: "queued",
     inputFileName,

@@ -202,7 +202,7 @@ handoff 修订沿用 v1 文件契约，以 root/parent/revision 建立不可变�
 
 音频转写是 NL 录入的辅助输入，不是核心领域模型。转写任务、音频文件、日志和中间结果保存在 `data/diarize/`，不写入 Prisma 业务表；只有用户将转写文本送入 NL 录入并复核确认后，才可能产生正式的评价、考勤、事件或沟通记录。
 
-Student Track 的本地转写入口通过项目根目录 `diarize.sh` 委托外部 FunASR 工具。项目入口负责选择 Student Track 适用的模型、纯转写模式和任务级热词；外部工具保留通用能力，不承担 Student Track 的学生名单或业务语义。
+macOS Full 使用 Apple SpeechTranscriber 离线识别，保存时间范围与原文。模型分析不能改写来源。
 
 转写结果可用于提高录入效率，但不是事实来源。姓名匹配、未提及学生缺勤、课次边界和最终写入仍由 NL 解析后的确定性逻辑及教师复核控制。
 
