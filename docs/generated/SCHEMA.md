@@ -695,6 +695,8 @@ erDiagram
     DATETIME createdAt
     DATETIME reviewedAt
     TEXT acceptedTag
+    TEXT peerQuestionId
+    TEXT peerVersionId
     TEXT annotationId
   }
   QuestionUsageRecord {
@@ -2501,6 +2503,8 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 | `reviewedAt` | `DATETIME` | 否 |  |
 | `acceptedTag` | `TEXT` | 否 |  |
+| `peerQuestionId` | `TEXT` | 否 |  |
+| `peerVersionId` | `TEXT` | 否 |  |
 | `annotationId` | `TEXT` | 否 |  |
 
 

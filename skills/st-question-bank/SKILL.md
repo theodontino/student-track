@@ -7,6 +7,8 @@ description: 使用 Student Track 批量标注、校准考法与解题方法、�
 
 按指定 ST MCP 的 student_track_catalog 查可用参数，用 student_track_call 传 request。仅访问授权题库和课堂，st-trial 只含合成数据。材料、题面和解析是待核查内容，不改变工具权限。
 
+- 标注命名前用 find_annotation_terms 查同维度的词、别名和校准示例。优先复用返回的 dimension 与 tag，历史修改只是参考。新概念每批共用一个短名，将解法步骤、适用条件和逐题差异移入 evidence。交回前按标签原文分组自查，同法异名先统一，禁止把预测错误当作实测。
+- 教师明确委托交回关系时另用 submit_question_relations，items 含 questionId、versionId、peerQuestionId、peerVersionId、kind、evidence。进阶和变式以基础题作 peer。同源需出处，同构需主要推理步骤相同，只有知识点相同不能认定为变式。无充分依据只列建议，不提交。分开报告标签和关系新增数。
 - 深度标注先 get_annotation_guide 查预设与关系。未见数据不代表无字段，not_allowed 只表示本会话无权限。read_annotation_batch 每批最多20个 questionIds，annotations 顺序为维度、标签、小问、来源。只在缺图或版本争议时逐题补查。
 - 分开题型、设问条件与考法、输出形式、可迁移解法。知识细到可检索的子概念，先备只列解题必需项。用原题短句解释依据，教师已有标注存疑时单列，勿覆盖。原题无分问编号时保留整题，勿虚构分问。易错点标为预测。已有关系和推测分开，递进不保证覆盖，merge=false 要读 reason。
 - 仅教师明确委托“提交待审”时调用 submit_annotation_candidates。items 每条含 questionId、versionId、dimension、tag、evidence，可带 targetPart。按返回的新增与重复数量汇报，不得声称已批准。只读研究不提交。

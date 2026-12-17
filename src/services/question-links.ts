@@ -18,69 +18,76 @@ async function latest(db: Prisma.TransactionClient) {
   });
 }
 export async function saveLink(input: unknown) {
+  return prisma.$transaction((tx) => saveReviewedLink(tx, input));
+}
+export async function saveReviewedLink(
+  tx: Prisma.TransactionClient,
+  input: unknown,
+) {
   const { relation: r, note, active, revision } = linkEdit.parse(input);
-  return prisma.$transaction(async (tx) => {
-    const kind = r.kind;
-    const directed = ["parent", "requires", "variant", "progression"].includes(kind);
-    let leftKey = r.type === "concept" ? keyOf(r.left) : JSON.stringify(r.left);
-    let rightKey =
-      r.type === "concept" ? keyOf(r.right) : JSON.stringify(r.right);
-    if (leftKey === rightKey) throw new ServiceError("不能关联自身", 400);
-    if (!directed && leftKey > rightKey)
-      [leftKey, rightKey] = [rightKey, leftKey];
-    if (r.type === "concept") {
-      if (kind === "parent" && r.left.dimension !== r.right.dimension)
-        throw new ServiceError("上级必须属于同一维度", 400);
-      if (active)
-        for (const term of [r.left, r.right]) {
-          if (
-            !(await tx.questionAnnotation.count({
-              where: { ...term, isActive: true },
-            }))
-          )
-            throw new ServiceError("标签不存在，请先标注题目", 400);
-        }
-    } else if (active) {
-      if (r.left[0] === r.right[0])
-        throw new ServiceError("请选择另一道题", 400);
-      for (const [id, currentVersionId] of [r.left, r.right]) {
+  const kind = r.kind;
+  const directed = ["parent", "requires", "variant", "progression"].includes(
+    kind,
+  );
+  let leftKey = r.type === "concept" ? keyOf(r.left) : JSON.stringify(r.left);
+  let rightKey =
+    r.type === "concept" ? keyOf(r.right) : JSON.stringify(r.right);
+  if (leftKey === rightKey) throw new ServiceError("不能关联自身", 400);
+  if (!directed && leftKey > rightKey)
+    [leftKey, rightKey] = [rightKey, leftKey];
+  if (r.type === "concept") {
+    if (kind === "parent" && r.left.dimension !== r.right.dimension)
+      throw new ServiceError("上级必须属于同一维度", 400);
+    if (active)
+      for (const term of [r.left, r.right]) {
         if (
-          !(await tx.question.count({
-            where: {
-              id,
-              currentVersionId,
-              versions: { some: { id: currentVersionId } },
-            },
+          !(await tx.questionAnnotation.count({
+            where: { ...term, isActive: true },
           }))
         )
-          throw new ServiceError("题目版本已变化，请刷新", 409);
+          throw new ServiceError("标签不存在，请先标注题目", 400);
       }
+  } else if (active) {
+    if (r.left[0] === r.right[0]) throw new ServiceError("请选择另一道题", 400);
+    for (const [id, currentVersionId] of [r.left, r.right]) {
+      if (
+        !(await tx.question.count({
+          where: {
+            id,
+            currentVersionId,
+            versions: { some: { id: currentVersionId } },
+          },
+        }))
+      )
+        throw new ServiceError("题目版本已变化，请刷新", 409);
     }
-    const all = await latest(tx);
-    const old = all.find(
-      (e) =>
-        e.kind === kind && e.leftKey === leftKey && e.rightKey === rightKey,
-    );
-    if ((old?.revision ?? 0) !== revision || (!old && !active))
-      throw new ServiceError("关系版本已变化，请刷新", 409);
-    if (active && (kind === "requires" || kind === "parent" || kind === "progression")) {
-      const stack = [rightKey],
-        seen = new Set<string>();
-      while (stack.length) {
-        const k = stack.pop()!;
-        if (k === leftKey) throw new ServiceError("该关系会形成循环", 409);
-        if (seen.has(k)) continue;
-        seen.add(k);
-        for (const e of all)
-          if (e.active && e.kind === kind && e.leftKey === k)
-            stack.push(e.rightKey);
-      }
+  }
+  const all = await latest(tx);
+  const old = all.find(
+    (e) => e.kind === kind && e.leftKey === leftKey && e.rightKey === rightKey,
+  );
+  if ((old?.revision ?? 0) !== revision || (!old && !active))
+    throw new ServiceError("关系版本已变化，请刷新", 409);
+  if (
+    active &&
+    (kind === "requires" || kind === "parent" || kind === "progression")
+  ) {
+    const stack = [rightKey],
+      seen = new Set<string>();
+    while (stack.length) {
+      const k = stack.pop()!;
+      if (k === leftKey) throw new ServiceError("该关系会形成循环", 409);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      for (const e of all)
+        if (e.active && e.kind === kind && e.leftKey === k)
+          stack.push(e.rightKey);
     }
-    await tx.questionResearchLink.create({
-      data: { kind, leftKey, rightKey, note, active, revision: revision + 1 },
-    });
-    return { action: "link" };
+  }
+  await tx.questionResearchLink.create({
+    data: { kind, leftKey, rightKey, note, active, revision: revision + 1 },
   });
+  return { action: "link" };
 }
 export async function relatedLinks(
   terms: Term[],

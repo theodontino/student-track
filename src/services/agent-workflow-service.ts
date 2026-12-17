@@ -1,4 +1,4 @@
-import {annotationGuide,readAnnotationBatch,proposeTags} from "./tag-proposals";
+import {annotationGuide,readAnnotationBatch,proposeTags,lookupTerms,proposeRelations} from "./tag-proposals";
 import {compareBudget} from "./bank-planning";
 import {teachingOutline} from "./teaching-documents";
 import {researchBank} from "./question-network";
@@ -219,6 +219,8 @@ async function dispatchOperation(input:AgentOperation){
   switch (input.operation) {
     case "get_annotation_guide":return response(input.operation,"completed",annotationGuide(),["read_annotation_batch"]);
     case "read_annotation_batch":return response(input.operation,"completed",await readAnnotationBatch(input),[]);
+    case "find_annotation_terms":return response(input.operation,"completed",await lookupTerms(input),[]);
+    case "submit_question_relations":return response(input.operation,"completed",await proposeRelations(input),[]);
     case "submit_annotation_candidates":return response(input.operation,"completed",await proposeTags(input),[]);
     case "compare_question_budget":{const {operation,...scope}=input;return response(operation,"completed",await compareBudget(scope),[])}
     case "get_teaching_outline":return response(input.operation,"completed",await teachingOutline(input),[]);

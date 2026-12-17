@@ -2243,6 +2243,8 @@ model QuestionTagProposal {
   createdAt DateTime @default(now())
   reviewedAt DateTime?
   acceptedTag String?
+  peerQuestionId String?
+  peerVersionId String?
   annotationId String?
 
   @@index([status, createdAt])

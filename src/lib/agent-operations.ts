@@ -1,4 +1,4 @@
-import {guideOp,batchOp,proposeOp} from "./contracts/tag-proposals";
+import {guideOp,batchOp,lookupOp,relationOp,proposeOp} from "./contracts/tag-proposals";
 import {planOperation} from "./contracts/bank-planning";
 import {outlineOperation} from "./contracts/teaching-documents";
 import {networkOperation} from "./contracts/question-network";
@@ -151,7 +151,7 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("pause_generation"), planId: id }),
   z.object({ operation: z.literal("continue_generation"), planId: id, teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("retry_generation"), planId: id, itemIds: z.array(id).min(1).max(200).optional(), teacherAcknowledgedExternalProcessing: z.literal(true) }),
-  guideOp,batchOp,proposeOp,planOperation,outlineOperation,networkOperation,...researchOps,...skillOps,
+  guideOp,batchOp,lookupOp,relationOp,proposeOp,planOperation,outlineOperation,networkOperation,...researchOps,...skillOps,
   ...afterClassOps,
   LessonContextSchema, LessonPlanSchema, ReviewLessonSchema,
   PrepareLessonSchema,
@@ -197,6 +197,8 @@ export const agentCapabilities = {
     {name:"b5_propose_intervention",input:{semesterId:"required",classId:"required",studentId:"required",workKey:"stable candidate identity",title:"required",plan:"required",dueAt:"optional ISO instant"},effect:"record an unapproved candidate only; teacher must approve and confirm execution/effect",next:["b5_student_work"]},
     {name:"get_annotation_guide",input:{},effect:"只读。标注前先查全部维度、小问规则、关系与权限边界。",next:["read_annotation_batch"]},
     {name:"read_annotation_batch",input:z.toJSONSchema(batchOp,{io:"input"}).properties,effect:"只读。一次读取最多20题当前版本、图引用、题面答案和标注 [维度,标签,小问,来源]。",next:[]},
+    {name:"find_annotation_terms",input:z.toJSONSchema(lookupOp,{io:"input"}).properties,effect:"标注前查教师已有标准词、别名、定义与历史校准，按维度或关键词分页。",next:["read_annotation_batch"]},
+    {name:"submit_question_relations",input:z.toJSONSchema(relationOp,{io:"input"}).properties,effect:"仅明确委托时交回待审题间关系。主问题为进阶题或变式，peer 为基础题。",next:[]},
     {name:"submit_annotation_candidates",input:z.toJSONSchema(proposeOp,{io:"input"}).properties,effect:"写待审区。仅明确委托交回时提交最多200个有依据的 AI 标签，不能审批。",next:[]},
     {name:"compare_question_budget",input:z.toJSONSchema(planOperation,{io:"input"}).properties,effect:"比较固定题目版本、先备与课时预算，按同考法、形式、深度、综合程度和知识等检查合讲机会。只读，不改教案。",next:[]},
     {name:"get_teaching_outline",input:z.toJSONSchema(outlineOperation,{io:"input"}).properties,effect:"查教师已共享的讲稿、大纲、课件和教材目录。按 tag、questionId 或 search 检索，指定 sectionId 才读取正文。",next:[]},

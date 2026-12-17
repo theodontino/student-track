@@ -35,3 +35,32 @@ export const decisions = z
   )
   .min(1)
   .max(200);
+
+export const lookupOp = z.strictObject({
+  operation: z.literal("find_annotation_terms"),
+  dimension: dimension.optional(),
+  search: id.optional(),
+  offset: z.int().nonnegative().default(0),
+});
+export const relationOp = z.strictObject({
+  operation: z.literal("submit_question_relations"),
+  items: z
+    .array(
+      z.strictObject({
+        questionId: id,
+        versionId: id,
+        peerQuestionId: id,
+        peerVersionId: id,
+        kind: z.enum([
+          "same_source",
+          "isomorphic",
+          "variant",
+          "near",
+          "progression",
+        ]),
+        evidence: z.string().trim().min(1).max(300),
+      }),
+    )
+    .min(1)
+    .max(100),
+});

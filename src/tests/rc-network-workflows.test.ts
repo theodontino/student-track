@@ -320,7 +320,8 @@ it("isolates pending versioned tags, deduplicates and requires explicit atomic r
     await expect(reviewTags([accept, accept])).rejects.toThrow();
     expect(JSON.stringify(await read())).not.toContain("实验方案评价");
     await reviewTags([accept]);
-    const detail=(await read())[0]; expect("annotations" in detail && detail.annotations).toContainEqual([
+    const detail = (await read())[0];
+    expect("annotations" in detail && detail.annotations).toContainEqual([
       "exam_pattern",
       "实验方案评价",
       "(1)",
@@ -336,6 +337,88 @@ it("isolates pending versioned tags, deduplicates and requires explicit atomic r
   } finally {
     await prisma.questionTagProposal.deleteMany({
       where: { questionId: pin.questionId },
+    });
+  }
+});
+
+it("reviews a pinned progression atomically and exposes teacher calibration for reuse", async () => {
+  const {
+    lookupTerms,
+    proposeTags,
+    proposeRelations,
+    reviewQueue,
+    reviewTags,
+  } = await import("@/services/tag-proposals");
+  const a = await question(91),
+    b = await question(92);
+  try {
+    const pair = {
+      ...a,
+      peerQuestionId: b.questionId,
+      peerVersionId: b.versionId,
+      kind: "progression",
+      evidence: "增加独立分析",
+    };
+    const send = (item: typeof pair) =>
+      proposeRelations({
+        operation: "submit_question_relations",
+        items: [item],
+      });
+    await expect(
+      send({ ...pair, peerVersionId: a.versionId }),
+    ).rejects.toThrow();
+    expect((await send(pair)).created).toBe(1);
+    await proposeTags({
+      operation: "submit_annotation_candidates",
+      items: [
+        {
+          ...a,
+          tag: "测试归并",
+          dimension: "solution_method",
+          evidence: "依据",
+        },
+      ],
+    });
+    const rows = (await reviewQueue()).filter(
+      (r) => r.questionId === a.questionId,
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r.peer)?.category).toBe("题间关系");
+    const accepted = rows.map((r) => ({
+      decision: "accept",
+      id: r.id,
+      tag: r.peer ? r.tag : p + "守恒",
+    }));
+    await reviewTags(accepted);
+    expect(
+      (
+        await lookupTerms({
+          operation: "find_annotation_terms",
+          search: p + "守恒",
+        })
+      ).terms[0].correctedFrom,
+    ).toContain("测试归并");
+    expect(
+      await prisma.questionResearchLink.count({
+        where: { kind: "progression", leftKey: { contains: a.questionId } },
+      }),
+    ).toBe(1);
+    await send({
+      ...b,
+      peerQuestionId: a.questionId,
+      peerVersionId: a.versionId,
+      kind: "progression",
+      evidence: "反向",
+    });
+    const reverse = (await reviewQueue()).find(
+      (r) => r.questionId === b.questionId,
+    )!;
+    await expect(
+      reviewTags([{ decision: "accept", id: reverse.id, tag: "progression" }]),
+    ).rejects.toThrow(/循环/);
+  } finally {
+    await prisma.questionTagProposal.deleteMany({
+      where: { questionId: { in: [a.questionId, b.questionId] } },
     });
   }
 });
