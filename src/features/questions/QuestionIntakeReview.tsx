@@ -146,6 +146,7 @@ export default function QuestionIntakeReview({ materialId, onClose, onCaptured }
       <div><h2>{data?.material.title ?? "收题候选"}</h2><p>{data ? `${data.questions.length} 个待核候选 · ${data.capturedQuestionNos.length} 个已收题` : "正在读取候选…"}</p></div>
       {data?.material.sourceKind === "pdf" && <button type="button" className={styles.button} disabled={busy} onClick={() => void reparse()}>{busy ? "正在识别…" : "重新识别"}</button>}
     </header>
+    {data?.questions.length && data.manualRegionReason ? <p role="status">{data.manualRegionReason}</p>:null}
     {error && <p role="alert" className={styles.gold}>{error}</p>}
     {data && data.questions.length === 0 && <div className={styles.empty}>
       <p>未找到明确题目。原件已保留，可按原卷题号建立待定位草稿。</p>

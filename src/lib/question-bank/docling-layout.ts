@@ -1,3 +1,4 @@
+import {getProductEdition} from "@/lib/product-edition";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
@@ -10,7 +11,7 @@ const lineSchema = z.object({
   width: z.number().finite().positive(), height: z.number().finite().positive(),
   kind: z.string(),
 });
-const resultSchema = z.object({
+export const resultSchema = z.object({
   status: z.string(),
   pages: z.array(z.object({
     pageNumber: z.number().int().positive(),
@@ -29,7 +30,7 @@ function doclingHome(): string {
 }
 
 export function doclingAvailable(): boolean {
-  if (process.env.NODE_ENV === "test") return false;
+  if (getProductEdition()==="core"||process.env.STUDENT_TRACK_EDITION==="core"||process.env.NODE_ENV === "test") return false;
   const home = doclingHome();
   return existsSync(path.join(home, "venv", "bin", "python"))
     && existsSync(path.join(home, "cache", "models"));

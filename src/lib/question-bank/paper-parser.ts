@@ -2,6 +2,7 @@ import { getDocument, GlobalWorkerOptions } from "pdfjs-dist/legacy/build/pdf.mj
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import sharp from "sharp";
+import {recognizeMissing,paddleHome} from "./paddle-ocr";
 import { doclingAvailable, extractDoclingLayout } from "@/lib/question-bank/docling-layout";
 import type {
   QuestionAnalysisStatus,
@@ -254,6 +255,38 @@ export async function extractPdfPages(buffer: Buffer, pageImages?: Buffer[]): Pr
     return pages;
   } finally {
     await loadingTask.destroy().catch(() => undefined);
+  }
+}
+
+
+// Do not overwrite native text with generative OCR. Preserve archived page coordinates.
+export async function fillMissingText(buffer:Buffer,pages:ParsedPageInfo[],render=false){
+  const missing=pages.filter(p=>!p.hasText).map(p=>p.pageNumber);
+  if(!missing.length||!paddleHome())return {pages};
+  try{
+    const data=await recognizeMissing(buffer,missing,render);
+    if(!data||data.pages.length!==pages.length||render&&data.pageImages?.length!==pages.length)throw Error();
+    const images=render?data.pageImages?.map(s=>Buffer.from(s,"base64")):undefined;
+    const result=await Promise.all(pages.map(async(p,i)=>{
+      const size=await probePageRasterSize(images?.[i]);
+      const width=size?.width??p.width,height=size?.height??p.height;
+      if(p.hasText){
+        if(!size)return p;
+        const sx=width/p.width,sy=height/p.height;
+        return {...p,width,height,textLines:p.textLines.map(l=>({...l,x:l.x*sx,y:l.y*sy,width:l.width*sx,height:l.height*sy})),
+          diagramHints:p.diagramHints.map(h=>({...h,rect:h.rect?{...h.rect,x:h.rect.x*sx,y:h.rect.y*sy,w:h.rect.w*sx,h:h.rect.h*sy}:undefined}))};
+      }
+      const sx=width/data.pages[i].width,sy=height/data.pages[i].height;
+      const textLines=data.lines.filter(l=>l.page===p.pageNumber).map(l=>({...l,x:Math.round(l.x*sx),y:Math.round(l.y*sy),
+        width:Math.max(1,Math.round(l.width*sx)),height:Math.max(1,Math.round(l.height*sy))}));
+      const diagramHints=data.visuals.filter(v=>v.page===p.pageNumber).map(v=>({page:v.page,label:v.kind,
+        rect:{page:v.page,x:Math.round(v.x*sx),y:Math.round(v.y*sy),w:Math.round(v.width*sx),h:Math.round(v.height*sy)}}));
+      return {...p,width,height,textLines,hasText:textLines.length>0,diagramHints:[...p.diagramHints,...diagramHints]};
+    }));
+    const unread=result.filter(p=>!p.hasText).length;
+    return {pages:result,images,notice:"本地 OCR 补读 "+(missing.length-unread)+" 页，仍有 "+unread+" 页无文字。请核对题号、图表、公式与答案。"};
+  }catch{
+    return {pages,notice:"本地 OCR 未完成，已保留原件及可读内容，请人工核对。"};
   }
 }
 
@@ -685,7 +718,9 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
   const docling = doclingAvailable()
     ? await extractDoclingPdfPages(input.buffer, input.pageImages).catch(() => null)
     : null;
-  const pages = docling?.pages ?? await extractPdfPages(input.buffer, input.pageImages);
+  const base=docling?.pages ?? await extractPdfPages(input.buffer, input.pageImages);
+  const filled=await fillMissingText(input.buffer,base,!docling?.generatedPageImages.length&&!input.pageImages?.length);
+  const pages=filled.pages;
   const allLines = pages.flatMap((p) => p.textLines);
   if (allLines.length === 0) {
     return {
@@ -693,7 +728,8 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
       sourceKind,
       pageCount: Math.max(1, pages.length),
       needsManualRegion: true,
-      manualRegionReason: "PDF 无可提取文字（疑似扫描件），请一次圈选题目区域",
+      manualRegionReason: filled.notice??"PDF 无可提取文字（疑似扫描件），请一次圈选题目区域",
+      generatedPageImages:filled.images??docling?.generatedPageImages,
       pages,
       questions: [],
       embeddedImages: [],
@@ -707,12 +743,12 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
     title: input.title,
     sourceKind,
     pageCount: pages.length,
-    needsManualRegion: questions.length === 0,
-    manualRegionReason: questions.length === 0 ? "PDF 未识别到明确题号结构，请圈选题目区域" : null,
+    needsManualRegion: questions.length === 0 || pages.some(p=>!p.hasText),
+    manualRegionReason: filled.notice??(questions.length === 0 ? "PDF 未识别到明确题号结构，请圈选题目区域" : null),
     pages,
-    questions,
+    questions:questions.map(q=>filled.notice?{...q,reviewRequired:true}:q),
     embeddedImages: [],
     leakedMarkersFound,
-    generatedPageImages: docling?.generatedPageImages,
+    generatedPageImages: filled.images??docling?.generatedPageImages,
   };
 }

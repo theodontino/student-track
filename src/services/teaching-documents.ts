@@ -6,7 +6,7 @@ import {
   extractZipEntries,
   readDocxBuffer,
 } from "@/lib/question-bank/docx-reader";
-import { extractPdfPages } from "@/lib/question-bank/paper-parser";
+import { fillMissingText, extractPdfPages } from "@/lib/question-bank/paper-parser";
 import {
   documentKind,
   sectionEdit,
@@ -48,9 +48,10 @@ export async function parseTeachingFile(filename: string, bytes: Buffer) {
     });
   }
   if (ext === ".pdf") {
-    for (const page of await extractPdfPages(bytes)) {
+    const filled=await fillMissingText(bytes,await extractPdfPages(bytes));
+    for (const page of filled.pages) {
       push(
-        "第 " + page.pageNumber + " 页",
+        "第 " + page.pageNumber + " 页"+(page.textLines.some(l=>l.kind==="paddle_ocr")?" · OCR 待核":!page.hasText?" · 无文字待补":""),
         page.textLines.map((l) => l.text).join("\n"),
       );
     }
