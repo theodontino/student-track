@@ -24,7 +24,7 @@ Student Track 是单人维护的本地优先课后反馈自动化工具。架构
 使用标准 `file:` URL，而不是拼接带反斜杠的字符串。测试数据库位于系统临时目录；隔离 E2E 应用
 复用当前工作区的 `node_modules`，不接触真实运行目录。测试工具在 Windows 本机运行时可以使用目录
 junction，但日常 Windows CI 不依赖这套开发测试布局。
-Windows 发行只提供 Core，准备和启动脚本不探测、不启动也不调用本地 FunASR、通义听悟、阿里云 ASR
+Windows 发行只提供 Core，准备和启动脚本不探测、不启动也不调用Apple 本机转写
 或 WCG；全部录音转写与 WCG 只属于 macOS Full。
 
 STEP 附近直连只属于 macOS Full。Next.js 继续只监听 `127.0.0.1`，不向局域网暴露 Web 服务；随离线包交付的
