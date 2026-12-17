@@ -284,3 +284,58 @@ it("imports an offline card once, keeps scripts and user chrome out, and blocks 
     await prisma.sourceMaterial.delete({ where: { id: result.material.id } });
   }
 });
+
+it("isolates pending versioned tags, deduplicates and requires explicit atomic review", async () => {
+  const { proposeTags, reviewTags, reviewQueue, readAnnotationBatch } =
+    await import("@/services/tag-proposals");
+  const pin = await question(90);
+  try {
+    const item = {
+      ...pin,
+      dimension: "exam_pattern",
+      tag: "方法分析",
+      targetPart: "(1)",
+      evidence: "解释实验方案",
+    };
+    const input = {
+      operation: "submit_annotation_candidates",
+      items: [item, item, { ...item, dimension: "question_type" }],
+    };
+    await expect(
+      proposeTags({ ...input, items: [{ ...item, source: "teacher" }] }),
+    ).rejects.toThrow();
+    expect((await proposeTags(input)).created).toBe(2);
+    expect((await proposeTags(input)).created).toBe(0);
+    const queue = (await reviewQueue()).filter(
+      (r) => r.questionId === pin.questionId,
+    );
+    const id = queue.find((r) => r.dimension === "exam_pattern")!.id;
+    const read = () =>
+      readAnnotationBatch({
+        operation: "read_annotation_batch",
+        questionIds: [pin.questionId],
+      });
+    expect(JSON.stringify(await read())).not.toContain("方法分析");
+    const accept = { id, decision: "accept", tag: "实验方案评价" };
+    await expect(reviewTags([accept, accept])).rejects.toThrow();
+    expect(JSON.stringify(await read())).not.toContain("实验方案评价");
+    await reviewTags([accept]);
+    const detail=(await read())[0]; expect("annotations" in detail && detail.annotations).toContainEqual([
+      "exam_pattern",
+      "实验方案评价",
+      "(1)",
+      "teacher",
+    ]);
+    const second = queue.find((r) => r.id !== id)!.id;
+    await prisma.question.update({
+      where: { id: pin.questionId },
+      data: { currentVersionId: null },
+    });
+    await expect(reviewTags([{ ...accept, id: second }])).rejects.toThrow();
+    await reviewTags([{ id: second, decision: "reject" }]);
+  } finally {
+    await prisma.questionTagProposal.deleteMany({
+      where: { questionId: pin.questionId },
+    });
+  }
+});

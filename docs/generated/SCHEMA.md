@@ -682,6 +682,21 @@ erDiagram
     REAL maxScore
     DATETIME createdAt
   }
+  QuestionTagProposal {
+    TEXT id PK
+    TEXT batch
+    TEXT questionId
+    TEXT versionId
+    TEXT dimension
+    TEXT tag
+    TEXT part
+    TEXT evidence
+    TEXT status
+    DATETIME createdAt
+    DATETIME reviewedAt
+    TEXT acceptedTag
+    TEXT annotationId
+  }
   QuestionUsageRecord {
     TEXT id PK
     TEXT questionId FK
@@ -2469,6 +2484,25 @@ erDiagram
 | `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
 
 复合唯一约束：`materialId + locatorFingerprint`。
+
+### QuestionTagProposal
+
+| 字段 | SQLite 类型 | 必填 | 约束 / 默认值 |
+|---|---|---|---|
+| `id` | `TEXT` | 是 | PK |
+| `batch` | `TEXT` | 是 |  |
+| `questionId` | `TEXT` | 是 |  |
+| `versionId` | `TEXT` | 是 |  |
+| `dimension` | `TEXT` | 是 |  |
+| `tag` | `TEXT` | 是 |  |
+| `part` | `TEXT` | 否 |  |
+| `evidence` | `TEXT` | 是 |  |
+| `status` | `TEXT` | 是 | default: 'pending' |
+| `createdAt` | `DATETIME` | 是 | default: CURRENT_TIMESTAMP |
+| `reviewedAt` | `DATETIME` | 否 |  |
+| `acceptedTag` | `TEXT` | 否 |  |
+| `annotationId` | `TEXT` | 否 |  |
+
 
 ### QuestionUsageRecord
 

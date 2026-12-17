@@ -1,4 +1,5 @@
 "use client";
+import {TagReview} from "./TagReview";
 import {BankPlanning} from "./BankPlanning";
 import {TeachingDocuments} from "@/features/teaching/TeachingDocuments";
 
@@ -318,6 +319,7 @@ export default function PaperLibrary({ initialQuery }: { initialQuery: string })
         <KnowledgeTree summary={catalogSummary} scope={scope} onChange={changeScope} />
         <section className={styles.list} aria-label="选题结果">
           <PaperCatalogControls summary={catalogSummary} scope={scope} onChange={changeScope} />
+          <TagReview refresh={refresh}/>
           <BankPlanning items={basket} refresh={refresh}/>
           <NetworkFilters filter={scope.network??{}} epoch={tick} refresh={refresh} apply={network=>changeScope({...scope,network:Object.keys(network).length?network:undefined})}/>
           <div className={styles.resultBar}><h2>选题结果</h2><p>{data ? `${data.total.toLocaleString("zh-CN")} 道题` : ""}</p></div>

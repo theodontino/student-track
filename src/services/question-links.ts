@@ -21,7 +21,7 @@ export async function saveLink(input: unknown) {
   const { relation: r, note, active, revision } = linkEdit.parse(input);
   return prisma.$transaction(async (tx) => {
     const kind = r.kind;
-    const directed = ["parent", "requires", "variant"].includes(kind);
+    const directed = ["parent", "requires", "variant", "progression"].includes(kind);
     let leftKey = r.type === "concept" ? keyOf(r.left) : JSON.stringify(r.left);
     let rightKey =
       r.type === "concept" ? keyOf(r.right) : JSON.stringify(r.right);
@@ -63,7 +63,7 @@ export async function saveLink(input: unknown) {
     );
     if ((old?.revision ?? 0) !== revision || (!old && !active))
       throw new ServiceError("关系版本已变化，请刷新", 409);
-    if (active && (kind === "requires" || kind === "parent")) {
+    if (active && (kind === "requires" || kind === "parent" || kind === "progression")) {
       const stack = [rightKey],
         seen = new Set<string>();
       while (stack.length) {

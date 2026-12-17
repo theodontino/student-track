@@ -2228,3 +2228,23 @@ model TeachingSectionRevision {
   createdAt DateTime @default(now())
   @@unique([sectionId,revision])
 }
+
+// Agent suggestions stay outside all active annotation queries until teacher review.
+model QuestionTagProposal {
+  id String @id
+  batch String
+  questionId String
+  versionId String
+  dimension String
+  tag String
+  part String?
+  evidence String
+  status String @default("pending")
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  acceptedTag String?
+  annotationId String?
+
+  @@index([status, createdAt])
+  @@index([batch])
+}

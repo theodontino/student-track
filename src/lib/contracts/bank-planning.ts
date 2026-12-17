@@ -9,6 +9,8 @@ export const planScope = z.strictObject({
     .array(
       pin.extend({
         minutes: z.int().positive().max(240),
+        practiceMinutes: z.int().nonnegative().max(240).optional(),
+        followupMinutes: z.int().nonnegative().max(240).optional(),
         locked: z.boolean().optional(),
       }),
     )

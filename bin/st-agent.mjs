@@ -26,7 +26,7 @@ async function request(method, body, timeoutMs = 60_000) {
     throw new Error("先向教师说明学生数据可能进入外部模型；完成说明后设置 STUDENT_TRACK_AGENT_DATA_DISCLOSURE_ACKNOWLEDGED=1");
   }
   if (synthetic && method === "POST" && !permitted(body)) {
-    return {ok:false,status:403,data:{error:{code:"not_allowed",message:"合成演练仅开放查询、教案预览及技能运行。"}}};
+    return {ok:false,status:403,data:{error:{code:"not_allowed",message:"合成演练仅开放查询、提交待审标注、教案预览及技能运行。"}}};
   }
   const response = await fetch(endpoint, {
     method,
@@ -93,7 +93,7 @@ async function mcp() {
     researchTool,
     { name: "student_track_catalog", description: "List available Student Track operations or inspect one operation's schema and recovery guidance.",
       inputSchema: { type: "object", properties: { name: { type: "string" } } } },
-    { name: "student_track_call", description: "题库关联、考试来源与相似题用 research_question_bank。Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
+    { name: "student_track_call", description: "题库标注先 get_annotation_guide，再 read_annotation_batch。仅明确委托交回时 submit_annotation_candidates 提交待审标签。题库关联、考试来源与相似题用 research_question_bank。Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
     { name: "student_track_get_feedback_items", description: "Fetch deduplicated common materials, per-session teaching facts, and per-student evidence/revisions for a feedback plan so an external agent can draft feedback without calling Student Track's internal LLM.",
       inputSchema: {
@@ -137,7 +137,7 @@ async function mcp() {
       if (message.method === "initialize") {
         apps=!skillsOnly && message.params?.capabilities?.extensions?.["io.modelcontextprotocol/ui"]?.mimeTypes?.includes(mimeType)===true;
         respond({ protocolVersion: "2025-06-18", capabilities: skillsOnly ? {tools:{}} : {tools:{},resources:{}},
-        instructions: (skillsOnly ? sandboxGuide : synthetic ? "统一 ST 合成环境。仅查询、教案预览与技能运行，审批及正式写入留给教师。 " : "") + "For pre-class research use student_track_research directly instead of enumerating classes, sessions, students and schemas. For ST teaching requests, discover current teacher workflows with student_track_skills({}) before choosing skills. Scope and verify each step; do not approve or send.",
+        instructions: (skillsOnly ? sandboxGuide : synthetic ? "统一 ST 合成环境。仅查询、提交待审标注、教案预览与技能运行，审批及正式写入留给教师。 " : "") + "For pre-class research use student_track_research directly instead of enumerating classes, sessions, students and schemas. For ST teaching requests, discover current teacher workflows with student_track_skills({}) before choosing skills. Scope and verify each step; do not approve or send.",
         serverInfo: { name: skillsOnly ? "st-skills" : "student-track", version: createRequire(import.meta.url)("../package.json").version } });}
       else if(!skillsOnly && message.method==="resources/list")respond({resources:[{uri,mimeType,name:"教学报表"}]});
       else if(!skillsOnly && message.method==="resources/read"){

@@ -1,3 +1,4 @@
+import { reviewQueue, reviewTags } from "@/services/tag-proposals";
 import {
   calibrate,
   compareBudget,
@@ -24,9 +25,11 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const { action, ...body } = await req.json();
+    if (action === "queue") return Response.json(await reviewQueue());
     if (action === "suggest") return Response.json(await suggestions(body));
     if (action === "budget") return Response.json(await compareBudget(body));
     await requireB5Actor(req.headers);
+    if (action === "review") return Response.json(await reviewTags(body.items));
     return Response.json(
       action === "calibrate"
         ? await calibrate({ action, ...body })

@@ -151,6 +151,12 @@ export async function calibrate(raw: unknown) {
 }
 export async function compareBudget(raw: unknown) {
   const { items, minutes, reserved, covered } = planScope.parse(raw);
+  if (
+    items.some(
+      (i) => (i.practiceMinutes ?? 0) + (i.followupMinutes ?? 0) > i.minutes,
+    )
+  )
+    throw new ServiceError("独练和补讲时间之和不得超过整题用时", 400);
   if (reserved > minutes) throw new ServiceError("预留时间超过课时", 400);
   const loaded = await load(items);
   const verified = await verifyPinnedLessonActivities(
@@ -188,6 +194,7 @@ export async function compareBudget(raw: unknown) {
             JSON.stringify(
               [
                 ...requirements,
+                "question_type",
                 "capability",
                 "difficulty",
                 "common_pitfall",
@@ -245,7 +252,10 @@ export async function compareBudget(raw: unknown) {
   const merge = new Set<number>();
   for (const r of [...order].reverse()) {
     if (remaining > available && alternatives.has(r.number)) {
-      remaining -= r.minutes;
+      const saving =
+        r.minutes - (r.practiceMinutes ?? 0) - (r.followupMinutes ?? 0);
+      if (!saving) continue;
+      remaining -= saving;
       merge.add(r.number);
     }
   }
@@ -274,7 +284,24 @@ export async function compareBudget(raw: unknown) {
         locked,
         patterns,
         compareWith: alternatives.get(number),
+        practiceMinutes: items[number - 1].practiceMinutes ?? 0,
+        explanationMinutes: minutes - (items[number - 1].practiceMinutes ?? 0),
+        followupMinutes: items[number - 1].followupMinutes ?? 0,
         merge: merge.has(number),
+        reason:
+          blocked ??
+          (locked
+            ? "教师锁定"
+            : !complete
+              ? "标注不全，无法判断"
+              : merge.has(number)
+                ? "超时，存在同标注题，可考虑合讲"
+                : alternatives.has(number)
+                  ? "同标注，当前无需或无法再压缩"
+                  : [...alternatives.values()].includes(number)
+                    ? "同组保留题"
+                    : "未找到完全匹配的标注"),
+        replacementConfirmed: false,
         unique: patterns.filter((t) =>
           rows.every(
             (other) =>
@@ -286,6 +313,6 @@ export async function compareBudget(raw: unknown) {
       }),
     ),
     basis:
-      "仅比较教师标注齐全且先备可用的题。建议节省按省去整题估算，锁定题与待核题仍占总预算。保留练习次数及测评隔离由教师判断。",
+      "仅比较教师标注齐全且先备可用的题。整题分钟含独练，合讲保留独练和补讲分钟（未填按零估算），锁定题与待核题仍占总预算。保留练习次数及测评隔离由教师判断。",
   };
 }

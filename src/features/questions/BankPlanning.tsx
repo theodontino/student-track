@@ -137,6 +137,8 @@ function Planning({ items, refresh }: Inputs) {
               items: pins.map((p, n) => ({
                 ...p,
                 minutes: Number(form.get("m" + n)),
+                practiceMinutes: Number(form.get("practice" + n)),
+                followupMinutes: Number(form.get("follow" + n)),
                 locked: form.has("l" + n),
               })),
             };
@@ -179,7 +181,7 @@ function Planning({ items, refresh }: Inputs) {
             <thead>
               <tr>
                 <th>题目</th>
-                <th>预计分钟</th>
+                <th>总分钟 / 其中独练 / 合讲时补讲</th>
                 <th>保留</th>
                 <th>核对建议</th>
               </tr>
@@ -201,25 +203,30 @@ function Planning({ items, refresh }: Inputs) {
                         max={240}
                         defaultValue={5}
                       />
+                      <input
+                        aria-label="其中独练分钟"
+                        type="number"
+                        min={0}
+                        name={"practice" + n}
+                        defaultValue={1}
+                      />
+                      <input
+                        aria-label="合讲时补讲分钟"
+                        type="number"
+                        min={0}
+                        name={"follow" + n}
+                        defaultValue={1}
+                      />
                     </td>
                     <td>
                       <input type="checkbox" name={"l" + n} />
                     </td>
                     <td>
                       {r
-                        ? r.blocked ||
-                          (r.locked
-                            ? "锁定"
-                            : r.compareWith
-                              ? (r.merge
-                                  ? "可考虑合讲"
-                                  : "相近，保留练习机会") +
-                                " · 对照第" +
-                                r.compareWith +
-                                "题"
-                              : r.complete
-                                ? "保留"
-                                : "待核考法、形式、深度与综合程度")
+                        ? r.reason +
+                          (r.compareWith
+                            ? " · 对照第" + r.compareWith + "题"
+                            : "")
                         : "—"}
                       {r && !r.blocked && r.unique.length > 0 && (
                         <small> · 独有考法 {r.unique.join("、")}</small>

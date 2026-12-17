@@ -2,6 +2,7 @@ import { z } from "zod";
 const word = z.string().trim().min(1).max(200);
 export const dimensions: Record<string, string> = {
   knowledge_point: "知识点",
+  question_type: "题型",
   exam_pattern: "考法",
   solution_method: "解题方法",
   capability: "能力",
@@ -76,6 +77,7 @@ export const conceptKinds = {
 export const questionKinds = {
   same_source: "同源",
   isomorphic: "同构",
+  progression: "进阶题（左题由右题递进）",
   variant: "变式",
   near: "近似",
 } as const;
@@ -94,7 +96,7 @@ export const linkEdit = z.strictObject({
     }),
     z.strictObject({
       type: z.literal("question"),
-      kind: z.enum(["same_source", "isomorphic", "variant", "near"]),
+      kind: z.enum(["same_source", "isomorphic", "variant", "near", "progression"]),
       left: z.tuple([word, word]),
       right: z.tuple([word, word]),
     }),
