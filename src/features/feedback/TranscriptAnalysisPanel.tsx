@@ -13,6 +13,7 @@ import {
   type TranscriptStudent,
   type TranscriptWorkspace,
 } from "@/lib/classroom-transcript";
+import { RecordingIntake } from "./RecordingIntake";
 import styles from "./transcript-analysis-panel.module.css";
 
 export const TRANSCRIPT_TEXT_FILE_MAX_BYTES = 1_048_576;
@@ -209,7 +210,9 @@ function TranscriptAnalysisPanelForSession({ sessionId, onConfirmed }: Props) {
   }
 
   async function selectDraft(event: ChangeEvent<HTMLSelectElement>) {
-    const draftId = event.target.value;
+    return openDraft(event.target.value);
+  }
+  async function openDraft(draftId:string){
     setSelectedDraftId(draftId);
     setRejectPrompt(false);
     if (!draftId) {
@@ -394,6 +397,7 @@ function TranscriptAnalysisPanelForSession({ sessionId, onConfirmed }: Props) {
       {notice && <StatusBanner tone="info">{notice}</StatusBanner>}
       {workspace && <p className={styles.scope}>当前范围：{workspace.session.className || "当前班"} · 课次 {workspace.session.code}</p>}
 
+      <RecordingIntake sessionId={sessionId} disabled={!!pending} open={id=>{if(!edits||JSON.stringify(edits)===JSON.stringify(savedEdits)||confirm("切换草稿会放弃未保存修改，继续？"))void openDraft(id)}}/>
       <div className={styles.privacyNote}>
         分析时，逐字稿原文和必要的学生姓名会交给当前系统默认 LLM；数据可能离开本机。只提交用于本课整理且你有权处理的内容。
       </div>

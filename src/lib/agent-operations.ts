@@ -1,3 +1,4 @@
+import {readChunk,submitAnalysis} from "./contracts/recording-analysis";
 import {guideOp,batchOp,lookupOp,relationOp,proposeOp} from "./contracts/tag-proposals";
 import {planOperation} from "./contracts/bank-planning";
 import {outlineOperation} from "./contracts/teaching-documents";
@@ -151,7 +152,7 @@ export const AgentOperationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("pause_generation"), planId: id }),
   z.object({ operation: z.literal("continue_generation"), planId: id, teacherAcknowledgedExternalProcessing: z.literal(true) }),
   z.object({ operation: z.literal("retry_generation"), planId: id, itemIds: z.array(id).min(1).max(200).optional(), teacherAcknowledgedExternalProcessing: z.literal(true) }),
-  guideOp,batchOp,lookupOp,relationOp,proposeOp,planOperation,outlineOperation,networkOperation,...researchOps,...skillOps,
+  readChunk,submitAnalysis,guideOp,batchOp,lookupOp,relationOp,proposeOp,planOperation,outlineOperation,networkOperation,...researchOps,...skillOps,
   ...afterClassOps,
   LessonContextSchema, LessonPlanSchema, ReviewLessonSchema,
   PrepareLessonSchema,
@@ -228,6 +229,8 @@ export const agentCapabilities = {
     { name: "get_student", input: { semesterId: "required", studentId: "required internal ID" }, effect: "read", next: ["update_student", "transfer_student", "set_student_roster_status", "list_sessions"] },
     { name: "get_student_metric_history", input: { semesterId: "required", studentId: "required", limit: "1..100, default 50", cursor: "optional nextCursor" }, effect: "read archived metric versions in the selected semester", next: ["get_session", "list_session_facts"] },
     { name: "get_script_library", input: { semesterId: "required", sessionCode: "optional current session" }, effect: "read semester public material and recommended lesson number", next: ["get_group_lesson", "get_session"] },
+    {name:"read_recording_chunk",input:z.toJSONSchema(readChunk,{io:"input"}).properties,effect:"按 index 从 0 读取本机缓存的逐字稿与指纹，不传音频。",next:["submit_recording_analysis"]},
+    {name:"submit_recording_analysis",input:z.toJSONSchema(submitAnalysis,{io:"input"}).properties,effect:"明确委托时按原文交回完整课堂事实和学生事件候选，等待教师审核，不改正式记录。",next:["get_transcript_workspace"]},
     { name: "get_transcript_workspace", input: { sessionId: "required", draftId: "optional" }, effect: "read confirmed transcript facts and one draft with original text", next: ["analyze_transcript", "save_transcript_edits", "review_transcript_draft"] },
     { name: "list_session_recordings", input: { sessionId: "required regular class session" }, effect: "read archived lesson recordings and processing states without audio bytes", next: ["get_session_recording", "process_session_recording"] },
     { name: "get_session_recording", input: { includeTranscript: "optional: return saved text with segment offsets", recordingId: "required" }, effect: "read one archived recording manifest, processing state and review draft identity", next: ["process_session_recording", "get_transcript_workspace"] },

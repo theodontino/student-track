@@ -5,11 +5,11 @@ import { ServiceError } from "@/services/service-error";
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const body = await request.json().catch(() => null) as { teacherAcknowledgedExternalProcessing?: unknown } | null;
-    if (body?.teacherAcknowledgedExternalProcessing !== true) {
+    const body = await request.json().catch(() => null) as { transcribeOnly?:boolean;teacherAcknowledgedExternalProcessing?: unknown } | null;
+    if (body?.transcribeOnly!==true && body?.teacherAcknowledgedExternalProcessing !== true) {
       throw new ServiceError("处理录音前须向教师说明音频可能交给已配置的外部转写或模型服务", 400);
     }
-    const { segments, ...recording } = await processSessionRecording((await params).id);
+    const { segments, ...recording } = await processSessionRecording((await params).id,{transcribeOnly:body?.transcribeOnly===true});
     return NextResponse.json({
       ...recording,
       segments: segments.map(({ relativeLocator: _, ...segment }) => segment),

@@ -3,7 +3,7 @@ import type { Prisma, PrismaClient, DraftRecord } from "@/generated/prisma/clien
 import { prisma } from "@/lib/prisma";
 import { createLLMClient, getLLMCompletionOptions, getLLMModel } from "@/lib/llm";
 import {
-  TranscriptAnalysisSchema, TranscriptEditsSchema, TRANSCRIPT_MAX_CHARS, TRANSCRIPT_QUOTE_MAX_CHARS,
+  TranscriptAnalysisSchema, TranscriptEditsSchema, TRANSCRIPT_MAX_CHARS,
   readTranscriptFacts, splitTranscript, transcriptEventLabels,
   type TranscriptAnalysis, type TranscriptDraftDetail, type TranscriptFactsSnapshot,
   type TranscriptStudent, type TranscriptWorkspace,
@@ -12,10 +12,7 @@ import { assertSessionAvailable } from "@/services/academic-scope-recycle-servic
 import { ServiceError } from "@/services/service-error";
 
 type Db = PrismaClient | Prisma.TransactionClient;
-const ModelResultSchema = z.object({
-  lessonFacts: z.array(z.object({ kind: z.enum(["content", "progress", "homework"]), text: z.string().trim().min(1).max(2000), quote: z.string().trim().min(1).max(TRANSCRIPT_QUOTE_MAX_CHARS) }).strict()).max(100),
-  studentEvents: z.array(z.object({ kind: z.enum(["observation", "intervention"]), studentName: z.string().trim().max(100), text: z.string().trim().min(1).max(2000), quote: z.string().trim().min(1).max(TRANSCRIPT_QUOTE_MAX_CHARS) }).strict()).max(100),
-}).strict();
+import {ModelResultSchema} from "@/lib/contracts/recording-analysis";
 export type TranscriptExtractor = (text: string, students: TranscriptStudent[]) => Promise<unknown>;
 
 async function sessionContext(sessionId: string, db: Db) {

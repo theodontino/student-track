@@ -182,6 +182,55 @@ describe("session recording archive", () => {
     await expect(readStudentMedia(ready.segments[0]!.relativeLocator)).resolves.toEqual(Buffer.from(bytes));
   });
 
+  it("accepts only complete quote-backed recording candidates and never confirms them", async () => {
+    const recording = await createOrGetSessionRecording({
+      sessionId: fixture.session.id,
+      transferId: `recording-${randomUUID()}`,
+      revision: 1,
+      sourceSessionId: `step-${randomUUID()}`,
+      totalSegments: 1,
+    });
+    const bytes = new TextEncoder().encode("synthetic-audio-transcribe-only");
+    await receiveSessionRecordingSegment({
+      recordingId: recording.id,
+      segment: {
+        segmentIndex: 1,
+        startedOffsetMs: 0,
+        durationMs: 60_000,
+        mimeType: "audio/aac",
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        bytes,
+      },
+    });
+
+    const transcribedText = "本节讲解氧化还原反应。";
+    const transcribed = await processSessionRecording(recording.id, {
+      transcribe: async () => ({ taskId: `synthetic-task-${randomUUID()}`, text: transcribedText }),
+      transcribeOnly: true,
+      analyze: async () => { throw new Error("analyze must not run when transcribeOnly is true"); },
+    });
+    expect(transcribed).toMatchObject({ status: "transcribed" });
+    expect(transcribed.transcriptDraft ?? null).toBeNull();
+    const request = { operation: "get_session_recording", recordingId: recording.id } as const;
+    expect((await runAgentMediaOperation(request)).resource).not.toHaveProperty("transcript");
+    expect((await runAgentMediaOperation({ ...request, includeTranscript: true })).resource)
+      .toMatchObject({ transcript: expect.stringContaining(transcribedText) });
+    await expect(prisma.sessionRecording.findUniqueOrThrow({ where: { id: recording.id } }))
+      .resolves.toMatchObject({ status: "transcribed" });
+
+
+    const {readRecordingChunk,submitRecordingAnalysis}=await import("@/services/recording-analysis");
+    const {fingerprint}=await readRecordingChunk({operation:"read_recording_chunk",recordingId:recording.id});
+    const chunk={index:0,lessonFacts:[{kind:"content",text:"氧化还原",quote:"氧化还原反应"}],studentEvents:[]};
+    const input={operation:"submit_recording_analysis",recordingId:recording.id,fingerprint,chunks:[chunk]};
+    await expect(submitRecordingAnalysis({...input,fingerprint:"0".repeat(64)})).rejects.toThrow();
+    await expect(submitRecordingAnalysis({...input,chunks:[chunk,chunk]})).rejects.toThrow();
+    await expect(submitRecordingAnalysis({...input,chunks:[{...chunk,lessonFacts:[{...chunk.lessonFacts[0],quote:"虚构"}]}]})).rejects.toThrow();
+    const saved=await submitRecordingAnalysis(input);
+    expect(saved.status).toBe("review_pending");
+    await expect(submitRecordingAnalysis(input)).rejects.toThrow();
+    expect((await prisma.classSession.findUniqueOrThrow({where:{id:fixture.session.id}})).transcriptFactsSnapshot).toBeNull();
+  });
   it("transcribeOnly persists the transcript without a draft and default analysis reuses the cached text", async () => {
     const recording = await createOrGetSessionRecording({
       sessionId: fixture.session.id,

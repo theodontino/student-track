@@ -93,7 +93,7 @@ async function mcp() {
     researchTool,
     { name: "student_track_catalog", description: "List available Student Track operations or inspect one operation's schema and recovery guidance.",
       inputSchema: { type: "object", properties: { name: { type: "string" } } } },
-    { name: "student_track_call", description: "题库标注先 get_annotation_guide，再 find_annotation_terms 复用教师标签，read_annotation_batch 读题。仅明确委托交回时 submit_annotation_candidates 提交待审标签，submit_question_relations 提交待审关系。题库关联、考试来源与相似题用 research_question_bank。Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
+    { name: "student_track_call", description: "课堂录音用 list_session_recordings、read_recording_chunk，明确委托后 submit_recording_analysis 仅交回候选。题库标注先 get_annotation_guide，再 find_annotation_terms 复用教师标签，read_annotation_batch 读题。仅明确委托交回时 submit_annotation_candidates 提交待审标签，submit_question_relations 提交待审关系。题库关联、考试来源与相似题用 research_question_bank。Run one Student Track operation. Inspect its schema with student_track_catalog first. Teacher disclosure and operation-specific authorization are required.",
       inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] } },
     { name: "student_track_get_feedback_items", description: "Fetch deduplicated common materials, per-session teaching facts, and per-student evidence/revisions for a feedback plan so an external agent can draft feedback without calling Student Track's internal LLM.",
       inputSchema: {

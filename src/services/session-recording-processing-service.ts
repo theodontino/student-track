@@ -45,7 +45,7 @@ async function existingTranscript(link: TaskLink | undefined) {
 async function transcribeWithConfiguredTool(segment: Segment) {
   const task = await createDiarizeTask({
     title: `课堂录音分片 ${segment.segmentIndex}`,
-    engine: "auto",
+    engine: "local",
     inputFileName: `segment-${String(segment.segmentIndex).padStart(3, "0")}.m4a`,
   });
   await fs.writeFile(task.inputPath, await readStudentMedia(segment.relativeLocator), { mode: 0o600 });

@@ -1,3 +1,4 @@
+import {readRecordingChunk,submitRecordingAnalysis} from "./recording-analysis";
 import {annotationGuide,readAnnotationBatch,proposeTags,lookupTerms,proposeRelations} from "./tag-proposals";
 import {compareBudget} from "./bank-planning";
 import {teachingOutline} from "./teaching-documents";
@@ -217,6 +218,8 @@ export async function runAgentOperation(input: AgentOperation) {
 
 async function dispatchOperation(input:AgentOperation){
   switch (input.operation) {
+    case "read_recording_chunk":return response(input.operation,"completed",await readRecordingChunk(input),[]);
+    case "submit_recording_analysis":return response(input.operation,"needs_attention",await submitRecordingAnalysis(input),["get_transcript_workspace"]);
     case "get_annotation_guide":return response(input.operation,"completed",annotationGuide(),["read_annotation_batch"]);
     case "read_annotation_batch":return response(input.operation,"completed",await readAnnotationBatch(input),[]);
     case "find_annotation_terms":return response(input.operation,"completed",await lookupTerms(input),[]);
