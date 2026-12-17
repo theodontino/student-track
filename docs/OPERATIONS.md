@@ -16,7 +16,7 @@ npm run dev
 
 ### 本机 PDF 版面解析
 
-题库上传 PDF 时，若本机装有 Python Docling，系统会离线读取版面与原页图，并把题目候选送入教师审核。首次在 macOS 安装可运行 `bash scripts/setup-question-intake-docling.sh`；脚本使用清华 PyPI 镜像安装固定版本，模型从其原始发布源下载，环境保存在 `$HOME/Library/Application Support/Student Track/Tools/docling`，不进入 Git。可用 `ST_DOCLING_HOME` 指定其他本机目录。缺少工具或解析失败时仍保存原件，退回现有 PDF 文本解析，并把缺页图的题目留作待补，不自动入正式题库。扫描件 OCR 尚未启用。
+macOS Full 在 Apple Silicon 上使用 `bash scripts/setup-paddle-ocr.sh` 安装本地工具，需要 uv 和首次下载网络。安装目录为 `$HOME/Library/Application Support/Student Track/Tools/paddle-vl-1.8`。仅校验通过的工具会启用。PDF.js 优先读取文字，PP-DocLayoutV4 与 PDFium 定位图表和嵌入图像，只有无文本页才加载 PaddleOCR-VL 1.8。教学目录仅对无文字页补读。混合文字层、手写与跨页题仍需人工核对。Core 和缺少模型的环境保留基础解析。
 
 ### 本机 Agent 入口
 

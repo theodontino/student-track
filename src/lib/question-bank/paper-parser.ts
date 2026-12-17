@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import sharp from "sharp";
 import {recognizeMissing,paddleHome} from "./paddle-ocr";
-import { doclingAvailable, extractDoclingLayout } from "@/lib/question-bank/docling-layout";
+
 import type {
   QuestionAnalysisStatus,
   RegionRect,
@@ -229,7 +229,7 @@ export async function extractPdfPages(buffer: Buffer, pageImages?: Buffer[]): Pr
             const maxRight = Math.max(...sorted.map((it) => it.x + it.w));
             const maxTopPdfY = Math.max(...sorted.map((it) => it.y + it.h));
             return {
-              text: text.trim(),
+              text: text.trim().replaceAll("⻩","黄"),
               page: pageNum,
               x: Math.max(0, Math.round(minX * scaleX)),
               y: Math.max(0, Math.round((viewport.height - maxTopPdfY) * scaleY)),
@@ -260,78 +260,32 @@ export async function extractPdfPages(buffer: Buffer, pageImages?: Buffer[]): Pr
 
 
 // Do not overwrite native text with generative OCR. Preserve archived page coordinates.
-export async function fillMissingText(buffer:Buffer,pages:ParsedPageInfo[],render=false){
+export async function fillMissingText(buffer:Buffer,pages:ParsedPageInfo[],render=false,layout=false){
   const missing=pages.filter(p=>!p.hasText).map(p=>p.pageNumber);
-  if(!missing.length||!paddleHome())return {pages};
+  if((!layout&&!missing.length)||!paddleHome())return {pages};
   try{
-    const data=await recognizeMissing(buffer,missing,render);
+    const data=await recognizeMissing(buffer,missing,render,layout);
     if(!data||data.pages.length!==pages.length||render&&data.pageImages?.length!==pages.length)throw Error();
     const images=render?data.pageImages?.map(s=>Buffer.from(s,"base64")):undefined;
     const result=await Promise.all(pages.map(async(p,i)=>{
       const size=await probePageRasterSize(images?.[i]);
       const width=size?.width??p.width,height=size?.height??p.height;
-      if(p.hasText){
-        if(!size)return p;
-        const sx=width/p.width,sy=height/p.height;
-        return {...p,width,height,textLines:p.textLines.map(l=>({...l,x:l.x*sx,y:l.y*sy,width:l.width*sx,height:l.height*sy})),
-          diagramHints:p.diagramHints.map(h=>({...h,rect:h.rect?{...h.rect,x:h.rect.x*sx,y:h.rect.y*sy,w:h.rect.w*sx,h:h.rect.h*sy}:undefined}))};
-      }
       const sx=width/data.pages[i].width,sy=height/data.pages[i].height;
-      const textLines=data.lines.filter(l=>l.page===p.pageNumber).map(l=>({...l,x:Math.round(l.x*sx),y:Math.round(l.y*sy),
+      const ax=width/p.width,ay=height/p.height;
+      const textLines=p.hasText?p.textLines.map(l=>({...l,x:l.x*ax,y:l.y*ay,width:l.width*ax,height:l.height*ay})):
+        data.lines.filter(l=>l.page===p.pageNumber).map(l=>({...l,x:Math.round(l.x*sx),y:Math.round(l.y*sy),
         width:Math.max(1,Math.round(l.width*sx)),height:Math.max(1,Math.round(l.height*sy))}));
-      const diagramHints=data.visuals.filter(v=>v.page===p.pageNumber).map(v=>({page:v.page,label:v.kind,
+      const visuals=data.visuals.filter(v=>v.page===p.pageNumber).map(v=>({page:v.page,label:v.kind,
         rect:{page:v.page,x:Math.round(v.x*sx),y:Math.round(v.y*sy),w:Math.round(v.width*sx),h:Math.round(v.height*sy)}}));
-      return {...p,width,height,textLines,hasText:textLines.length>0,diagramHints:[...p.diagramHints,...diagramHints]};
+      if(p.hasText&&!size&&!visuals.length)return p;
+      const hints=p.diagramHints.map(h=>({...h,rect:h.rect?{...h.rect,x:h.rect.x*ax,y:h.rect.y*ay,w:h.rect.w*ax,h:h.rect.h*ay}:undefined}));
+      return {...p,width,height,textLines,hasText:textLines.length>0,diagramHints:[...hints,...visuals]};
     }));
     const unread=result.filter(p=>!p.hasText).length;
-    return {pages:result,images,notice:"本地 OCR 补读 "+(missing.length-unread)+" 页，仍有 "+unread+" 页无文字。请核对题号、图表、公式与答案。"};
+    return {pages:result,images,notice:!missing.length?undefined:"本地 OCR 补读 "+(missing.length-unread)+" 页，仍有 "+unread+" 页无文字。请核对题号、图表、公式与答案。"};
   }catch{
     return {pages,notice:"本地 OCR 未完成，已保留原件及可读内容，请人工核对。"};
   }
-}
-
-async function extractDoclingPdfPages(buffer: Buffer, pageImages?: Buffer[]): Promise<{ pages: ParsedPageInfo[]; generatedPageImages: Buffer[] }> {
-  const layout = await extractDoclingLayout(buffer, !pageImages?.length);
-  if (layout.status !== "success") throw new Error("PDF 版面解析不完整");
-  const generatedPageImages = layout.pageImages?.map((encoded) => Buffer.from(encoded, "base64")) ?? [];
-  const rasters = pageImages?.length ? pageImages : generatedPageImages;
-  const pages = await Promise.all(layout.pages.map(async (page) => {
-    const raster = await probePageRasterSize(rasters[page.pageNumber - 1]);
-    const width = raster?.width ?? Math.round(page.width);
-    const height = raster?.height ?? Math.round(page.height);
-    const scaleX = width / page.width;
-    const scaleY = height / page.height;
-    const textLines = layout.lines.filter((line) => line.page === page.pageNumber).map((line) => ({
-      ...line,
-      x: Math.round(line.x * scaleX),
-      y: Math.round(line.y * scaleY),
-      width: Math.max(1, Math.round(line.width * scaleX)),
-      height: Math.max(1, Math.round(line.height * scaleY)),
-    }));
-    return {
-      pageNumber: page.pageNumber,
-      width,
-      height,
-      hasText: textLines.length > 0,
-      textLines,
-      diagramHints: textLines.filter((line) => DIAGRAM_HINT_RE.test(line.text)).map((line) => ({
-        page: page.pageNumber,
-        label: line.text.slice(0, 60),
-        rect: { page: page.pageNumber, x: line.x, y: line.y, w: line.width, h: line.height },
-      })).concat(layout.visuals.filter((item) => item.page === page.pageNumber).map((item) => ({
-        page: page.pageNumber,
-        label: item.kind,
-        rect: {
-          page: page.pageNumber,
-          x: Math.round(item.x * scaleX),
-          y: Math.round(item.y * scaleY),
-          w: Math.max(1, Math.round(item.width * scaleX)),
-          h: Math.max(1, Math.round(item.height * scaleY)),
-        },
-      }))),
-    };
-  }));
-  return { pages, generatedPageImages };
 }
 
 const MAJOR_ANCHOR_RE = /^\s*(?:第\s*(\d{1,3})\s*题(?:[：:．.、\s]|$)|(\d{1,3})\s*[．.、]\s*(?=[^\d]|$))/;
@@ -715,11 +669,8 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
       leakedMarkersFound,
     };
   }
-  const docling = doclingAvailable()
-    ? await extractDoclingPdfPages(input.buffer, input.pageImages).catch(() => null)
-    : null;
-  const base=docling?.pages ?? await extractPdfPages(input.buffer, input.pageImages);
-  const filled=await fillMissingText(input.buffer,base,!docling?.generatedPageImages.length&&!input.pageImages?.length);
+  const base=await extractPdfPages(input.buffer,input.pageImages);
+  const filled=await fillMissingText(input.buffer,base,!input.pageImages?.length,true);
   const pages=filled.pages;
   const allLines = pages.flatMap((p) => p.textLines);
   if (allLines.length === 0) {
@@ -729,7 +680,7 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
       pageCount: Math.max(1, pages.length),
       needsManualRegion: true,
       manualRegionReason: filled.notice??"PDF 无可提取文字（疑似扫描件），请一次圈选题目区域",
-      generatedPageImages:filled.images??docling?.generatedPageImages,
+      generatedPageImages:filled.images,
       pages,
       questions: [],
       embeddedImages: [],
@@ -749,6 +700,6 @@ export async function parseSourceMaterial(input: ParseSourceMaterialInput): Prom
     questions:questions.map(q=>filled.notice?{...q,reviewRequired:true}:q),
     embeddedImages: [],
     leakedMarkersFound,
-    generatedPageImages: filled.images??docling?.generatedPageImages,
+    generatedPageImages: filled.images,
   };
 }

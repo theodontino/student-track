@@ -6,6 +6,11 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version:"2.0.0-rc.2",
+    title:"题库研究与教学资料",
+    changes:["按小问、考法和考试来源检索，比较题篮与课时预算。","分段修订大纲、讲义和课件，向外部助教共享已选内容。","macOS Full 支持本地版面分析与缺字页 OCR，收题前须核对。"],
+  },
+  {
     version:"2.0.0-rc.1",
     title:"教学工作台候选版",
     changes:["按班级核对教学政策和教案版本，查看学生观察与承诺。","反馈可冻结为批次，教师审批和实际发送分开记录。","自动清算默认关闭，需要单独授权。"],

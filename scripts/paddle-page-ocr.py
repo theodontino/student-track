@@ -13,8 +13,7 @@ import onnxruntime as rt
 import numpy as np
 import pypdfium2 as pdfium
 from PIL import ImageOps
-from mlx_vlm import load, generate
-from mlx_vlm.prompt_utils import apply_chat_template
+
 
 rt.disable_telemetry_events()
 rt.set_default_logger_severity(3)
@@ -47,14 +46,17 @@ def run():
     options.intra_op_num_threads = 4
     session = rt.InferenceSession(str(base / "inference.onnx"), sess_options=options,
                                   providers=["CPUExecutionProvider"])
-    model, processor = load(str(base / "model"), trust_remote_code=False)
+    if wanted:
+        from mlx_vlm import load, generate
+        from mlx_vlm.prompt_utils import apply_chat_template
+        model, processor = load(str(base / "model"), trust_remote_code=False)
     output = {"pages": [], "lines": [], "visuals": [], "pageImages": [], "status": "success"}
     for n, page in enumerate(pdf, 1):
         w, h = page.get_size()
         if not (0 < w < 30000 and 0 < h < 30000):
             raise ValueError()
         output["pages"].append({"pageNumber": n, "width": w, "height": h})
-        if n not in wanted and sys.argv[3] != "render":
+        if n not in wanted and sys.argv[3] == "text":
             continue
         scale = min(1.8, 2200 / max(w, h))
         image = page.render(scale=scale, draw_annots=False).to_pil().convert("RGB")
@@ -62,8 +64,13 @@ def run():
             buf = io.BytesIO()
             image.save(buf, format="PNG")
             output["pageImages"].append(base64.b64encode(buf.getvalue()).decode())
-        if n not in wanted:
-            continue
+        if n not in wanted and not page.get_rotation():
+            for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+                x, y, right, top = obj.get_bounds()
+                if right-x < 10 or top-y < 10 or (right-x)*(top-y) > w*h*0.75:
+                    continue
+                output["visuals"].append(dict(page=n, x=max(0,x), y=max(0,h-top),
+                                              width=right-x, height=top-y, kind="picture"))
         prior = []
         for label, rect in identify(session, image):
             x, y, r, b = rect
@@ -72,6 +79,8 @@ def run():
                 output["visuals"].append(dict(**place, kind="table" if label == 21 else "picture"))
                 if label != 21:
                     continue
+            if n not in wanted:
+                continue
             task = {5: "Formula Recognition:", 21: "Table Recognition:"}.get(label, "OCR:")
             prompt = apply_chat_template(processor, model.config, task, num_images=1)
             crop = ImageOps.expand(image.crop(rect), border=4, fill="white")
@@ -88,6 +97,28 @@ def run():
                 continue
             prior.append((y, text))
             output["lines"].append(dict(**place, text=text, kind="paddle_ocr"))
+    # Merge overlapping detections of the same image without suppressing small insets.
+    visuals = []
+    for a in output["visuals"]:
+        for b in reversed(visuals):
+            if a["page"] != b["page"]:
+                break
+            dx, dy = [min(a[k]+a[s], b[k]+b[s])-max(a[k], b[k])
+                      for k, s in (("x","width"),("y","height"))]
+            if dx>0 and dy>0 and dx*dy >= .72*max(v["width"]*v["height"] for v in [a,b]):
+                for k,s in (("x","width"),("y","height")):
+                    end=max(a[k]+a[s], b[k]+b[s])
+                    b[k]=min(a[k], b[k])
+                    b[s]=end-b[k]
+                if a["kind"]=="table":
+                    b["kind"]="table"
+                break
+        else:
+            visuals.append(a)
+            continue
+        if a["page"] != b["page"]:
+            visuals.append(a)
+    output["visuals"] = visuals
     return output
 
 
