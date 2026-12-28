@@ -1,6 +1,6 @@
 # Agent 课后业务接口
 
-Student Track 1.4.0-beta.2 提供本机 HTTP 入口 `/api/agent/v1`。它把现有课后业务 Service 组织成外部 agent 可以发现和恢复的操作，不复制教学规则。OpenClaw 等工具只要能向本机回环地址发 JSON 请求，就可以使用同一入口；MCP、CLI、Skill 和定时触发可以在此之上另行包装。
+Student Track 1.4.0 提供本机 HTTP 入口 `/api/agent/v1`。它把现有课后业务 Service 组织成外部 agent 可以发现和恢复的操作，不复制教学规则。OpenClaw 等工具只要能向本机回环地址发 JSON 请求，就可以使用同一入口；MCP、CLI、Skill 和定时触发可以在此之上另行包装。
 
 仓库内的 `bin/st-agent.mjs` 提供 CLI 和 stdio MCP 包装。`node bin/st-agent.mjs catalog` 列出操作，`node bin/st-agent.mjs catalog get_plan` 返回单个操作的请求 Schema，`node bin/st-agent.mjs call < request.json` 执行操作，`node bin/st-agent.mjs mcp` 启动 MCP 服务器。通过 `npm link` 可把 CLI 安装为本机 `st-agent` 命令。MCP 暴露 `student_track_catalog` 与 `student_track_call` 两个工具，仍调用同一本机 API。可复用的课后流程说明见 `skills/student-track-after-class/SKILL.md`；定时启动由外部 agent 宿主配置。
 

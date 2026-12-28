@@ -68,7 +68,7 @@ async function mcp() {
       error: { code, message: text } })}\n`);
     try {
       if (message.method === "initialize") respond({ protocolVersion: "2025-06-18", capabilities: { tools: {} },
-        serverInfo: { name: "student-track", version: "1.4.0-beta.2" } });
+        serverInfo: { name: "student-track", version: "1.4.0" } });
       else if (message.method === "ping") respond({});
       else if (message.method === "tools/list") respond({ tools });
       else if (message.method === "tools/call") {

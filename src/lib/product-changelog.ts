@@ -6,6 +6,15 @@ export interface ProductChangelogEntry {
 
 export const PRODUCT_CHANGELOG: ProductChangelogEntry[] = [
   {
+    version: "1.4.0",
+    title: "课次、课堂记录与课后助教",
+    changes: [
+      "可独立记录检查点和原始考试成绩，整理课堂录音和相关材料。",
+      "教师可在本机授权助教查看课后任务、处理无异常材料、起草反馈并跟进处理进度。",
+      "本版冻结 Student Track 功能范围。升级前请保留原版和数据备份。",
+    ],
+  },
+  {
     version: "1.4.0-beta.2",
     title: "Agent 课后业务入口试验版",
     changes: [

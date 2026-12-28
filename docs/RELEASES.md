@@ -6,7 +6,7 @@
 
 | 组件 | 版本 | 当前关系 |
 |---|---:|---|
-| Student Track | 1.4.0-beta.2 | **Agent 课后业务入口开发候选，尚未发布**。在 beta.1 教学节点基线上增加默认关闭的本地 agent 操作面；STEP 实验桥和 WCG no-send 契约保持现有边界。 |
+| Student Track | 1.4.0 | 支持课次与检查点、课堂材料、课后反馈及教师授权的助教接口。支持从 1.3.1 升级，不支持降级打开更高版本的数据库。 |
 | WCG（WeComCatch GUI） | 0.6.0 | 当前正式 WCG；与 ST 通过 `protocol-st-wcg` 管理的 handoff、receipt、已批准草稿包和只读花名册目录契约协作，并保持 no-send 边界。 |
 | STEP | 0.3.2 | 当前对接版本（build 5）。iPhone 版可与 ST 进行实验性附近直连；Android 0.1.0-alpha.1 通过 STEP V1/V2 文件与 ST 协作，尚不支持附近直连。 |
 
