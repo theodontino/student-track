@@ -7,6 +7,7 @@ import type {
 } from "@/lib/contracts/session-creation";
 import { logAction } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
+import { SessionConfigSchema, disabledDimensions, usesAttendance, type SessionConfigInput } from "@/lib/session-semantics";
 import { recalculateScoreDForStudents } from "@/lib/scoreD";
 import { ServiceError } from "@/services/service-error";
 import { assertClassInSemester } from "@/services/student-enrollment-service";
@@ -14,6 +15,16 @@ import { resolveSemesterCommonMaterial } from "@/services/common-material-servic
 import { assertSemesterAvailable, assertSessionAvailable } from "@/services/academic-scope-recycle-service";
 
 type SessionDb = PrismaClient | Prisma.TransactionClient;
+
+/** Allocate inside the same transaction as creation; deletion never lowers counters. */
+export async function allocateLessonNumber(tx: Prisma.TransactionClient, semesterId: string, classId: string | null) {
+  if (classId) {
+    const klass = await tx.class.update({ where: { id: classId }, data: { nextLessonNumber: { increment: 1 } }, select: { nextLessonNumber: true } });
+    return klass.nextLessonNumber - 1;
+  }
+  const semester = await tx.semester.update({ where: { id: semesterId }, data: { nextSchoolLessonNumber: { increment: 1 } }, select: { nextSchoolLessonNumber: true } });
+  return semester.nextSchoolLessonNumber - 1;
+}
 
 function localDate(date = new Date()) {
   const year = date.getFullYear();
@@ -171,7 +182,7 @@ async function getClassSessionCreationOptionsFromDb(
     .slice()
     .sort((left, right) => right.lesson.sequence - left.lesson.sequence)[0] ?? null;
   const latestClassSession = await db.classSession.findFirst({
-    where: { semesterId: input.semesterId, classId: selectedClass.id },
+    where: { semesterId: input.semesterId, classId: selectedClass.id, type: "REGULAR" },
     orderBy: [{ date: "desc" }, { code: "desc" }],
     select: { id: true, date: true, groupLessonSession: { select: { groupLessonId: true } } },
   });
@@ -234,7 +245,15 @@ export async function createClassSession(input: {
   requestKey?: string;
   groupProgressIntent?: GroupProgressIntent;
   commonMaterialLessonNumber?: number | null;
+  config?: SessionConfigInput;
 }) {
+  const parsedConfig = SessionConfigSchema.safeParse(input.config ?? {});
+  if (!parsedConfig.success) throw new ServiceError("课次类型或指标配置无效", 400);
+  const config = parsedConfig.data;
+  const type = config.type ?? "REGULAR";
+  if (type === "CHECKPOINT" && input.groupProgressIntent && input.groupProgressIntent.type !== "independent") {
+    throw new ServiceError("检查点不能关联共同课", 400);
+  }
   const date = input.date ?? localDate();
   const result = await prisma.$transaction(async (tx) => {
     const semester = await tx.semester.findUnique({
@@ -251,6 +270,7 @@ export async function createClassSession(input: {
       date,
       groupProgressIntent: input.groupProgressIntent ?? null,
       commonMaterialLessonNumber: input.commonMaterialLessonNumber ?? null,
+      ...(Object.keys(config).length ? { config } : {}),
     });
     if (input.requestKey) {
       const existing = await tx.classSession.findUnique({
@@ -260,6 +280,7 @@ export async function createClassSession(input: {
           code: true,
           semesterId: true,
           semesterNumber: true,
+          type: true, lessonNumber: true, displayLabel: true, disabledMetrics: true, metricDescriptors: true,
           date: true,
           classId: true,
           commonMaterialSnapshot: true,
@@ -280,6 +301,8 @@ export async function createClassSession(input: {
             code: existing.code,
             semesterId: existing.semesterId,
             semesterNumber: existing.semesterNumber,
+            type: existing.type, lessonNumber: existing.lessonNumber, displayLabel: existing.displayLabel,
+            disabledMetrics: existing.disabledMetrics, metricDescriptors: existing.metricDescriptors,
             date: existing.date,
             classId: existing.classId,
             commonMaterialSnapshot: existing.commonMaterialSnapshot,
@@ -298,7 +321,7 @@ export async function createClassSession(input: {
       classId: classId ?? undefined,
       date,
     });
-    if (creationOptions.group && !input.groupProgressIntent) {
+    if (type === "REGULAR" && creationOptions.group && !input.groupProgressIntent) {
       throw new ServiceError("组内班级建课前必须明确选择共同进度或独立课次", 400);
     }
     if (!creationOptions.group && input.groupProgressIntent?.type === "lesson") {
@@ -329,6 +352,11 @@ export async function createClassSession(input: {
         code,
         semesterId: input.semesterId,
         semesterNumber: (lastClassSession?.semesterNumber ?? 0) + 1,
+        type,
+        lessonNumber: type === "REGULAR" ? await allocateLessonNumber(tx, input.semesterId, classId) : null,
+        displayLabel: config.displayLabel || null,
+        disabledMetrics: JSON.stringify(disabledDimensions({ type, disabledMetrics: config.disabledMetrics })),
+        metricDescriptors: JSON.stringify(config.metricDescriptors ?? {}),
         date,
         classId,
         creationRequestKey: input.requestKey,
@@ -342,7 +370,7 @@ export async function createClassSession(input: {
       leadClass: { id: string; code: string; name: string | null } | null;
       lesson: { id: string; title: string; sequence: number } | null;
     } | null = null;
-    if (classId) {
+    if (classId && type === "REGULAR") {
       const group = creationOptions.group;
       if (group) {
         groupProgress = { status: "independent", group: { id: group.id, name: group.name }, leadClass: group.leadClass, lesson: null };
@@ -426,7 +454,7 @@ export async function createClassSession(input: {
       where: classId ? { id: { in: enrollments.map((item) => item.studentId) } } : undefined,
       select: { id: true },
     });
-    if (students.length > 0) {
+    if (students.length > 0 && usesAttendance(session)) {
       await tx.attendance.createMany({
         data: students.map((student) => ({
           sessionId: session.id,
@@ -441,7 +469,7 @@ export async function createClassSession(input: {
       classId,
       targetSessionId: session.id,
       targetDate: date,
-      updateLatestInSemester: true,
+      updateExistingInSemester: true,
     }, tx);
 
     return { session, studentCount: students.length, className: selectedClass?.name ?? selectedClass?.code, groupProgress, replayed: false };
@@ -484,7 +512,8 @@ export async function deleteClassSession(input: { semesterId: string; code: stri
       tx.feedbackPlan.count({ where: { OR: [{ sessionId: session.id }, { rangeStartSessionId: session.id }, { rangeEndSessionId: session.id }] } }),
       tx.teacherObservationSource.count({ where: { relatedSessionId: session.id } }),
     ]);
-    if (metrics || attendances || events || communications || intakeRuns || groupLinks || planReferences || observationSources) {
+    const transcriptDrafts = await tx.draftRecord.count({ where: { sessionCode: session.code, kind: "classroom_transcript" } });
+    if (metrics || attendances || events || communications || intakeRuns || groupLinks || planReferences || observationSources || session.transcriptFactsSnapshot || transcriptDrafts) {
       throw new ServiceError("课次已有事实、材料、共同课或计划关联；请使用“清空课次事实”，不要删除课次", 409);
     }
     await tx.classSession.delete({ where: { id: session.id } });

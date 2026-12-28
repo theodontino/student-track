@@ -5,6 +5,13 @@ import { Badge, Button, Drawer, StatusBanner } from "@/components/ui";
 import { requestJson } from "@/lib/api-client";
 import { createEmptyLessonFeedbackMaterial } from "@/lib/feedback-materials";
 import { feedbackGenerationApproachLabel } from "@/lib/feedback-generation-approach";
+import {
+  addFeedbackBatchSelection,
+  feedbackBatchApprovalReason,
+  feedbackBatchExportReason,
+  feedbackBatchSelectionReason,
+  toggleFeedbackBatchSelection,
+} from "./feedback-batch-selection";
 import type { FeedbackContextResponse } from "./types";
 import {
   feedbackPlanGenerationIsActive,
@@ -101,10 +108,7 @@ export function feedbackQueueExportReason(
   activePlanId: string,
 ) {
   if (itemPlanId !== activePlanId) return "请先打开所属计划";
-  if (!["approved", "exported"].includes(item.status)) return "需先批准反馈";
-  if (!item.finalText?.trim()) return "缺少最终正文";
-  if (item.studentId && !item.student) return "学生关系未加载完整";
-  return "";
+  return feedbackBatchExportReason(item, itemStatusLabels[item.status] ?? item.status);
 }
 
 export function feedbackQueueMatches(entry: QueueEntry, filter: QueueFilter, classFilter: string) {
@@ -174,7 +178,7 @@ export function FeedbackTaskStudioStage(props: Props) {
   const [selectedFilter, setSelectedFilter] = useState<QueueFilter | null>(null);
   const [classFilter, setClassFilter] = useState("all");
   const [target, setTarget] = useState<QueueTarget>({ planId, itemId: "" });
-  const [exportSelectedItemIds, setExportSelectedItemIds] = useState<string[]>([]);
+  const [batchSelectedItemIds, setBatchSelectedItemIds] = useState<string[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -182,6 +186,7 @@ export function FeedbackTaskStudioStage(props: Props) {
   const loadSequence = useRef(0);
   const initialPlanId = useRef(planId);
   const resolvedInitialPlan = useRef("");
+  const previousPlanId = useRef(planId);
   const queueTriggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -237,6 +242,12 @@ export function FeedbackTaskStudioStage(props: Props) {
     };
   }, [batch?.status, loadPlans, singlePlan?.status]);
 
+  useEffect(() => {
+    if (previousPlanId.current === planId) return;
+    previousPlanId.current = planId;
+    setBatchSelectedItemIds([]);
+  }, [planId]);
+
   const workspace = useMemo<FeedbackPlanWorkspace>(() => ({
     activeStep: "export", setActiveStep: () => undefined, draftId: "", confirmed: true,
     context: { semesterId: props.semesterId, className: props.className, sessionCode: props.sessionCode },
@@ -260,12 +271,15 @@ export function FeedbackTaskStudioStage(props: Props) {
   const queue = useMemo(() => plans.flatMap((plan) => plan.items.map((item) => ({ item, plan }))), [plans]);
   const filter = selectedFilter ?? defaultFeedbackQueueFilter(queue, classFilter);
   const filteredQueue = queue.filter((entry) => feedbackQueueMatches(entry, filter, classFilter));
-  const exportSelectableQueue = useMemo(() => queue.filter(({ item, plan }) => (
-    !feedbackQueueExportReason(item, plan.id, planId)
+  const batchSelectableQueue = useMemo(() => queue.filter(({ item, plan }) => (
+    !feedbackBatchSelectionReason(item, plan.id, planId, itemStatusLabels[item.status] ?? item.status)
   )), [planId, queue]);
-  const visibleExportSelectableQueue = filteredQueue.filter(({ item, plan }) => (
-    !feedbackQueueExportReason(item, plan.id, planId)
+  const visibleBatchSelectableQueue = filteredQueue.filter(({ item, plan }) => (
+    !feedbackBatchSelectionReason(item, plan.id, planId, itemStatusLabels[item.status] ?? item.status)
   ));
+  const selectedQueueItems = queue.filter(({ item }) => batchSelectedItemIds.includes(item.id));
+  const selectedApprovalCount = selectedQueueItems.filter(({ item }) => !feedbackBatchApprovalReason(item, itemStatusLabels[item.status] ?? item.status)).length;
+  const selectedExportCount = selectedQueueItems.filter(({ item }) => !feedbackBatchExportReason(item, itemStatusLabels[item.status] ?? item.status)).length;
   const counts = (Object.keys(filterLabels) as QueueFilter[]).reduce<Record<QueueFilter, number>>((result, key) => {
     result[key] = queue.filter((entry) => feedbackQueueMatches(entry, key, classFilter)).length;
     return result;
@@ -273,14 +287,6 @@ export function FeedbackTaskStudioStage(props: Props) {
   const queueReady = batchId ? batch?.id === batchId : singlePlan?.id === planId;
   const batchLegacyReadonly = (batch as (FeedbackBatchClient & { legacyReadonly?: boolean }) | null)?.legacyReadonly === true;
   const batchGenerationActive = feedbackBatchGenerationIsActive(batch);
-
-  useEffect(() => {
-    const selectableIds = new Set(exportSelectableQueue.map(({ item }) => item.id));
-    setExportSelectedItemIds((current) => {
-      const next = current.filter((id) => selectableIds.has(id));
-      return next.length === current.length && next.every((id, index) => id === current[index]) ? current : next;
-    });
-  }, [exportSelectableQueue]);
 
   useEffect(() => {
     if (!queueReady) return;
@@ -294,14 +300,20 @@ export function FeedbackTaskStudioStage(props: Props) {
     if (resolved.itemId === target.itemId && resolved.planId === target.planId) return;
     setTarget(resolved);
     const entry = queue.find(({ item, plan }) => item.id === resolved.itemId && plan.id === resolved.planId);
-    if (entry && entry.plan.id !== planId) onPlanChange(feedbackStudioPlanTarget(entry.plan));
+    if (entry && entry.plan.id !== planId) {
+      setBatchSelectedItemIds([]);
+      onPlanChange(feedbackStudioPlanTarget(entry.plan));
+    }
     writeQueueUrl({ itemId: resolved.itemId, queue: selectedFilter, classId: classFilter });
   }, [classFilter, filter, onPlanChange, planId, queue, queueReady, selectedFilter, target.itemId, target.planId]);
 
   function selectItem(plan: QueuePlan, item: QueueItem) {
     setTarget({ planId: plan.id, itemId: item.id }); setQueueOpen(false);
     writeQueueUrl({ itemId: item.id, queue: selectedFilter, classId: classFilter });
-    if (plan.id !== planId) onPlanChange(feedbackStudioPlanTarget(plan));
+    if (plan.id !== planId) {
+      setBatchSelectedItemIds([]);
+      onPlanChange(feedbackStudioPlanTarget(plan));
+    }
   }
 
   function changeFilter(next: QueueFilter) {
@@ -311,7 +323,10 @@ export function FeedbackTaskStudioStage(props: Props) {
     if (entry && resolved) {
       setTarget(resolved); setQueueOpen(false);
       writeQueueUrl({ itemId: resolved.itemId, queue: next, classId: classFilter });
-      if (entry.plan.id !== planId) onPlanChange(feedbackStudioPlanTarget(entry.plan));
+      if (entry.plan.id !== planId) {
+        setBatchSelectedItemIds([]);
+        onPlanChange(feedbackStudioPlanTarget(entry.plan));
+      }
     }
     else {
       setTarget({ planId: "", itemId: "" });
@@ -327,7 +342,10 @@ export function FeedbackTaskStudioStage(props: Props) {
     if (entry && resolved) {
       setTarget(resolved); setQueueOpen(false);
       writeQueueUrl({ itemId: resolved.itemId, queue: selectedFilter, classId: next });
-      if (entry.plan.id !== planId) onPlanChange(feedbackStudioPlanTarget(entry.plan));
+      if (entry.plan.id !== planId) {
+        setBatchSelectedItemIds([]);
+        onPlanChange(feedbackStudioPlanTarget(entry.plan));
+      }
     } else {
       setTarget({ planId: "", itemId: "" });
       writeQueueUrl({ itemId: "", queue: selectedFilter, classId: next });
@@ -374,10 +392,10 @@ export function FeedbackTaskStudioStage(props: Props) {
     <header><div><strong>反馈队列</strong><span>按班级与任务状态筛选；一次只处理一条</span></div></header>
     {plans.length > 1 && <label className="feedback-queue-class-filter">班级<select value={classFilter} onChange={(event) => changeClassFilter(event.target.value)}><option value="all">全部班级</option>{plans.map((plan) => <option key={plan.class.id} value={plan.class.id}>{plan.class.name ?? plan.class.code}</option>)}</select></label>}
     <div className="feedback-plan-studio-filters">{(Object.keys(filterLabels) as QueueFilter[]).map((key) => <button type="button" key={key} aria-pressed={filter === key} className={filter === key ? "is-active" : ""} onClick={() => changeFilter(key)}>{filterLabels[key]}<small>{counts[key]}</small></button>)}</div>
-    <div className="feedback-queue-export-selection"><span>已勾选导出 {exportSelectedItemIds.length}/{exportSelectableQueue.length}</span><div><Button uiSize="sm" variant="ghost" onClick={() => setExportSelectedItemIds((current) => [...new Set([...current, ...visibleExportSelectableQueue.map(({ item }) => item.id)])])} disabled={!visibleExportSelectableQueue.length}>全选当前筛选中的可导出反馈</Button><Button uiSize="sm" variant="ghost" onClick={() => setExportSelectedItemIds([])} disabled={!exportSelectedItemIds.length}>清空</Button></div></div>
+    <div className="feedback-queue-export-selection"><span>已勾选批量操作 {batchSelectedItemIds.length}/{batchSelectableQueue.length} · 可批准 {selectedApprovalCount} · 可导出 {selectedExportCount}</span><div><Button uiSize="sm" variant="ghost" onClick={() => setBatchSelectedItemIds((current) => addFeedbackBatchSelection(current, visibleBatchSelectableQueue.map(({ item }) => item.id)))} disabled={!visibleBatchSelectableQueue.length}>全选当前筛选</Button><Button uiSize="sm" variant="ghost" onClick={() => setBatchSelectedItemIds([])} disabled={!batchSelectedItemIds.length}>清空</Button></div></div>
     <nav className="feedback-queue-groups">{!filteredQueue.length
       ? <p className="feedback-queue-empty" role="status">当前班级与任务状态下没有学生任务。</p>
-      : plans.filter((plan) => (classFilter === "all" || plan.class.id === classFilter) && plan.items.some((item) => feedbackQueueMatches({ item, plan }, filter, classFilter))).map((plan) => <section key={plan.class.id}><header><div><strong>{plan.class.name ?? plan.class.code}</strong><small>{feedbackStudioConfiguredApproachLabel(plan as QueuePlan & { legacyReadonly?: boolean })} · 生成 {plan.progress.generated}/{plan.progress.total} · 批准 {plan.progress.approved} · 导出 {plan.progress.exported}</small></div>{plan.progress.failed > 0 && <Badge tone="danger">失败 {plan.progress.failed}</Badge>}</header><div>{plan.items.filter((item) => feedbackQueueMatches({ item, plan }, filter, classFilter)).map((item) => { const active = target.planId === plan.id && target.itemId === item.id; const attempts = item.generationExecution?.attempts ?? []; const actualApproach = attempts[attempts.length - 1]?.actualApproach; const currentStage = feedbackPlanItemCurrentStageLabel(item); const exportReason = feedbackQueueExportReason(item, plan.id, planId); return <div key={`${plan.id}:${item.id}`} className={`feedback-queue-entry ${active ? "is-active" : ""}`}><label title={exportReason || "可导出"}><input type="checkbox" aria-label={`勾选导出${item.student?.name ?? "班级公共"}反馈`} checked={exportSelectedItemIds.includes(item.id)} disabled={Boolean(exportReason)} onChange={(event) => setExportSelectedItemIds((current) => event.target.checked ? [...new Set([...current, item.id])] : current.filter((id) => id !== item.id))} /></label><button type="button" aria-current={active ? "true" : undefined} onClick={() => selectItem(plan, item)}><span><strong>{item.student?.name ?? (item.studentId ? "学生信息待加载" : "班级公共反馈")}</strong><small>{item.student?.studentId ?? (item.studentId ? "身份待加载" : "公共条目")} · {plan.class.name ?? plan.class.code} · {currentStage ?? (actualApproach ? `${feedbackGenerationApproachLabel(actualApproach)}实际执行` : "尚未执行")}{exportReason ? ` · ${exportReason}` : ""}</small></span><Badge tone={feedbackQueueCategory(item.status) === "done" ? "success" : item.status === "generation_failed" || item.status === "stale" ? "danger" : "warning"}>{feedbackQueueItemStatusLabel(item)}</Badge></button></div>; })}</div></section>)}</nav>
+      : plans.filter((plan) => (classFilter === "all" || plan.class.id === classFilter) && plan.items.some((item) => feedbackQueueMatches({ item, plan }, filter, classFilter))).map((plan) => <section key={plan.class.id}><header><div><strong>{plan.class.name ?? plan.class.code}</strong><small>{feedbackStudioConfiguredApproachLabel(plan as QueuePlan & { legacyReadonly?: boolean })} · 生成 {plan.progress.generated}/{plan.progress.total} · 批准 {plan.progress.approved} · 导出 {plan.progress.exported}</small></div>{plan.progress.failed > 0 && <Badge tone="danger">失败 {plan.progress.failed}</Badge>}</header><div>{plan.items.filter((item) => feedbackQueueMatches({ item, plan }, filter, classFilter)).map((item) => { const active = target.planId === plan.id && target.itemId === item.id; const attempts = item.generationExecution?.attempts ?? []; const actualApproach = attempts[attempts.length - 1]?.actualApproach; const currentStage = feedbackPlanItemCurrentStageLabel(item); const selectionReason = feedbackBatchSelectionReason(item, plan.id, planId, itemStatusLabels[item.status] ?? item.status); const actionReason = item.status === "needs_review" ? feedbackBatchApprovalReason(item, itemStatusLabels[item.status] ?? item.status) : feedbackBatchExportReason(item, itemStatusLabels[item.status] ?? item.status); return <div key={`${plan.id}:${item.id}`} className={`feedback-queue-entry ${active ? "is-active" : ""}`}><label title={selectionReason || actionReason || "可批量操作"}><input type="checkbox" aria-label={`批量选择${item.student?.name ?? "班级公共"}反馈`} checked={batchSelectedItemIds.includes(item.id)} disabled={Boolean(selectionReason)} onChange={(event) => setBatchSelectedItemIds((current) => toggleFeedbackBatchSelection(current, item.id, event.target.checked))} /></label><button type="button" aria-current={active ? "true" : undefined} onClick={() => selectItem(plan, item)}><span><strong>{item.student?.name ?? (item.studentId ? "学生信息待加载" : "班级公共反馈")}</strong><small>{item.student?.studentId ?? (item.studentId ? "身份待加载" : "公共条目")} · {plan.class.name ?? plan.class.code} · {currentStage ?? (actualApproach ? `${feedbackGenerationApproachLabel(actualApproach)}实际执行` : "尚未执行")}{selectionReason ? ` · ${selectionReason}` : actionReason ? ` · ${actionReason}` : ""}</small></span><Badge tone={feedbackQueueCategory(item.status) === "done" ? "success" : item.status === "generation_failed" || item.status === "stale" ? "danger" : "warning"}>{feedbackQueueItemStatusLabel(item)}</Badge></button></div>; })}</div></section>)}</nav>)
   </>;
   return <div className={styles.studioStage}>
     <header className={styles.studioHeader}><div><span className={styles.eyebrow}>第三阶段</span><h2>{batch ? "学生生成与复核" : "生成与复核"}</h2><p>计划已落账；生成、批准和导出分别记录，失败项留在队列中重试。{batch ? `跨班按学生共享 2 个生成槽位；计划方式：${feedbackStudioConfiguredApproachLabel(batch as FeedbackBatchClient & { legacyReadonly?: boolean })}` : ""}</p></div><div className={styles.batchControls}>{Boolean(props.pendingClassCount && props.onResumePending) && <Button variant="secondary" onClick={props.onResumePending}>继续处理 {props.pendingClassCount} 个未完成班</Button>}{batchGenerationActive && <Button variant="secondary" onClick={() => void batchAction("pause")} disabled={busy || batch?.status === "pause_requested"}>{batch?.status === "pause_requested" ? "正在安全暂停…" : "暂停整批"}</Button>}{batchGenerationActive && <Button variant="danger" onClick={() => void batchAction("force_stop")} disabled={busy}>强制终止整批</Button>}{batch?.status === "paused" && !batchLegacyReadonly && <Button variant="secondary" onClick={() => void batchAction("continue")} disabled={busy}>继续整批</Button>}{batch?.status === "failed" && !batchLegacyReadonly && <Button variant="secondary" onClick={() => void batchAction("retry")} disabled={busy || batchGenerationActive}>重试失败条目</Button>}{batch?.status === "failed" && !batchLegacyReadonly && batch.generationApproach === "restricted" && <Button variant="secondary" onClick={() => void batchAction("retry_with_free")} disabled={busy || batchGenerationActive}>改用自由反馈</Button>}<Button variant="ghost" onClick={props.onNewTask}>归档当前计划并新建</Button></div></header>
@@ -387,7 +405,7 @@ export function FeedbackTaskStudioStage(props: Props) {
     <div className="feedback-unified-studio">
       <aside className="feedback-queue feedback-queue--desktop" aria-label="反馈队列">{renderQueueContents()}</aside>
       <div className="feedback-unified-studio__content" aria-label="计划条目详情">{activeQueueEntry
-        ? <FeedbackPlanStudio workspace={workspace} focusItemId={activeQueueEntry.item.id} externalNavigator exportSelection={{ selectedItemIds: exportSelectedItemIds, setSelectedItemIds: setExportSelectedItemIds }} onNextItem={nextItem} batchControl={{ active: Boolean(batch), status: batch?.status ?? "", busy }} />
+        ? <FeedbackPlanStudio workspace={workspace} focusItemId={activeQueueEntry.item.id} externalNavigator batchSelection={{ selectedItemIds: batchSelectedItemIds, setSelectedItemIds: setBatchSelectedItemIds }} onNextItem={nextItem} batchControl={{ active: Boolean(batch), status: batch?.status ?? "", busy }} />
         : <StatusBanner tone="info">{queueReady ? "当前班级与任务状态下没有学生任务，请调整左侧筛选。" : "正在读取反馈队列…"}</StatusBanner>}</div>
     </div>
     <Drawer open={queueOpen} title="选择学生" onClose={closeQueueDrawer}><div className="feedback-queue feedback-queue--drawer">{renderQueueContents()}</div></Drawer>

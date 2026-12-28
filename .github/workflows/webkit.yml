@@ -17,7 +17,8 @@ jobs:
   browser:
     name: ${{ inputs.project }} ${{ inputs.suite }}
     timeout-minutes: 20
-    runs-on: macos-latest
+    # Browser tests do not require the architecture of the Apple Silicon package.
+    runs-on: macos-15-intel
     env:
       STUDENT_TRACK_EDITION: full
       NEXT_PUBLIC_STUDENT_TRACK_EDITION: full

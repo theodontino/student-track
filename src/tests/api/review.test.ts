@@ -27,6 +27,25 @@ describe("/api/review", () => {
     expect(Array.isArray(body)).toBe(true);
   });
 
+  it("GET can locate one exact draft for a direct review link", async () => {
+    const targetId = "test-review-deep-link-target";
+    const otherId = "test-review-deep-link-other";
+    await prisma.draftRecord.deleteMany({ where: { id: { in: [targetId, otherId] } } });
+    await prisma.draftRecord.createMany({
+      data: [
+        { id: targetId, rawText: "目标合成草案", parsedResult: JSON.stringify({ students: [], alert_suggestion: "" }) },
+        { id: otherId, rawText: "其他合成草案", parsedResult: JSON.stringify({ students: [], alert_suggestion: "" }) },
+      ],
+    });
+    try {
+      const res = await GET(new NextRequest(`http://localhost:3000/api/review?status=pending&draftId=${targetId}`));
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject([{ id: targetId }]);
+    } finally {
+      await prisma.draftRecord.deleteMany({ where: { id: { in: [targetId, otherId] } } });
+    }
+  });
+
   it("POST without draftId returns 400", async () => {
     const req = new NextRequest("http://localhost:3000/api/review", {
       method: "POST",

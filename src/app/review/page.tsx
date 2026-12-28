@@ -1,9 +1,6 @@
-"use client";
+import ReviewPageClient from "./ReviewPageClient";
 
-import { useAiWorkflow } from "@/features/ai-workflow";
-import ReviewStep from "@/features/entry/ReviewStep";
-
-export default function ReviewPage() {
-  const workflow = useAiWorkflow();
-  return <main className="entry-review-page"><ReviewStep workflow={workflow} /></main>;
+export default async function ReviewPage({ searchParams }: { searchParams: Promise<{ draftId?: string }> }) {
+  const { draftId } = await searchParams;
+  return <ReviewPageClient initialDraftId={draftId?.trim() || undefined} />;
 }

@@ -6,10 +6,11 @@
 
 | 组件 | 版本 | 当前关系 |
 |---|---:|---|
-| Student Track | 1.3.1 | **表格工作流与维护性更新**。机构原始花名册可直接分析并按班筛选，反馈 Excel 首表兼容教师精灵，真实课次可下载助教评分模板；诊断包、Windows 转班恢复和反馈勾选导出得到补强。Core / Full 继续共用同一业务数据与 Prisma Schema。 |
+| Student Track | 1.4.0 | 支持课次与检查点、课堂材料、课后反馈及教师授权的助教接口。支持从 1.3.1 升级，不支持降级打开更高版本的数据库。 |
 | WCG（WeComCatch GUI） | 0.6.0 | 当前正式 WCG；与 ST 通过 `protocol-st-wcg` 管理的 handoff、receipt、已批准草稿包和只读花名册目录契约协作，并保持 no-send 边界。 |
+| STEP | 0.3.2 | 当前对接版本（build 5）。iPhone 版可与 ST 进行实验性附近直连；Android 0.1.0-alpha.1 通过 STEP V1/V2 文件与 ST 协作，尚不支持附近直连。 |
 
-Student Track 与 WCG 的业务交付以本地文件为主；唯一在线耦合是 WCG 用户显式刷新时调用 ST 的认证只读花名册 API。WCL（WeComCatch Legacy）只保留历史 OpenClaw 能力，不参与当前交付链。
+Student Track 与 WCG 的正式业务交付仍以本地文件为主；在线耦合包含 WCG 用户显式刷新时调用 ST 的认证只读花名册 API，以及 beta.2 实验期由 ST 从 WCG 本机回环接口拉取教师已确认的学生照片候选。WCL（WeComCatch Legacy）只保留历史 OpenClaw 能力，不参与当前交付链。
 
 跨仓字段、目录、哈希、错误码、capability、授权、no-send 与兼容矩阵的 canonical 来源是 `theodontino/protocol-st-wcg`。本仓 `docs/contracts/` 只保存同步快照，`WECOM_FILE_HANDOFF.md` 只说明 Student Track 适配行为。
 
@@ -26,9 +27,11 @@ Student Track 与 WCG 的业务交付以本地文件为主；唯一在线耦合�
 
 ST ↔ STEP 当前桥接是 `experimental`，不属于 Student Track 当前稳定产品承诺，也不作为正式协议交付条件。现阶段只保证当前已验证的 ST + STEP 组合；实验文件格式可以随两端数据模型调整，旧实验格式不承诺长期兼容。
 
-1.3.1 只发布既有人工文件桥；附近设备直连顺延到 1.3.2，不属于本次发布及验证范围。
+当前开发线与 STEP 0.3.2 的 iPhone 实验性附近直连保持兼容；联合真机验收尚未完成。传输只由教师显式触发，不在后台轮询或同步；ST Web 仍只监听 `127.0.0.1`，原生宿主负责 Bonjour、TLS、配对和局域网连接。Android 0.1.0-alpha.1、Windows Core、非 macOS 环境以及任一端直连不可用时继续使用人工花名册 JSON 与 STEP V1/V2 文本。
 
-正式 `.stsession/.stlesson`、canonical Schema、revision/ledger、compatibility matrix 和联合 conformance 只有在 STEP 核心课堂模型与真实桥接需求稳定后，才由 `Protocol-of-sts` 重新建立 RFC。已长期延期的历史提案不作为当前实现蓝图。
+ST 与 STEP 的正式协议治理入口仍为 `theodontino/Protocol-of-sts`。当前附近直连和媒体字段继续作为两端开发线中的实验桥，不将历史延期 RFC 当作实现蓝图或兼容承诺；形成正式兼容承诺前仍须在协议仓库收敛范围。
+
+当前开发组合已接通实验媒体通道：STEP 0.3.2 只采集、传输录音和照片并长期保存已接收头像；ST 按课次长期归档录音、负责转写和待复核教学事实，也维护学生照片版本主档。WCG 只把教师明确选择的企微缓存图片放入本机候选队列，ST 主动拉取后再次复核并把当前头像增量下发 STEP。媒体档案随数据库备份一起校验和恢复。自动后台同步、照片自动匹配、正式跨版本兼容和联合真机验收仍不在当前声明内；见产品 Issue #111、WCG Issue #22 与 `protocol-st-wcg` Issue #2。
 
 实验期仍保持稳定安全边界：`studentId` 精确匹配、班级和目标课次一致、确定性课堂事实不由 LLM 改写或补分、模型失败不阻断教师复核、坐标和触控 UI 数据不进入 ST、教师确认前不写正式记录。
 

@@ -104,6 +104,181 @@ describe("teaching summary facts", () => {
     ]));
   });
 
+  it("keeps checkpoint evidence visible without including it in ordinary facts or cache inputs", async () => {
+    const checkpoint = await prisma.classSession.create({
+      data: {
+        code: "2026070809",
+        semesterId: TEST_FIXTURE.semester.id,
+        semesterNumber: 99,
+        date: TEST_FIXTURE.sessions[1].date,
+        classId: TEST_FIXTURE.class.id,
+        type: "CHECKPOINT",
+        displayLabel: "阶段检查点",
+        disabledMetrics: JSON.stringify(["B", "C", "D"]),
+        metricDescriptors: JSON.stringify({ A: "阶段测验" }),
+      },
+    });
+    try {
+      await prisma.sessionMetric.createMany({
+        data: [
+          {
+            studentId: TEST_FIXTURE.students[0].id,
+            sessionId: checkpoint.id,
+            date: checkpoint.date,
+            scoreA: 0,
+            scoreB: 5,
+            scoreC: 5,
+            scoreD: 5,
+            rawScore: 0,
+            maxScore: 100,
+            assessmentStatus: "RECORDED",
+            conversionRuleVersion: "raw-ratio-5.v1",
+            operator: "teacher",
+          },
+          {
+            studentId: TEST_FIXTURE.students[1].id,
+            sessionId: checkpoint.id,
+            date: checkpoint.date,
+            scoreA: null,
+            scoreB: 5,
+            scoreC: 5,
+            scoreD: 5,
+            assessmentStatus: "NOT_COLLECTED",
+            operator: "teacher",
+          },
+        ],
+      });
+      await prisma.attendance.create({ data: { studentId: TEST_FIXTURE.students[0].id, sessionId: checkpoint.id, present: false } });
+
+      const request = TeachingSummaryRequestSchema.parse({
+        scope: { type: "date", semesterId: TEST_FIXTURE.semester.id, date: checkpoint.date },
+        includeCommunications: false,
+      });
+      const first = await buildTeachingSummaryContext(request);
+      const fact = first.facts.sessions.find((session) => session.id === checkpoint.id);
+      expect(fact).toMatchObject({
+        type: "CHECKPOINT",
+        isCheckpoint: true,
+        displayLabel: "阶段检查点",
+        averages: { A: null, B: null, C: null, D: null },
+        metricRecordedCount: 0,
+        attendanceRecordedCount: 0,
+        presentCount: 0,
+        absentCount: 0,
+        eventCount: 0,
+        communicationCount: 0,
+        evidenceMetricRecordedCount: 2,
+        evidenceAttendanceRecordedCount: 1,
+      });
+      expect(fact?.checkpointMetricEvidence).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          studentId: TEST_FIXTURE.students[0].id,
+          rawScore: 0,
+          maxScore: 100,
+          assessmentStatus: "RECORDED",
+          conversionRuleVersion: "raw-ratio-5.v1",
+          derivedScoreA: 0,
+          descriptorA: "阶段测验",
+        }),
+        expect.objectContaining({
+          studentId: TEST_FIXTURE.students[1].id,
+          rawScore: null,
+          maxScore: null,
+          assessmentStatus: "NOT_COLLECTED",
+          derivedScoreA: null,
+          descriptorA: "阶段测验",
+        }),
+      ]));
+      const serializedPrompt = JSON.stringify(first.promptPayload);
+      expect(serializedPrompt).toContain('"metrics":null');
+      expect(serializedPrompt).toContain('"rawScore":0');
+      expect(serializedPrompt).toContain('"derivedScoreA":0');
+      expect(serializedPrompt).toContain('"assessmentStatus":"NOT_COLLECTED"');
+      expect(serializedPrompt).toContain("不同学校、试卷或换算规则不可直接比较");
+      expect(first.facts.pendingItems.some((item) => item.sessionCode === checkpoint.code)).toBe(false);
+      expect(first.facts.students.find((student) => student.id === TEST_FIXTURE.students[0].id)).toMatchObject({
+        checkpointSessionCodes: [checkpoint.code],
+      });
+
+      await prisma.classSession.update({ where: { id: checkpoint.id }, data: { displayLabel: "阶段检查点（更新）" } });
+      const second = await buildTeachingSummaryContext(request);
+      expect(second.sourceFingerprint).not.toBe(first.sourceFingerprint);
+    } finally {
+      await prisma.classSession.delete({ where: { id: checkpoint.id } });
+    }
+  });
+
+  it("requires every enabled classroom dimension and does not alert when all are disabled", async () => {
+    const incomplete = await prisma.classSession.create({
+      data: {
+        code: "2026070811",
+        semesterId: TEST_FIXTURE.semester.id,
+        semesterNumber: 11,
+        date: "2026-07-08",
+        classId: TEST_FIXTURE.class.id,
+      },
+    });
+    const disabled = await prisma.classSession.create({
+      data: {
+        code: "2026070812",
+        semesterId: TEST_FIXTURE.semester.id,
+        semesterNumber: 12,
+        date: "2026-07-08",
+        classId: TEST_FIXTURE.class.id,
+        disabledMetrics: JSON.stringify(["A", "B", "C"]),
+      },
+    });
+    try {
+      await prisma.sessionMetric.createMany({
+        data: [
+          {
+            studentId: TEST_FIXTURE.students[0].id,
+            sessionId: incomplete.id,
+            date: incomplete.date,
+            scoreA: null,
+            scoreB: null,
+            scoreC: null,
+            scoreD: 5,
+            operator: "teacher",
+          },
+          {
+            studentId: TEST_FIXTURE.students[1].id,
+            sessionId: incomplete.id,
+            date: incomplete.date,
+            scoreA: 4,
+            scoreB: null,
+            scoreC: 2,
+            scoreD: 5,
+            operator: "teacher",
+          },
+        ],
+      });
+
+      const incompleteFacts = await buildTeachingSummaryContext(TeachingSummaryRequestSchema.parse({
+        scope: { type: "session", sessionCode: incomplete.code },
+        includeCommunications: false,
+      }));
+      expect(incompleteFacts.facts.sessions[0]).toMatchObject({
+        metricRecordedCount: 0,
+        studentCount: 2,
+      });
+      expect(incompleteFacts.facts.pendingItems).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "missing-metrics", count: 2, sessionCode: incomplete.code }),
+      ]));
+
+      const disabledFacts = await buildTeachingSummaryContext(TeachingSummaryRequestSchema.parse({
+        scope: { type: "session", sessionCode: disabled.code },
+        includeCommunications: false,
+      }));
+      expect(disabledFacts.facts.sessions[0]).toMatchObject({ metricRecordedCount: 0 });
+      expect(disabledFacts.facts.pendingItems).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "missing-metrics", sessionCode: disabled.code }),
+      ]));
+    } finally {
+      await prisma.classSession.deleteMany({ where: { id: { in: [incomplete.id, disabled.id] } } });
+    }
+  });
+
   it("excludes inactive roster-only students but preserves inactive historical participants", async () => {
     const inactiveRosterOnlyId = "test-summary-inactive-roster-only";
     await prisma.student.create({

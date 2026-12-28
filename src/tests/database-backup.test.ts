@@ -1,5 +1,5 @@
 import { createClient } from "@libsql/client";
-import { appendFile, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -59,20 +59,27 @@ describe("database backup and restore", () => {
     testRoot = await mkdtemp(resolve(testParentDirectory(), "database-backup-"));
     const databasePath = resolve(testRoot, "live.db");
     const archiveDir = resolve(testRoot, "archives");
+    const mediaRoot = resolve(testRoot, "student-media");
     await createTestDatabase(databasePath);
+    await mkdir(resolve(mediaRoot, "recordings", "synthetic"), { recursive: true });
+    await writeFile(resolve(mediaRoot, "recordings", "synthetic", "segment.m4a"), "original-media");
 
-    const backup = await createDatabaseBackup({ databasePath, archiveDir, prefix: "test" });
+    const backup = await createDatabaseBackup({ databasePath, archiveDir, prefix: "test", mediaRoot });
     await expect(verifyDatabaseBackup(backup.backupPath)).resolves.toMatchObject({
       verification: { integrity: "ok", rowCounts: { Student: 1 } },
+      media: { files: [{ path: "recordings/synthetic/segment.m4a" }] },
     });
 
     const client = createClient({ url: sqliteFileUrl(databasePath) });
     await client.execute("INSERT INTO Student (id) VALUES ('student-2')");
     client.close();
+    await writeFile(resolve(mediaRoot, "recordings", "synthetic", "segment.m4a"), "changed-media");
 
-    const restored = await restoreDatabaseBackup({ backupPath: backup.backupPath, databasePath, archiveDir });
+    const restored = await restoreDatabaseBackup({ backupPath: backup.backupPath, databasePath, archiveDir, mediaRoot });
     expect(restored.verification.rowCounts.Student).toBe(1);
     await expect(verifyDatabaseFile(databasePath)).resolves.toMatchObject({ rowCounts: { Student: 1 } });
+    await expect(readFile(resolve(mediaRoot, "recordings", "synthetic", "segment.m4a"), "utf8"))
+      .resolves.toBe("original-media");
   });
 
   it("rejects a backup whose checksum no longer matches", async () => {

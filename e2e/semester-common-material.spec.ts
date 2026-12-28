@@ -26,9 +26,15 @@ test("学期详情只有一个公共材料管理区，并在替换已有库前�
     mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     buffer: replacementWorkbook(),
   });
-  const dialog = page.getByRole("dialog", { name: "整体替换学期公共材料" });
-  await expect(dialog).toContainText("已有共同讲次不会自动覆盖");
+  const preview = page.getByRole("dialog", { name: "预览追加学期公共材料", exact: true });
+  await expect(preview.getByRole("button", { name: "按选择追加", exact: true })).toBeDisabled();
+  await preview.getByRole("button", { name: "整体替换", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "确认整体替换学期公共材料", exact: true });
+  await expect(dialog).toContainText("已有共同讲次、确认修订、真实课次快照和反馈计划快照不会被回写");
   await expect(dialog.getByRole("button", { name: "确认整体替换" })).toBeVisible();
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   await expect(dialog).toBeHidden();
+  await expect(preview).toBeVisible();
+  await preview.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(management).toContainText("E2E 学期公共材料库");
 });

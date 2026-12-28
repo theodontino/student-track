@@ -391,7 +391,7 @@ describe("feedback group intake service", () => {
     expect(parsedResult?.students?.find((student) => student.studentId === `${marker}-A`)?.scores?.A).toBe(4);
   });
 
-  it("creates a PDF-only metric with neutral B/C defaults", async () => {
+  it("creates a PDF-only metric without inventing B/C scores", async () => {
     const result = await createFeedbackGroupIntake({
       groupLessonId,
       sessionCodes: [sessionCodes[0]],
@@ -403,7 +403,7 @@ describe("feedback group intake service", () => {
       .resolves.toMatchObject({ status: "applied" });
     await expect(prisma.sessionMetric.findUnique({
       where: { studentId_sessionId: { studentId: firstUniqueStudentId, sessionId: firstSessionId } },
-    })).resolves.toMatchObject({ scoreA: 4.2, scoreB: 3, scoreC: 3 });
+    })).resolves.toMatchObject({ scoreA: 4.2, scoreB: null, scoreC: null });
   });
 
   it("does not create a conflict when the current and PDF A values are equal", async () => {

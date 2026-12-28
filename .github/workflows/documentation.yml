@@ -50,8 +50,9 @@ jobs:
               && /^docs\/release-evidence\/.+\.md$/.test(path)
               && !path.endsWith("/TEMPLATE.md")
               && existsSync(path)))];
-          for (const record of records) {
-            const result = spawnSync("npm", ["run", "release:check-version", "--", record], { stdio: "inherit" });
+          const current = "docs/release-evidence/" + require("./package.json").version + ".md";
+          for (const record of new Set([...records, current])) {
+            const result = spawnSync("npm", ["run", "release:check-version", "--", record, ...(record === current ? [] : ["--historical"])], { stdio: "inherit" });
             if (result.status !== 0) process.exit(result.status ?? 1);
           }
           '

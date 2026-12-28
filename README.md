@@ -4,19 +4,21 @@
 
 **核心工作流**：`家校背景 + 课堂记录 → 教师确认 → 上下文组装 → LLM 反馈草稿 → Excel 导出`
 
-当前开发版本为 **1.3.1**（Zhuiver `PATCH`，正式发布「表格工作流与维护性更新」）。机构原始花名册可以直接分析并按班筛选，反馈 Excel 可直接用于教师精灵，真实课次可以下载并回传助教评分模板；反馈批量导出、Windows 转班恢复和隐私安全诊断也得到补强。Full 与 Core 继续共用同一业务数据和 Prisma Schema，课后工作台仍保持“录入—规划—生成”主流程。
+当前开发版本为 **1.4.0**（Zhuiver `MINOR`）。教学记录、课次与检查点、课后反馈和本地助教接口保留在此版本。
+
+从 1.3.1 升级前请备份数据库与媒体，保留可恢复的旧程序。请勿用 1.4.0 降级打开更高版本的数据库。外部助教接口默认关闭，教师控制授权和发送。参阅[兼容性说明](docs/RELEASES.md)与[发行记录](docs/release-evidence/1.4.0.md)。
 
 ## 实验性能力：STEP Bridge
 
-Student Track 当前包含实验性的 STEP 人工文件桥，用于验证 ST 与 STEP 之间的班级花名册和课堂事实流转。该能力**不属于当前稳定产品承诺，也不作为当前 Student Track 的正式跨仓协议交付要求**。
+Student Track 当前包含实验性的 STEP 人工文件桥和 macOS Full ↔ iPhone STEP 附近直连，用于验证 ST 与 STEP 之间的真实课次、班级花名册和课堂事实流转。该能力**不属于当前稳定产品承诺，也不作为当前 Student Track 的正式跨仓协议交付要求**。
 
-1.3.1 继续保留人工文件桥；附近设备直连不在本次发布范围，顺延到 1.3.2 继续实验。
+当前直连只在教师明确发送、接收或刷新回执时工作，不做后台同步。ST 把真实课次的学期、班级和稳定授课编号交给 STEP；STEP 完成课堂后沿用同一绑定回传，ST 自动检索目标课次并再次核对稳定 ID、课次编码和花名册。时间线重排不改变稳定授课编号；检查点不占号、不参与 STEP。
 
-当前实验桥只保证当前已验证的 ST + STEP 组合可用；文件头、字段和 adapter 可以随两端数据模型继续调整，旧实验文件不承诺长期兼容。现阶段优先保持桥接简单、可读、可修改，不为短命格式建立永久 migration、revision ledger 或 compatibility matrix。
+当前实验桥只保证当前已验证的 ST + STEP 组合可用；文件头、字段和 adapter 可以随两端数据模型继续调整，旧实验格式不承诺长期兼容。直连使用最小传输账本处理重试、修订和教师确认回执，但仍不建立正式 compatibility matrix。
 
 仍然保持少数硬边界：按稳定 `studentId` 精确匹配；班级和目标课次必须一致；STEP 的确定性课堂事实不由 LLM 改写或补分；模型失败不能阻断教师复核；坐标和触控 UI 数据不得进入 ST；教师确认前不写正式记录。
 
-历史 `.stsession/.stlesson`、canonical Schema、revision/ledger、联合 conformance 与长期兼容方案对应的 RFC-0001 已长期冻结、软撤回，从未 accepted 或实现，也不再作为未来蓝图。未来只有在 STEP 核心数据模型和真实桥接需求出现明确稳定信号后，才由 `Protocol-of-sts` 基于届时活下来的实际格式新建 RFC；不得直接恢复 RFC-0001。当前实验桥实施范围见 GitHub Issue #43。
+`Protocol-of-sts` 已退休为只读历史档案，不再作为 STEP 产品实现门禁；历史 RFC 不作为实现蓝图或兼容承诺。当前实验桥由两端产品 Issue 和配对测试维护，本轮实施范围见 GitHub Issue #96，长期跟踪见 #43。
 
 ## 快速启动
 
@@ -65,6 +67,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Start-
 - [隐私方针](docs/PRIVACY.md)：禁止提交内容、开发约束与公开发布检查
 - [UX 规范](docs/UX.md)：页面模板、视觉、状态反馈与响应式约束
 - [发布与兼容性](docs/RELEASES.md)：当前版本、WCG 配对版本与文档更新规则
+- [Agent 业务接口](docs/AGENT_API.md)：启用、操作目录、课后流程与恢复方式
 - [参与开发](CONTRIBUTING.md)：Issue 与开发流程
 - [AI 规则](AGENTS.md)：AI 修改代码时必须遵守的边界
 

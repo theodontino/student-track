@@ -86,6 +86,17 @@ describe("/api/feedback/assessment-pdf", () => {
     expect(mocks.parseAssessmentPdf).not.toHaveBeenCalled();
   });
 
+  it("rejects checkpoint sessions before parsing the PDF", async () => {
+    mocks.sessionFindUnique.mockResolvedValue({ id: "session-1", classId: "class-1", semesterId: "semester-1", type: "CHECKPOINT" });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ code: "invalid_request", retryable: false });
+    expect(mocks.parseAssessmentPdf).not.toHaveBeenCalled();
+    expect(mocks.studentFindMany).not.toHaveBeenCalled();
+  });
+
   it("returns a reviewable result when no student can be matched", async () => {
     mocks.parseAssessmentPdf.mockResolvedValue({
       reportStudentName: "王五",

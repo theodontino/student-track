@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { requestJson } from "@/lib/api-client";
 import type { AiWorkflowController } from "@/features/ai-workflow";
 import type { DraftRecordView, DraftStructuredResult, ScoreDimension, TeacherIntervention } from "@/lib/types";
@@ -8,7 +8,9 @@ import { useSessionWorkspace } from "@/lib/use-session-workspace";
 import { useTeachingContext } from "@/features/teaching-context/use-teaching-context";
 import { isReviewWorkspaceState, type ReviewFilterStatus, type ReviewWorkspaceState } from "./workspace-state";
 
-export function useReviewWorkspace(workflow: AiWorkflowController) {
+export function useReviewWorkspace(workflow: AiWorkflowController, initialDraftId?: string) {
+  const workflowRef = useRef(workflow);
+  useEffect(() => { workflowRef.current = workflow; }, [workflow]);
   const { context, hydrated: contextHydrated } = useTeachingContext();
   const { semesterId } = context;
   const [drafts, setDrafts] = useState<DraftRecordView[]>([]);
@@ -21,6 +23,8 @@ export function useReviewWorkspace(workflow: AiWorkflowController) {
   const [filterClass, setFilterClass] = useState("");
   const [classes, setClasses] = useState<Array<{ id: string; label: string }>>([]);
   const [edits, setEdits] = useState<Record<string, DraftStructuredResult>>({});
+  const [focusedDraftId, setFocusedDraftId] = useState(initialDraftId ?? "");
+  const openedFocusedDraftRef = useRef("");
   const workspaceValue = useMemo<ReviewWorkspaceState>(() => ({ edits, expandedId, filterStatus, filterClass }), [edits, expandedId, filterClass, filterStatus]);
   useSessionWorkspace({
     key: "entry-review",
@@ -29,6 +33,7 @@ export function useReviewWorkspace(workflow: AiWorkflowController) {
     restore: (saved) => {
       if (!saved) return;
       setEdits(saved.edits);
+      if (initialDraftId) return;
       setExpandedId(saved.expandedId);
       setFilterStatus(saved.filterStatus);
       setFilterClass(saved.filterClass);
@@ -40,15 +45,31 @@ export function useReviewWorkspace(workflow: AiWorkflowController) {
     setLoadError("");
     try {
       const params = new URLSearchParams({ status: filterStatus });
+      if (focusedDraftId) params.set("draftId", focusedDraftId);
       if (semesterId) params.set("semesterId", semesterId);
       if (filterClass) params.set("classId", filterClass);
-      setDrafts(await requestJson<DraftRecordView[]>(`/api/review?${params}`));
+      const nextDrafts = await requestJson<DraftRecordView[]>(`/api/review?${params}`);
+      setDrafts(nextDrafts);
+      if (focusedDraftId && openedFocusedDraftRef.current !== focusedDraftId) {
+        openedFocusedDraftRef.current = focusedDraftId;
+        const focused = nextDrafts.find((draft) => draft.id === focusedDraftId);
+        if (!focused) {
+          setActionMessage({ tone: "warning", text: "这份 STEP 草案已经处理、被新版替代，或不在当前教学范围内。已保留复核中心入口。" });
+        } else {
+          setEdits((current) => current[focused.id]
+            ? current
+            : { ...current, [focused.id]: structuredClone(focused.parsedResult) });
+          setExpandedId(focused.id);
+          workflowRef.current.start("复核 STEP 课堂草案", "已按共享课次定位到待复核课堂。");
+          workflowRef.current.transition("reviewing", "请核对学生评分、考勤和关键事件。");
+        }
+      }
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : "获取草稿列表失败");
     } finally {
       setLoading(false);
     }
-  }, [filterClass, filterStatus, semesterId]);
+  }, [filterClass, filterStatus, focusedDraftId, semesterId]);
 
   useEffect(() => {
     if (!contextHydrated) return;
@@ -125,7 +146,8 @@ export function useReviewWorkspace(workflow: AiWorkflowController) {
       else workflow.cancel("课堂草案已放弃，未写入正式档案。");
       setExpandedId(null);
       setEdits((current) => { const next = { ...current }; delete next[draftId]; return next; });
-      await fetchDrafts();
+      if (focusedDraftId === draftId) setFocusedDraftId("");
+      else await fetchDrafts();
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "操作失败";
       setActionMessage({ tone: "danger", text: message });
@@ -143,9 +165,9 @@ export function useReviewWorkspace(workflow: AiWorkflowController) {
     processingId,
     expandedId,
     filterStatus,
-    setFilterStatus,
+    setFilterStatus: (value: ReviewFilterStatus) => { setFocusedDraftId(""); setFilterStatus(value); },
     filterClass,
-    setFilterClass,
+    setFilterClass: (value: string) => { setFocusedDraftId(""); setFilterClass(value); },
     classes,
     edits,
     fetchDrafts,

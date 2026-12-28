@@ -24,6 +24,29 @@ export interface FeedbackScriptLibraryResponse {
   recommendedLessonNumber: number | null;
 }
 
+export interface FeedbackScriptLibraryImportPayload {
+  version: 1 | 2;
+  name: string;
+  entries: FeedbackScriptEntry[];
+  warnings: string[];
+}
+
+export type FeedbackScriptConflictAction = "skip" | "replace";
+export type FeedbackScriptConflictDecisions = Record<number, FeedbackScriptConflictAction>;
+
+export interface FeedbackScriptLibraryConflict {
+  lessonNumber: number;
+  existing: FeedbackScriptEntry;
+  incoming: FeedbackScriptEntry;
+}
+
+export interface FeedbackScriptLibraryAppendPreview {
+  existing: FeedbackScriptLibrary | null;
+  incoming: FeedbackScriptLibraryImportPayload;
+  additions: FeedbackScriptEntry[];
+  conflicts: FeedbackScriptLibraryConflict[];
+}
+
 export function feedbackScriptEntryHasContent(entry: FeedbackScriptEntry) {
   return Boolean(
     entry.groupFeedback.trim()

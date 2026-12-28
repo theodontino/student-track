@@ -5,6 +5,7 @@ import { Button, Dialog, Input, Select, StatusBanner } from "@/components/ui";
 import type { GroupProgressIntent, SessionCreationOptions } from "@/lib/contracts/session-creation";
 import { requestJson } from "@/lib/api-client";
 import type { SessionSummary } from "@/features/teaching-context/types";
+import type { SessionType } from "@/lib/session-semantics";
 
 export interface SessionDialogClass {
   id: string;
@@ -19,6 +20,7 @@ export interface SessionDialogProps {
   className?: string;
   classes?: SessionDialogClass[];
   initialDate?: string;
+  initialType?: SessionType;
   onClose: () => void;
   onSaved: (session: SessionSummary) => void | Promise<void>;
 }
@@ -45,10 +47,13 @@ export function SessionDialog({
   className = "",
   classes,
   initialDate,
+  initialType = "REGULAR",
   onClose,
   onSaved,
 }: SessionDialogProps) {
   const [date, setDate] = useState(initialDate ?? today());
+  const [type, setType] = useState<SessionType>(initialType);
+  const [displayLabel, setDisplayLabel] = useState("");
   const [selectedClassId, setSelectedClassId] = useState(classId || classes?.[0]?.id || "");
   const [creationOptions, setCreationOptions] = useState<SessionCreationOptions | null>(null);
   const [intentType, setIntentType] = useState<IntentType>("");
@@ -71,9 +76,11 @@ export function SessionDialog({
   useEffect(() => {
     if (!open) return;
     setDate(initialDate ?? today());
+    setType(initialType);
+    setDisplayLabel("");
     setError("");
     submissionRef.current = null;
-  }, [initialDate, open]);
+  }, [initialDate, initialType, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -85,9 +92,10 @@ export function SessionDialog({
   }, [classId, classes, open]);
 
   useEffect(() => {
-    if (!open || !semesterId || !selectedClassId || !date) {
+    if (!open || !semesterId || !selectedClassId || !date || type === "CHECKPOINT") {
       setCreationOptions(null);
       setLoadingOptions(false);
+      setOptionsError("");
       return;
     }
     const controller = new AbortController();
@@ -116,7 +124,7 @@ export function SessionDialog({
         if (!controller.signal.aborted) setLoadingOptions(false);
       });
     return () => controller.abort();
-  }, [date, open, optionsRequestVersion, selectedClassId, semesterId]);
+  }, [date, open, optionsRequestVersion, selectedClassId, semesterId, type]);
 
   useEffect(() => {
     if (!open || !semesterId || !selectedClassId || !date) {
@@ -142,11 +150,11 @@ export function SessionDialog({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!selectedClassId || !intentType) return;
-    const groupProgressIntent: GroupProgressIntent = intentType === "lesson"
+    if (!selectedClassId || (type === "REGULAR" && !intentType)) return;
+    const groupProgressIntent: GroupProgressIntent | undefined = type === "CHECKPOINT" ? undefined : intentType === "lesson"
       ? { type: "lesson", groupLessonId: lessonId }
-      : { type: intentType };
-    const requestPayload = { classId: selectedClassId, date, groupProgressIntent };
+      : { type: intentType as "independent" | "recommended" };
+    const requestPayload = { classId: selectedClassId, date, config: { type, displayLabel: displayLabel.trim() || null }, groupProgressIntent };
     const serializedPayload = JSON.stringify(requestPayload);
     const requestKey = submissionRef.current?.payload === serializedPayload
       ? submissionRef.current.requestKey
@@ -180,22 +188,25 @@ export function SessionDialog({
       : "";
 
   return (
-    <Dialog open={open} title="新建真实课次" onClose={() => { if (!saving) onClose(); }}>
+    <Dialog open={open} title={type === "CHECKPOINT" ? "新建教学检查点" : "新建真实课次"} onClose={() => { if (!saving) onClose(); }}>
       <form onSubmit={submit} className="dialog-form session-create-form">
         {error && <StatusBanner tone="danger">{error}</StatusBanner>}
         {sameDayCount !== null && sameDayCount > 0 && (
-          <StatusBanner tone="warning">本班级 {date} 当天已有 {sameDayCount} 节课，仍可另建一条真实课次。</StatusBanner>
+          <StatusBanner tone="warning">本班级 {date} 当天已有 {sameDayCount} 个教学节点，仍可另建一条。</StatusBanner>
         )}
 
         {classes ? (
           <label>班级<Select required value={selectedClassId} onChange={(event) => setSelectedClassId(event.target.value)}>{classes.map((klass) => <option key={klass.id} value={klass.id}>{displayClass(klass)}</option>)}</Select></label>
         ) : <p className="dialog-form__hint">{effectiveClassName || "请先选择班级"}</p>}
-        <label>上课日期<Input required type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
+        <label>节点类型<Select aria-label="节点类型" value={type} disabled={saving} onChange={(event) => setType(event.target.value as SessionType)}><option value="REGULAR">正常课</option><option value="CHECKPOINT">检查点（考试、阶段测）</option></Select></label>
+        <label>{type === "CHECKPOINT" ? "记录日期" : "上课日期"}<Input required type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
+        <label>显示名称（可选）<Input aria-label="新节点显示名称" maxLength={120} value={displayLabel} onChange={(event) => setDisplayLabel(event.target.value)} placeholder={type === "CHECKPOINT" ? "例如：9月月考" : "例如：第7讲"} /></label>
+        {type === "CHECKPOINT" && <StatusBanner tone="info">检查点用于记录考试或阶段测，默认只启用 A。不占授课编号，不要求考勤，不参与课堂均分、普通反馈或 STEP；创建后可录入各学生的原始成绩。</StatusBanner>}
 
         {loadingOptions && <p className="session-intent-picker__status" role="status">正在核对建课设置…</p>}
         {optionsError && <StatusBanner tone="danger"><span>{optionsError}</span><Button variant="ghost" uiSize="sm" onClick={() => setOptionsRequestVersion((value) => value + 1)}>重试</Button></StatusBanner>}
 
-        {creationOptions?.group && <fieldset className="session-intent-picker">
+        {type === "REGULAR" && creationOptions?.group && <fieldset className="session-intent-picker">
           <legend>共同进度</legend>
           {!showIntentChoices && <StatusBanner tone="info">
             <span>{creationOptions.group.name} · {recommendedProgressSummary}</span>
@@ -226,10 +237,10 @@ export function SessionDialog({
           </>}
         </fieldset>}
 
-        {creationOptions?.group && <p className="dialog-form__hint">共同进度只建立关联，不会移动或合并本课的评分、考勤和事件。</p>}
+        {type === "REGULAR" && creationOptions?.group && <p className="dialog-form__hint">共同进度只建立关联，不会移动或合并本课的评分、考勤和事件。</p>}
         <div className="dialog-form__actions">
           <Button variant="secondary" onClick={onClose} disabled={saving}>取消</Button>
-          <Button type="submit" disabled={saving || loadingOptions || Boolean(optionsError) || !selectedClassId || !intentType || (intentType === "lesson" && !lessonId)}>{saving ? "创建中…" : "创建课次"}</Button>
+          <Button type="submit" disabled={saving || !selectedClassId || (type === "REGULAR" && (loadingOptions || Boolean(optionsError) || !intentType || (intentType === "lesson" && !lessonId)))}>{saving ? "创建中…" : type === "CHECKPOINT" ? "创建检查点" : "创建课次"}</Button>
         </div>
       </form>
     </Dialog>

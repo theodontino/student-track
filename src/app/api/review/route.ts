@@ -13,6 +13,7 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get("status") || "pending";
     const className = searchParams.get("className");
     const classId = searchParams.get("classId");
+    const draftId = searchParams.get("draftId")?.trim() || null;
     const requestedSemesterId = searchParams.get("semesterId");
     const semesterId = (className || classId) && !requestedSemesterId
       ? await requireSemesterId(prisma)
@@ -43,6 +44,9 @@ export async function GET(request: NextRequest) {
     const drafts = await prisma.draftRecord.findMany({
       where: {
         status,
+        // Transcript drafts have their own editor and must never enter score review.
+        kind: { not: "classroom_transcript" },
+        ...(draftId ? { id: draftId } : {}),
         ...(!hasProductCapability("wecomIntegration") ? { NOT: { id: { startsWith: "wcc-" } } } : {}),
       },
       orderBy: { createdAt: "desc" },
@@ -93,7 +97,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     return NextResponse.json(await processDraftReview({ draftId: body.draftId, action: body.action, edits: body.edits, semesterId: body.semesterId }));
   } catch (error) {
-    console.error("[/api/review] error:", error);
+    // Review errors may contain draft text; safeApiError records only diagnostic metadata.
     if (error instanceof ServiceError && error.status < 500) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }

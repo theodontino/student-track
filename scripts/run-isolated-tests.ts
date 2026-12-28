@@ -78,12 +78,14 @@ async function main() {
     testEnvironment.env.E2E_SERVER_MODE = process.env.E2E_SERVER_MODE ?? "production";
   }
   testEnvironment.env.E2E_FIXTURE_PROFILE = fixtureProfile;
-  if (fixtureProfile === "course-cycle" || fixtureProfile === "core") {
-    llmStub = await startE2ELlmStub({ delayMs: 600 });
+  if (mode === "playwright") {
+    llmStub = await startE2ELlmStub({ delayMs: fixtureProfile === "course-cycle" || fixtureProfile === "core" ? 600 : 0 });
     testEnvironment.env.LLM_API_BASE_URL = `${llmStub.baseUrl}/v1`;
     testEnvironment.env.LLM_API_KEY = "test-course-cycle-key";
     testEnvironment.env.LLM_MODEL = "test-course-cycle-model";
     testEnvironment.env.E2E_LLM_STUB_URL = llmStub.baseUrl;
+    testEnvironment.env.STUDENT_TRACK_AGENT_ENABLED = "1";
+    testEnvironment.env.STUDENT_TRACK_AGENT_TOKEN = "test-agent-token-0123456789abcdef0123456789";
   }
   // Prisma 7's schema engine requires the SQLite file to exist when the URL
   // is an absolute path. Exclusive creation also guards against accidental reuse.

@@ -16,11 +16,29 @@ import { semesterStudentWhere } from "@/services/student-enrollment-service";
 import { getSessionGroupProgress } from "@/services/group-lesson-service";
 import { LessonFeedbackMaterialSchema } from "@/lib/contracts/feedback";
 import { assertSessionAvailable } from "@/services/academic-scope-recycle-service";
+import {
+  averagePresent,
+  effectiveScores,
+  isRegularSession,
+  metricDescriptors,
+  sessionConfigSnapshot,
+  sessionDisplayLabel,
+  type SessionSemantics,
+} from "@/lib/session-semantics";
+import { ApiError } from "@/lib/api-errors";
+import { isExplicitNoneMaterialSnapshot } from "@/services/common-material-service";
+import { readTranscriptFacts, type TranscriptLessonFacts } from "@/lib/classroom-transcript";
 
 const RECENT_SESSION_LIMIT = 5;
 const COMMUNICATION_PREVIEW_LIMIT = 3;
 const COMMUNICATION_PROMPT_LIMIT = 8;
 const EVENT_LIMIT = 3;
+const LEGACY_PREVIEW_DESCRIPTORS = {
+  A: "学习&测验",
+  B: "精神&纪律",
+  C: "课后任务",
+  D: "考勤",
+} as const;
 
 export interface FeedbackContextPreview {
   today: string[];
@@ -39,6 +57,7 @@ export interface StudentRawMetrics {
     scoreB: number | null;
     scoreC: number | null;
     scoreD: number | null;
+    sessionConfigSnapshot?: ReturnType<typeof sessionConfigSnapshot>;
     present: boolean | null;
     events: string[];
     eventRefs?: Array<{ id: string; description: string; sessionId: string | null; type?: string }>;
@@ -49,10 +68,11 @@ export interface StudentRawMetrics {
     sessionId?: string | null;
     date: string;
     semesterNumber: number;
-    scoreA: number;
-    scoreB: number;
-    scoreC: number;
-    scoreD: number;
+    scoreA: number | null;
+    scoreB: number | null;
+    scoreC: number | null;
+    scoreD: number | null;
+    sessionConfigSnapshot?: ReturnType<typeof sessionConfigSnapshot>;
   }>;
   communications: Array<{
     id?: string;
@@ -89,6 +109,7 @@ export interface FeedbackContextStudent {
 }
 
 export interface FeedbackContextResult {
+  transcriptFacts?: TranscriptLessonFacts | null;
   session: {
     id: string;
     code: string;
@@ -96,6 +117,12 @@ export interface FeedbackContextResult {
     semesterId: string;
     semesterNumber: number;
     classId: string;
+    type?: "REGULAR" | "CHECKPOINT";
+    lessonNumber?: number | null;
+    displayLabel?: string | null;
+    disabledMetrics?: string;
+    metricDescriptors?: string;
+    sessionConfigSnapshot?: ReturnType<typeof sessionConfigSnapshot>;
   };
   className: string;
   groupProgress: Awaited<ReturnType<typeof getSessionGroupProgress>>;
@@ -103,12 +130,17 @@ export interface FeedbackContextResult {
     material: import("@/lib/feedback-materials").LessonFeedbackMaterial;
     confirmedAt: Date | null;
   } | null;
+  sessionCommonMaterialSelection: "unselected" | "snapshot" | "explicit_none";
   total: number;
   students: FeedbackContextStudent[];
 }
 
 function scoreText(value: number | null | undefined) {
   return value === null || value === undefined ? "无记录" : `${value}分`;
+}
+
+function compactScoreText(value: number | null | undefined) {
+  return value === null || value === undefined ? "无记录" : `${value}`;
 }
 
 function attendanceText(value: boolean | undefined) {
@@ -119,12 +151,6 @@ function attendanceText(value: boolean | undefined) {
 function shortSummary(value: string, limit = 120) {
   const normalized = value.replace(/\s+/g, " ").trim();
   return normalized.length > limit ? `${normalized.slice(0, limit)}...` : normalized;
-}
-
-function average(values: number[]) {
-  return values.length > 0
-    ? values.reduce((sum, value) => sum + value, 0) / values.length
-    : null;
 }
 
 function rounded(value: number | null, digits = 2) {
@@ -209,42 +235,51 @@ function feedbackCommunicationPromptLine(input: {
 }
 
 function buildTodayPreview(input: {
-  metric?: { scoreA: number; scoreB: number; scoreC: number; scoreD: number };
+  metric?: { scoreA: number | null; scoreB: number | null; scoreC: number | null; scoreD: number | null };
   attendance?: boolean;
   events: string[];
+  session?: SessionSemantics | null;
+  includeDescriptors?: boolean;
 }) {
+  const descriptors = input.includeDescriptors ? metricDescriptors(input.session) : LEGACY_PREVIEW_DESCRIPTORS;
   const lines = [
-    `学习&测验 ${scoreText(input.metric?.scoreA)}`,
-    `精神&纪律 ${scoreText(input.metric?.scoreB)}`,
-    `课后任务 ${scoreText(input.metric?.scoreC)}`,
-    `考勤 ${scoreText(input.metric?.scoreD)} / ${attendanceText(input.attendance)}`,
+    `${descriptors.A} ${scoreText(input.metric?.scoreA)}`,
+    `${descriptors.B} ${scoreText(input.metric?.scoreB)}`,
+    `${descriptors.C} ${scoreText(input.metric?.scoreC)}`,
+    `${descriptors.D} ${scoreText(input.metric?.scoreD)} / ${attendanceText(input.attendance)}`,
   ];
   if (input.events.length > 0) lines.push(`关键事件：${input.events.join("；")}`);
   return lines;
 }
 
 function buildTrendPreview(metrics: Array<{
-  scoreA: number;
-  scoreB: number;
-  scoreC: number;
-  scoreD: number;
-  session: { code: string; date: string; semesterNumber: number } | null;
-}>, referenceDate?: string) {
+  scoreA: number | null;
+  scoreB: number | null;
+  scoreC: number | null;
+  scoreD: number | null;
+  session: ({ code: string; date: string; semesterNumber: number } & SessionSemantics) | null;
+  sessionConfigSnapshot?: ReturnType<typeof sessionConfigSnapshot>;
+}>, referenceDate?: string, options: { includeDescriptors?: boolean } = {}) {
   if (metrics.length === 0) return "暂无近期评分趋势";
 
   const chronological = [...metrics].reverse();
   return chronological.map((metric) => {
+    const config = metric.sessionConfigSnapshot ?? metric.session;
     const label = metric.session
-      ? `${referenceDate ? relativeFeedbackDateLabel(referenceDate, metric.session.date) : metric.session.date} 第${metric.session.semesterNumber}次`
+      ? `${referenceDate ? relativeFeedbackDateLabel(referenceDate, metric.session.date) : metric.session.date} ${options.includeDescriptors ? sessionDisplayLabel(config ?? undefined) : `第${metric.session.semesterNumber}次`}`
       : "未知课次";
-    return `${label}: A${metric.scoreA}/B${metric.scoreB}/C${metric.scoreC}/D${metric.scoreD}`;
+    const scores = effectiveScores(metric, config);
+    if (!options.includeDescriptors) {
+      return `${label}: A${compactScoreText(scores.scoreA)}/B${compactScoreText(scores.scoreB)}/C${compactScoreText(scores.scoreC)}/D${compactScoreText(scores.scoreD)}`;
+    }
+    const descriptors = metricDescriptors(config ?? undefined);
+    return `${label}: ${descriptors.A}${scoreText(scores.scoreA)}/${descriptors.B}${scoreText(scores.scoreB)}/${descriptors.C}${scoreText(scores.scoreC)}/${descriptors.D}${scoreText(scores.scoreD)}`;
   }).join("；");
 }
 
 function buildPromptContext(input: {
   studentName: string;
-  sessionDate: string;
-  semesterNumber: number;
+  session: SessionSemantics;
   labels: string[];
   today: string[];
   trend: string;
@@ -254,8 +289,9 @@ function buildPromptContext(input: {
   const labels = input.labels.length > 0 ? input.labels.join("、") : "无";
   const communications = input.communications.length > 0 ? input.communications.join("；") : "无";
   const baseline = buildBaselineText(input.baseline);
+  const sessionLabel = sessionDisplayLabel(input.session);
   return [
-    `${input.studentName}，本次目标课次作为“今天”的时间锚点，是第${input.semesterNumber}次课。`,
+    `${input.studentName}，本次目标课次“${sessionLabel}”作为“今天”的时间锚点。`,
     `学生标签：${labels}`,
     `今日表现：${input.today.join("；")}`,
     `近期趋势：${input.trend}`,
@@ -299,6 +335,9 @@ export async function buildFeedbackContext(
     include: { class: { select: { name: true, code: true } } },
   });
   if (!session) throw new Error("课次不存在");
+  if (!isRegularSession(session)) {
+    throw new ApiError("检查点课次不能用于反馈", 400, "invalid_request", false);
+  }
   if (!session.classId) throw new Error("该课次未关联班级");
 
   const className = session.class?.name ?? session.class?.code ?? "";
@@ -339,25 +378,53 @@ export async function buildFeedbackContext(
 
   const studentIds = students.map((student) => student.id);
   const recentSessions = await prisma.classSession.findMany({
-    where: options?.sessionIds?.length ? {
-      id: { in: [...new Set(options.sessionIds)] },
-      classId: session.classId,
-      semesterId: session.semesterId,
-    } : {
-      classId: session.classId,
-      semesterId: session.semesterId,
-      OR: [
-        { date: { lt: session.date } },
-        { date: session.date, semesterNumber: { lte: session.semesterNumber } },
-      ],
+    where: {
+      type: "REGULAR",
+      ...(options?.sessionIds?.length ? {
+        id: { in: [...new Set(options.sessionIds)] },
+        classId: session.classId,
+        semesterId: session.semesterId,
+      } : {
+        classId: session.classId,
+        semesterId: session.semesterId,
+        OR: [
+          { date: { lt: session.date } },
+          { date: session.date, semesterNumber: { lte: session.semesterNumber } },
+        ],
+      }),
     },
-    select: { id: true, code: true, date: true, semesterNumber: true, createdAt: true },
+    select: {
+      id: true,
+      code: true,
+      date: true,
+      semesterNumber: true,
+      createdAt: true,
+      type: true,
+      lessonNumber: true,
+      displayLabel: true,
+      disabledMetrics: true,
+      metricDescriptors: true,
+    },
     orderBy: [{ date: "desc" }, { semesterNumber: "desc" }, { createdAt: "desc" }],
     ...(options?.sessionIds?.length ? {} : { take: RECENT_SESSION_LIMIT }),
   });
   const recentSessionIds = recentSessions.map((item) => item.id);
+  const recentMetricWhere: Prisma.SessionMetricWhereInput = options?.sessionIds?.length
+    ? { studentId: { in: studentIds }, sessionId: { in: recentSessionIds } }
+    : {
+        studentId: { in: studentIds },
+        session: {
+          semesterId: session.semesterId,
+          classId: session.classId,
+          type: "REGULAR",
+          OR: [
+            { date: { lt: session.date } },
+            { date: session.date, semesterNumber: { lte: session.semesterNumber } },
+          ],
+        },
+      };
 
-  const [currentMetrics, currentAttendances, currentEvents, recentMetrics, recentEvents, communications, semesterMetrics] =
+  const [currentMetrics, currentAttendances, currentEvents, recentMetricRows, recentEvents, communications, semesterMetrics] =
     await Promise.all([
       prisma.sessionMetric.findMany({ where: { sessionId: session.id, studentId: { in: studentIds } } }),
       prisma.attendance.findMany({ where: { sessionId: session.id, studentId: { in: studentIds } } }),
@@ -366,13 +433,13 @@ export async function buildFeedbackContext(
         orderBy: { createdAt: "asc" },
       }),
       prisma.sessionMetric.findMany({
-        where: { studentId: { in: studentIds }, sessionId: { in: recentSessionIds } },
-        include: { session: { select: { code: true, date: true, semesterNumber: true } } },
+        where: recentMetricWhere,
+        include: { session: { select: { code: true, date: true, semesterNumber: true, type: true, lessonNumber: true, displayLabel: true, disabledMetrics: true, metricDescriptors: true } } },
         orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       }),
       prisma.event.findMany({
         where: { studentId: { in: studentIds }, sessionId: { in: recentSessionIds } },
-        include: { session: { select: { code: true, date: true, semesterNumber: true } } },
+        include: { session: { select: { code: true, date: true, semesterNumber: true, type: true, lessonNumber: true, displayLabel: true, disabledMetrics: true, metricDescriptors: true } } },
         orderBy: { createdAt: "desc" },
       }),
       prisma.communication.findMany({
@@ -387,6 +454,7 @@ export async function buildFeedbackContext(
                 session: {
                   semesterId: session.semesterId,
                   classId: session.classId,
+                  type: "REGULAR",
                   OR: [
                     { date: { lt: session.date } },
                     { date: session.date, semesterNumber: { lte: session.semesterNumber } },
@@ -394,7 +462,7 @@ export async function buildFeedbackContext(
                 },
               }),
         },
-        include: { session: { select: { code: true, date: true, semesterNumber: true } } },
+        include: { session: { select: { code: true, date: true, semesterNumber: true, type: true, lessonNumber: true, displayLabel: true, disabledMetrics: true, metricDescriptors: true } } },
         orderBy: { createdAt: "desc" },
       }),
       prisma.sessionMetric.findMany({
@@ -404,6 +472,7 @@ export async function buildFeedbackContext(
           ...(options?.sessionIds?.length ? {} : { session: {
             semesterId: session.semesterId,
             classId: session.classId,
+            type: "REGULAR",
             OR: [
               { date: { lt: session.date } },
               { date: session.date, semesterNumber: { lte: session.semesterNumber } },
@@ -417,7 +486,7 @@ export async function buildFeedbackContext(
           scoreB: true,
           scoreC: true,
           scoreD: true,
-          session: { select: { date: true, semesterNumber: true } },
+          session: { select: { date: true, semesterNumber: true, type: true, lessonNumber: true, displayLabel: true, disabledMetrics: true, metricDescriptors: true } },
         },
         orderBy: [
           { session: { date: "desc" } },
@@ -427,10 +496,20 @@ export async function buildFeedbackContext(
       }),
     ]);
 
-  const currentMetricMap = new Map(currentMetrics.map((metric) => [metric.studentId, metric]));
+  const currentMetricMap = new Map(currentMetrics.map((metric) => [metric.studentId, effectiveScores(metric, session)]));
   const attendanceMap = new Map(currentAttendances.map((attendance) => [attendance.studentId, attendance.present]));
   const currentEventsByStudent = groupByStudent(currentEvents);
-  const recentMetricsByStudent = groupByStudent(recentMetrics);
+  const effectiveRecentMetrics = recentMetricRows.map((metric) => ({
+    ...metric,
+    ...effectiveScores(metric, metric.session),
+    sessionConfigSnapshot: sessionConfigSnapshot(metric.session ?? {}),
+  })).filter((metric) => [metric.scoreA, metric.scoreB, metric.scoreC, metric.scoreD].some((value) => value !== null));
+  const recentMetricsByStudent = new Map<string, typeof effectiveRecentMetrics>();
+  for (const metric of effectiveRecentMetrics) {
+    const list = recentMetricsByStudent.get(metric.studentId) ?? [];
+    if (list.length < RECENT_SESSION_LIMIT) list.push(metric);
+    recentMetricsByStudent.set(metric.studentId, list);
+  }
   const recentEventsByStudent = groupByStudent(recentEvents);
   const communicationsAtTarget = communications.filter((communication) => {
     const parsed = parseFeedbackCommunicationSummary(communication.summary);
@@ -440,9 +519,14 @@ export async function buildFeedbackContext(
     return !range || range.end <= session.date;
   });
   const communicationsByStudent = groupByStudent(communicationsAtTarget);
-  const semesterMetricsByStudent = groupByStudent(semesterMetrics);
-  const semesterMetricsBySession = new Map<string, typeof semesterMetrics>();
-  for (const metric of semesterMetrics) {
+  const effectiveSemesterMetrics = semesterMetrics.map((metric) => ({
+    ...metric,
+    ...effectiveScores(metric, metric.session),
+    sessionConfigSnapshot: sessionConfigSnapshot(metric.session ?? {}),
+  }));
+  const semesterMetricsByStudent = groupByStudent(effectiveSemesterMetrics);
+  const semesterMetricsBySession = new Map<string, typeof effectiveSemesterMetrics>();
+  for (const metric of effectiveSemesterMetrics) {
     if (!metric.sessionId) continue;
     const list = semesterMetricsBySession.get(metric.sessionId) ?? [];
     list.push(metric);
@@ -456,10 +540,18 @@ export async function buildFeedbackContext(
       metric: currentMetricMap.get(student.id),
       attendance: attendanceMap.get(student.id),
       events: currentEventTexts,
+      session,
+    });
+    const promptToday = buildTodayPreview({
+      metric: currentMetricMap.get(student.id),
+      attendance: attendanceMap.get(student.id),
+      events: currentEventTexts,
+      session,
+      includeDescriptors: true,
     });
 
     const trend = buildTrendPreview(recentMetricsByStudent.get(student.id) ?? []);
-    const promptTrend = buildTrendPreview(recentMetricsByStudent.get(student.id) ?? [], session.date);
+    const promptTrend = buildTrendPreview(recentMetricsByStudent.get(student.id) ?? [], session.date, { includeDescriptors: true });
     const feedbackCommunications = rankFeedbackCommunications(communicationsByStudent.get(student.id) ?? []);
     const promptCommunicationLines = feedbackCommunications
       .slice(0, COMMUNICATION_PROMPT_LIMIT)
@@ -491,22 +583,32 @@ export async function buildFeedbackContext(
       labels,
     };
     const studentSemesterMetrics = semesterMetricsByStudent.get(student.id) ?? [];
-    const recentStudentMetrics = studentSemesterMetrics.slice(0, 2);
-    const semesterAverageA = average(studentSemesterMetrics.map((metric) => metric.scoreA));
-    const semesterAverageB = average(studentSemesterMetrics.map((metric) => metric.scoreB));
-    const semesterAverageC = average(studentSemesterMetrics.map((metric) => metric.scoreC));
-    const semesterAverageD = average(studentSemesterMetrics.map((metric) => metric.scoreD));
-    const recentAverageA = average(recentStudentMetrics.map((metric) => metric.scoreA));
-    const classDifferences = recentStudentMetrics.flatMap((metric) => {
-      if (!metric.sessionId) return [];
+    const recentStudentMetrics = studentSemesterMetrics
+      .filter((metric) => [metric.scoreA, metric.scoreB, metric.scoreC, metric.scoreD].some((value) => value !== null))
+      .slice(0, 2);
+    const recentAMetrics = studentSemesterMetrics.filter((metric) => metric.scoreA !== null).slice(0, 2);
+    const semesterAverageA = averagePresent(studentSemesterMetrics.map((metric) => metric.scoreA));
+    const semesterAverageB = averagePresent(studentSemesterMetrics.map((metric) => metric.scoreB));
+    const semesterAverageC = averagePresent(studentSemesterMetrics.map((metric) => metric.scoreC));
+    const semesterAverageD = averagePresent(studentSemesterMetrics.map((metric) => metric.scoreD));
+    const recentAverageA = averagePresent(recentAMetrics.map((metric) => metric.scoreA));
+    const classDifferences = recentAMetrics.flatMap((metric) => {
+      if (!metric.sessionId || metric.scoreA === null) return [];
       const sameSession = semesterMetricsBySession.get(metric.sessionId) ?? [];
-      if (sameSession.length < 3) return [];
-      const classAverage = average(sameSession.map((item) => item.scoreA));
+      const validA = sameSession.filter((item) => item.scoreA !== null);
+      if (validA.length < 3) return [];
+      const classAverage = averagePresent(validA.map((item) => item.scoreA));
       return classAverage === null ? [] : [metric.scoreA - classAverage];
     });
+    const semesterValidCount = studentSemesterMetrics.filter((metric) => (
+      [metric.scoreA, metric.scoreB, metric.scoreC, metric.scoreD].some((value) => value !== null)
+    )).length;
+    const recentValidCount = recentStudentMetrics.filter((metric) => (
+      [metric.scoreA, metric.scoreB, metric.scoreC, metric.scoreD].some((value) => value !== null)
+    )).length;
     const baseline: StudentRawMetrics["performanceBaseline"] = {
-      semesterValidCount: studentSemesterMetrics.length,
-      recentValidCount: recentStudentMetrics.length,
+      semesterValidCount,
+      recentValidCount,
       semesterAverageA: rounded(semesterAverageA),
       semesterAverageB: rounded(semesterAverageB),
       semesterAverageC: rounded(semesterAverageC),
@@ -516,7 +618,7 @@ export async function buildFeedbackContext(
         ? null
         : rounded(recentAverageA - semesterAverageA),
       classComparisonCount: classDifferences.length,
-      classAverageDifference: rounded(average(classDifferences)),
+      classAverageDifference: rounded(averagePresent(classDifferences)),
     };
     const currentMetric = currentMetricMap.get(student.id);
     const present = attendanceMap.has(student.id) ? attendanceMap.get(student.id) ?? null : null;
@@ -530,6 +632,7 @@ export async function buildFeedbackContext(
         scoreB: currentMetric?.scoreB ?? null,
         scoreC: currentMetric?.scoreC ?? null,
         scoreD: currentMetric?.scoreD ?? null,
+        sessionConfigSnapshot: sessionConfigSnapshot(session),
         present,
         events: currentEventTexts,
         eventRefs: (currentEventsByStudent.get(student.id) ?? []).map((event) => ({ id: event.id, description: event.description, sessionId: event.sessionId, type: event.type })),
@@ -543,6 +646,7 @@ export async function buildFeedbackContext(
         scoreB: metric.scoreB,
         scoreC: metric.scoreC,
         scoreD: metric.scoreD,
+        sessionConfigSnapshot: metric.sessionConfigSnapshot,
       })),
       communications: feedbackCommunications
         .slice(0, COMMUNICATION_PROMPT_LIMIT)
@@ -592,10 +696,9 @@ export async function buildFeedbackContext(
       labels,
       promptContext: buildPromptContext({
         studentName: student.name,
-        sessionDate: session.date,
-        semesterNumber: session.semesterNumber,
+        session,
         labels,
-        today,
+        today: promptToday,
         trend: promptRecentEventLines.length > 0 ? `${promptTrend}；近期事件：${promptRecentEventLines.join("；")}` : promptTrend,
         communications: promptCommunicationLines,
         baseline,
@@ -615,11 +718,22 @@ export async function buildFeedbackContext(
       semesterId: session.semesterId,
       semesterNumber: session.semesterNumber,
       classId: session.classId,
+      type: session.type,
+      lessonNumber: session.lessonNumber,
+      displayLabel: session.displayLabel,
+      disabledMetrics: session.disabledMetrics,
+      metricDescriptors: session.metricDescriptors,
+      sessionConfigSnapshot: sessionConfigSnapshot(session),
     },
     className,
+    transcriptFacts: (() => {
+      const snapshot = readTranscriptFacts(session.transcriptFactsSnapshot);
+      return snapshot ? { draftId: snapshot.draftId, lessonFacts: snapshot.lessonFacts } : null;
+    })(),
     groupProgress: await getSessionGroupProgress(session.id, prisma),
     sessionCommonMaterial: (() => {
       if (!session.commonMaterialSnapshot) return null;
+      if (isExplicitNoneMaterialSnapshot(session.commonMaterialSnapshot)) return null;
       try {
         const parsed = LessonFeedbackMaterialSchema.safeParse(JSON.parse(session.commonMaterialSnapshot));
         return parsed.success ? { material: parsed.data, confirmedAt: session.commonMaterialConfirmedAt } : null;
@@ -627,6 +741,11 @@ export async function buildFeedbackContext(
         return null;
       }
     })(),
+    sessionCommonMaterialSelection: isExplicitNoneMaterialSnapshot(session.commonMaterialSnapshot)
+      ? "explicit_none"
+      : session.commonMaterialSnapshot
+        ? "snapshot"
+        : "unselected",
     total: contextStudents.length,
     students: contextStudents,
   };

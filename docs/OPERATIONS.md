@@ -14,6 +14,10 @@ npm run dev
 
 启动后访问 `http://127.0.0.1:3000`。
 
+### 本机 Agent 入口
+
+默认不启用。需要外部 agent 调用课后业务时，在运行 Student Track 的环境中配置 `STUDENT_TRACK_AGENT_ENABLED=1` 和至少 32 字符的随机 `STUDENT_TRACK_AGENT_TOKEN`，重启服务后按 `docs/AGENT_API.md` 读取能力目录。关闭时设回 `0` 并重启；无需数据库迁移，已有网页和反馈计划不受影响。不要在命令行参数、URL、日志或仓库中保存真实 Token。
+
 ### Windows Core 安装与启动
 
 #### 给教师的新 Windows 电脑：钉钉离线完整包（推荐）
@@ -41,7 +45,7 @@ GitHub Actions 的 **Build Windows Core offline package** 继续保留给临时�
 
 ```powershell
 $installer = Join-Path $env:TEMP "Install-StudentTrackCore.ps1"
-Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/theodontino/student-track/releases/download/v1.3.1/Install-StudentTrackCore.ps1" -OutFile $installer
+Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/theodontino/student-track/releases/download/v1.3.2/Install-StudentTrackCore.ps1" -OutFile $installer
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
 ```
 
@@ -97,6 +101,11 @@ GitHub Actions 的 **Build macOS Full offline bundle** 保留给临时或定向�
 `~/Library/Application Support/Student Track/`，离线执行 Prisma migration，并在运行目录和桌面创建启动、卸载入口。
 安装过程不访问 GitHub、Node.js、npm、SheetJS 或 Prisma 下载站，也不修改系统 Node。该 ZIP 不是 `.app`，尚未签名或
 公证；首次打开被 Gatekeeper 拦截时，在 Finder 中右键安装脚本并选择“打开”。
+
+1.3.2 的 macOS Full 包同时携带与目标架构一致的 `StudentTrackStepBridgeHost`。启动器为本次进程生成临时回环凭据，
+再同时启动 Node 与桥宿主；Node 仍只监听 `127.0.0.1`，Bonjour、TLS、六位码配对和局域网权限只由原生宿主处理。
+桥宿主缺失或启动失败只会关闭 STEP 直连，不阻断 Student Track 的普通教学功能。首次配对需要在 macOS“隐私与安全性 →
+本地网络”允许 Student Track；长期配对密钥只保存在两端钥匙串，程序目录和数据库不保存密钥。
 
 卸载前关闭 Student Track Full 的 Terminal 窗口，再双击“Uninstall Student Track Full.command”。卸载器只删除
 `app/`、`node/` 和启动入口，保留 `database/`、`data/`、`feedback-attachments/`、`feedback-inbox/` 与 `archives/`。
@@ -236,9 +245,11 @@ npx prisma migrate deploy
 FeedbackPlan 统一历史的迁移还必须记录升级前备份路径、`WorkHistory` 行数和备份 SHA-256。
 迁移完成后再次检查 SQLite 完整性、外键、`FeedbackPlan` 及其他关键业务表行数；旧
 `WorkHistory` 不转换为 FeedbackPlan。真实运行库升级只允许在已验证备份后执行，日常测试使用
-隔离临时库或当前库的只读副本。
+固定合成数据建立的隔离临时库，不读取真实教学库作为自动化测试输入。
 
-涉及 Schema 变更时，先在全新数据库、固定合成旧库和当前数据库只读副本上演练全部迁移，并确认既有业务表行数、原字段内容指纹和 SQLite 完整性不变：
+涉及 Schema 变更时，先在全新数据库和固定合成旧库上演练全部迁移，并确认既有业务表行数、原字段内容指纹和 SQLite 完整性不变。`db:verify-upgrade` 不读取运行数据库；真实升级是教师批准后的单独操作，先备份并校验。
+
+教学节点与 nullable 评分升级后，旧程序不能正确解释 CHECKPOINT、N/A 与空值。回退时先保留升级后的数据库副本，再恢复升级前备份运行旧版；不能直接用旧程序打开新库，也不能承诺升级后新记录存在于旧备份中。
 
 1.2 beta.1 的共同课迁移只新增班级组、共同课修订和真实课次关联表，不回填或重新解释既有班级、课次、评价、考勤和反馈计划。升级前后的既有业务表行数与内容指纹必须保持一致。
 
@@ -266,6 +277,7 @@ npm run db:backup
 - SHA-256 校验和
 - SQLite 完整性检查结果
 - 核心表行数摘要
+- 若存在课次录音或学生照片，同名 `.db.media/` 媒体快照及逐文件大小、SHA-256 清单
 
 仪表盘的“立即备份”按钮执行相同流程，不会清空或重置数据。
 
@@ -289,7 +301,9 @@ npm run db:verify-backup -- archives/student-track_<timestamp>.db
 npm run db:restore -- archives/student-track_<timestamp>.db
 ```
 
-恢复前会自动创建 `pre-restore_*.db`。恢复后的数据库再次通过完整性检查后才视为成功；失败时自动复制恢复前备份回原位置。
+恢复前会自动创建 `pre-restore_*.db`；存在媒体时同步创建同名媒体快照。恢复后的数据库和媒体逐文件校验都通过后才视为成功；失败时自动恢复数据库与原媒体目录。旧版不含媒体清单的备份只恢复数据库，不删除当前媒体目录。
+
+课次录音和学生照片默认保存在 `~/Library/Application Support/Student Track/student-media/`，可用 `STUDENT_TRACK_MEDIA_ROOT` 覆盖。数据库只保存受控相对定位符、大小和哈希；不要单独移动媒体目录。WCG 学生照片中转默认从 `http://127.0.0.1:3210` 读取，可用 `WECOMCATCH_API_BASE_URL` 指向另一回环端口，不接受局域网或公网地址。
 
 3. 重新启动应用并检查关键页面。
 
@@ -356,7 +370,7 @@ Student Track 调用本地转写时默认使用纯转写模式，不输出说话
 Windows Core 对应 `%LOCALAPPDATA%\Student Track\feedback-inbox\`。也可以用
 `STUDENT_TRACK_FEEDBACK_INBOX_ROOT` 指定本机目录。只有教师点击“扫描收件箱”时才会读取；系统不常驻监听、不移动或删除源文件。ZIP 仅支持本次解包的 `.xlsx`、STEP 文本和 PDF；加密、损坏或嵌套 ZIP 会列为异常，解包内容不持久化。浏览器选择或拖入多个文件时会自动拆成不超过 80MB 的连续请求；单个普通文件或 ZIP 仍不得超过 50MB，单份 PDF 不得超过 15MB。超过对应解析上限的单文件不能导入，应先拆分或减小体积。
 
-扫描只整理候选事实，不写课堂事实。单班材料直接进入当前课次；共同课材料先按班级和组内花名册路由，再为每个真实课次形成独立运行。STEP V1 与 V2 文件按各自版本读取，V2 中教师明确填写的完整 A/B/C 和考勤原样进入候选事实。个人 PDF 只有在组内能唯一确定学生及所属真实课次时才自动绑定，否则列为待核对材料；唯一匹配后正确率自动除以 20，并保留一位小数写入 A，不需要逐份批准。新候选与本轮其他来源或既有课堂记录的同一维分数不一致时，第一页显示每个来源和值，教师选择一个候选；已有课堂评分时可以保留现有值，首次建立评分必须选择实际候选。同一学生存在多份个人 PDF 时，即使换算后的 A 相同也必须选择一份，以保证正确率、知识点、错题证据和 A 候选同源。只有冲突维度被挂起，未冲突事实继续保留。教师处理完日期、课次、身份和事实冲突后，再用“确认材料并进入下一步”一次写入各班事实；PDF 仅更新 A 时保留该课次已有 B/C，首次建立完整评价时 B/C 使用现有中性基线 3。部分班级失败时停留第一页并列出失败班级。第二页按“班级组默认、班级例外、学生例外”设置命名计划；计划草稿与启动生成分开，启动失败仍进入工作室重试。第三页使用统一计划工作室，班级组先显示跨班学生清单，学生批准和正文仍归属自己的班级计划。
+扫描只整理候选事实，不写课堂事实。单班材料直接进入当前课次；共同课材料先按班级和组内花名册路由，再为每个真实课次形成独立运行。STEP V1 与 V2 文件按各自版本读取，V2 中教师明确填写的完整 A/B/C 和考勤原样进入候选事实。个人 PDF 只有在组内能唯一确定学生及所属真实课次时才自动绑定，否则列为待核对材料；唯一匹配后正确率自动除以 20，并保留一位小数写入 A，不需要逐份批准。新候选与本轮其他来源或既有课堂记录的同一维分数不一致时，第一页显示每个来源和值，教师选择一个候选；已有课堂评分时可以保留现有值，首次建立评分必须选择实际候选。同一学生存在多份个人 PDF 时，即使换算后的 A 相同也必须选择一份，以保证正确率、知识点、错题证据和 A 候选同源。只有冲突维度被挂起，未冲突事实继续保留。教师处理完日期、课次、身份和事实冲突后，再用“确认材料并进入下一步”一次写入各班事实；PDF 仅更新 A 时保留该课次已有 B/C，首次建立评分时没有明确事实的 B/C 保持空值，不再补默认分。部分班级失败时停留第一页并列出失败班级。第二页按“班级组默认、班级例外、学生例外”设置命名计划；计划草稿与启动生成分开，启动失败仍进入工作室重试。第三页使用统一计划工作室，班级组先显示跨班学生清单，学生批准和正文仍归属自己的班级计划。
 
 三步导航在计划执行期间始终可用，当前视图由 `view=intake|plan|studio` 恢复。打开已有计划后，“录入”显示冻结的事实、材料来源、异常处理和确认时间，“规划”显示冻结的范围与配置；它们不是修改事实或回退运行状态的入口。“继续录入事实”建立独立录入，若要采用新增事实，需从录入页明确按当前事实建立新计划。普通“修正计划”则沿用原计划冻结事实。浏览器关闭前若草稿仍有未保存修改会提示。
 
@@ -443,6 +457,8 @@ Student Track 不管理或删除 LM Studio 自身日志。LM Studio 的开发日
 升级到 1.3.0-beta.5 后运行 `npx prisma migrate deploy`。本次将 `SessionMetric` 与 `SessionMetricHistory` 的 A 分改为 SQLite `REAL`，既有整数会等值保留，B/C/D、课次关系、操作人和历史记录不变；升级既有数据库前仍须先备份并校验。
 
 升级到 1.3.0-beta.6 后运行 `npx prisma migrate deploy` 以确认数据库已追平；本次不新增 migration。学生受限反馈的执行 checkpoint 在现有版本化快照容器内从 V1 重新建立为 V2，不重写历史计划、正文、批准、导出或生成记录。
+
+从稳定版升级到教学节点开发候选前，先创建并校验数据库备份，再运行 `npx prisma migrate deploy`。这条开发线包含 STEP 直连账本与教学节点语义迁移：旧课次映射为正常课，评分与评分历史允许空值，历史原分数等值保留。不能沿用早期“只有桥账本”的回退方式；旧程序不能正确解释检查点和空值，必须保留升级库副本、恢复升级前备份后再运行旧版。
 
 ## 发布与封档
 

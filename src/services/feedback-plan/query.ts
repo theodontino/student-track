@@ -10,6 +10,8 @@ import {
 } from "@/services/academic-scope-recycle-service";
 import { validateFeedbackPlanAttachments } from "@/services/feedback-attachment-service";
 import { FeedbackPlanDb, generationProgress, isHistoricalStudentPlan, parseStudentContext } from "@/services/feedback-plan/model";
+import { isRegularSession } from "@/lib/session-semantics";
+import { ApiError } from "@/lib/api-errors";
 
 export async function getFeedbackPlan(id: string, db: FeedbackPlanDb = prisma) {
   const plan = await db.feedbackPlan.findUnique({
@@ -51,9 +53,16 @@ export async function listFeedbackPlans(input: {
   status?: string;
   archived?: boolean;
   type?: string;
+  limit?: number;
+  cursor?: string;
 }, db: PrismaClient = prisma) {
+  if (input.sessionId) {
+    const target = await db.classSession.findUnique({ where: { id: input.sessionId }, select: { type: true } })
+      ?? await db.classSession.findUnique({ where: { code: input.sessionId }, select: { type: true } });
+    if (target && !isRegularSession(target)) throw new ApiError("检查点课次不能作为反馈目标", 400, "invalid_request", false);
+  }
   const recycledClassIds = (await db.class.findMany({ where: { deletedAt: { not: null } }, select: { id: true } })).map((entry) => entry.id);
-  const dateSessionIds = input.date ? (await db.classSession.findMany({ where: { date: input.date }, select: { id: true } })).map((session) => session.id) : [];
+  const dateSessionIds = input.date ? (await db.classSession.findMany({ where: { date: input.date, type: "REGULAR" }, select: { id: true } })).map((session) => session.id) : [];
   const relationFilters = [
     { OR: [{ class: { deletedAt: null } }, { structureVersion: 2, classId: null, items: { none: { classId: { in: recycledClassIds } } } }] },
     ...(input.classId ? [{ OR: [{ classId: input.classId }, { items: { some: { classId: input.classId } } }] }] : []),
@@ -82,7 +91,9 @@ export async function listFeedbackPlans(input: {
       ...(input.archived === true ? { archivedAt: { not: null } } : input.archived === false ? { archivedAt: null } : {}),
       ...(input.type ? { type: input.type } : {}),
     },
-    orderBy: { updatedAt: "desc" },
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+    ...(input.limit ? { take: input.limit } : {}),
+    ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
     include: {
       session: { select: { id: true, code: true, date: true, semesterNumber: true } },
       rangeEndSession: { select: { id: true, code: true, date: true, semesterNumber: true } },

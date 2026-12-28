@@ -23,6 +23,18 @@ enum DraftRecordKind {
   standard
   replacement
   correction
+  classroom_transcript
+}
+
+enum ClassSessionType {
+  REGULAR
+  CHECKPOINT
+}
+
+enum AssessmentStatus {
+  RECORDED
+  NOT_COLLECTED
+  ABSENT
 }
 
 // 0. 学期班级（每个学期使用独立班级实体；同编号可跨学期复用）
@@ -32,6 +44,7 @@ model Class {
   code       String   // 班级编号，如 "G3-01"；同一学期内唯一
   name       String?  // 班级名称，如 "高三(1)班"，可空
   deletedAt  DateTime?
+  nextLessonNumber Int @default(1)
 
   semester      Semester                @relation(fields: [semesterId], references: [id], onDelete: Restrict)
   enrollments   StudentClassEnrollment[]
@@ -87,6 +100,7 @@ model Student {
   teacherTasks TeacherTask[]
   communicationPreference CommunicationPreference?
   communicationPreferenceCandidates CommunicationPreferenceCandidate[]
+  photos StudentPhoto[]
 
   @@index([studentId])
 }
@@ -116,10 +130,14 @@ model SessionMetric {
   id        String   @id @default(cuid())
   studentId String
   date      String   // YYYY-MM-DD，冗余字段（sessionId 可空时仍需直接绑定日期）
-  scoreA    Float    // 0-5，允许一位小数
-  scoreB    Int      // 0-5
-  scoreC    Int      // 0-5
-  scoreD    Int      @default(3) // 0-5，考勤自动计算
+  scoreA    Float?   // null = 未录入；0 是实际零分
+  scoreB    Int?
+  scoreC    Int?
+  scoreD    Int?     // 由适用课次的明确考勤计算
+  rawScore Float?
+  maxScore Float?
+  assessmentStatus AssessmentStatus?
+  conversionRuleVersion String?
   operator  Operator // v0.12: Prisma enum
   sessionId String?  // 关联课次（可空，NL输入等无课次场景为null）
   createdAt DateTime @default(now())
@@ -136,10 +154,15 @@ model SessionMetricHistory {
   metricId    String   // 原 SessionMetric.id
   studentId   String
   date        String
-  scoreA      Float
-  scoreB      Int
-  scoreC      Int
-  scoreD      Int
+  scoreA      Float?
+  scoreB      Int?
+  scoreC      Int?
+  scoreD      Int?
+  rawScore Float?
+  maxScore Float?
+  assessmentStatus AssessmentStatus?
+  conversionRuleVersion String?
+  sessionConfigSnapshot String?
   operator    Operator // v0.12: Prisma enum
   sessionId   String?
   archivedAt  DateTime @default(now())
@@ -157,12 +180,18 @@ model Event {
   type        String   // "课堂表现" | "测验成绩" | "心理状态" | "家校沟通"
   description String
   rawText     String   // 原始输入文本片段
+  stepBridgeSessionId String?
+  stepBridgeRevision  Int?
+  transcriptDraftId String?
+  transcriptCandidateId String?
   createdAt   DateTime @default(now())
 
   student Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
   session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
   @@unique([studentId, sessionId, description])
+  @@index([sessionId, stepBridgeSessionId])
+  @@unique([transcriptDraftId, transcriptCandidateId])
 }
 
 // 4. 家校沟通记录（绑定课次）
@@ -311,6 +340,8 @@ model DraftRecord {
   communication Communication? @relation(fields: [communicationId], references: [id], onDelete: SetNull)
   handoffPackage WeComHandoffPackage? @relation(fields: [handoffPackageId], references: [id], onDelete: SetNull)
   communicationRevisions CommunicationRevision[]
+  stepBridgeTransfer StepBridgeTransfer?
+  sessionRecording SessionRecording?
 
   @@index([supersedesDraftId])
   @@index([communicationId])
@@ -345,6 +376,7 @@ model Semester {
   endDate   String   // YYYY-MM-DD
   createdAt DateTime @default(now())
   deletedAt DateTime?
+  nextSchoolLessonNumber Int @default(1)
   feedbackScriptLibraryName      String?
   feedbackScriptLibraryJson      String?
   feedbackScriptLibraryUpdatedAt DateTime?
@@ -367,11 +399,18 @@ model ClassSession {
   creationRequestSnapshot String?          // 规范化请求快照；防止同一键被复用于不同课次
   semesterId     String
   semesterNumber Int                       // 学期内序号（1,2,3...），增删后应用层重排
+  type ClassSessionType @default(REGULAR)
+  lessonNumber Int?                        // 稳定授课编号；CHECKPOINT 不占号
+  displayLabel String?
+  disabledMetrics String @default("[]")    // 固定 ABCD 的 JSON 集合
+  metricDescriptors String @default("{}")  // 固定 ABCD 的说明覆盖，空对象沿用默认
   date           String                    // YYYY-MM-DD，冗余，从 code 推导方便索引
   classId        String?                   // 班级 FK；null = 全校
   // 独立课次明确确认的学期公共材料；关联共同课后仍以 GroupLessonRevision 为准。
   commonMaterialSnapshot   String?
   commonMaterialConfirmedAt DateTime?
+  // 当前课次已确认的实际教学事实；与公共备课材料分开，原稿和修订留在 DraftRecord。
+  transcriptFactsSnapshot String?
   createdAt      DateTime @default(now())
 
   semester    Semester         @relation(fields: [semesterId], references: [id], onDelete: Cascade)
@@ -387,6 +426,127 @@ model ClassSession {
   teacherTasks TeacherTask[] @relation("TeacherTaskDueSession")
   groupLessonSession GroupLessonSession?
   feedbackIntakeRuns FeedbackIntakeRun[]
+  stepBridgeTransfers StepBridgeTransfer[]
+  recordings SessionRecording[]
+  configHistory ClassSessionConfigHistory[]
+
+  @@unique([semesterId, classId, lessonNumber])
+  @@index([semesterId, type, date])
+}
+
+// 配置修改的历史解释；不改变已冻结计划。
+model ClassSessionConfigHistory {
+  id String @id @default(cuid())
+  sessionId String
+  beforeSnapshot String
+  afterSnapshot String
+  createdAt DateTime @default(now())
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  @@index([sessionId, createdAt])
+}
+
+// 7a. STEP 实验性附近直连传输账本。
+// 只保存稳定传输身份、目标课次和受控状态；配对密钥、设备名、IP 与原始网络包不入库。
+model StepBridgeTransfer {
+  id             String   @id @default(cuid())
+  direction      String   // "to_step" | "from_step"
+  pairId         String?
+  transferId     String
+  revision       Int
+  stepSessionId  String?
+  sessionId      String
+  presetSnapshot String?
+  draftId        String?  @unique
+  status         String   // "pending_send" | "sent" | "received_pending_action" | "committed" | "needs_attention"
+  resultCode     String?
+  studentCount   Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  committedAt    DateTime?
+
+  session ClassSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  draft   DraftRecord? @relation(fields: [draftId], references: [id], onDelete: SetNull)
+
+  @@unique([direction, transferId, revision])
+  @@index([direction, status, createdAt])
+  @@index([stepSessionId, revision])
+  @@index([sessionId, createdAt])
+}
+
+// STEP 等课堂采集端上传的课次录音档案。原始媒体长期保存在受控文件目录，
+// 数据库只保存课次关系、完整性元数据和可恢复处理状态。
+model SessionRecording {
+  id                  String   @id @default(cuid())
+  sessionId           String
+  sourceType          String   @default("step")
+  sourceSessionId     String?
+  transferId          String
+  revision            Int
+  status              String   @default("receiving") // receiving/ready/processing/review_pending/completed/failed
+  totalSegments       Int
+  receivedSegments    Int      @default(0)
+  totalBytes          Int      @default(0)
+  manifestSha256      String?
+  diarizeTaskIds      String   @default("[]")
+  transcriptDraftId   String?  @unique
+  processingErrorCode String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  completedAt         DateTime?
+
+  session         ClassSession              @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  transcriptDraft DraftRecord?              @relation(fields: [transcriptDraftId], references: [id], onDelete: SetNull)
+  segments        SessionRecordingSegment[]
+
+  @@unique([sourceType, transferId, revision])
+  @@index([sessionId, createdAt])
+  @@index([status, updatedAt])
+}
+
+model SessionRecordingSegment {
+  id              String   @id @default(cuid())
+  recordingId     String
+  segmentIndex    Int
+  startedOffsetMs Int
+  durationMs      Int
+  mimeType        String
+  sizeBytes       Int
+  sha256          String
+  relativeLocator String
+  createdAt       DateTime @default(now())
+
+  recording SessionRecording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+
+  @@unique([recordingId, segmentIndex])
+  @@index([recordingId, sha256])
+}
+
+// ST 是学生照片版本与当前采用版本的业务权威。文件使用内容哈希保存，
+// STEP/WCG 只作为来源或下游，不通过姓名自动决定学生归属。
+model StudentPhoto {
+  id              String   @id @default(cuid())
+  studentId       String
+  sourceType      String   // "step" | "wcg" | "teacher"
+  sourceId        String?
+  mimeType        String
+  sizeBytes       Int
+  width           Int?
+  height          Int?
+  sha256          String
+  relativeLocator String
+  avatarSha256    String
+  avatarRelativeLocator String
+  status          String   @default("pending") // pending/current/rejected/superseded/deleted
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  reviewedAt      DateTime?
+  deletedAt       DateTime?
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, sha256])
+  @@index([studentId, status, createdAt])
+  @@index([sha256])
 }
 
 // 7b. 同一学期内的平行班当前分组。一个班级只属于一个当前班级组；历史课次关联不随换组改写。

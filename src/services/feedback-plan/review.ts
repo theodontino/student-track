@@ -120,7 +120,7 @@ export async function patchFeedbackPlanItem(id: string, rawPatch: FeedbackPlanIt
   const status = audit.status === "blocked" ? "needs_review" : "needs_review";
 
   return db.feedbackPlanItem.update({
-    where: { id },
+    where: { id, ...(patch.expectedItemRevision ? { itemRevision: item.itemRevision } : {}) },
     data: {
       compositionSnapshot: json(nextComposition),
       auditSnapshot: json(audit),
@@ -132,6 +132,11 @@ export async function patchFeedbackPlanItem(id: string, rawPatch: FeedbackPlanIt
       plan: { update: { planRevision: { increment: 1 }, status: "in_review", approvedAt: null, exportedAt: null } },
     },
     include: { tasks: true },
+  }).catch((error: unknown) => {
+    if (patch.expectedItemRevision && error && typeof error === "object" && "code" in error && error.code === "P2025") {
+      throw new ApiError("反馈计划条目已被其他操作更新", 409, "conflict", false);
+    }
+    throw error;
   });
 }
 
@@ -205,6 +210,7 @@ export async function createTeacherTask(input: {
       where: {
         classId: (item.classId ?? item.plan.classId)!,
         semesterId: item.plan.semesterId,
+        type: "REGULAR",
         OR: [{ date: { gt: anchor.date } }, { date: anchor.date, semesterNumber: { gt: anchor.semesterNumber } }],
       },
       orderBy: [{ date: "asc" }, { semesterNumber: "asc" }, { createdAt: "asc" }],
@@ -214,7 +220,7 @@ export async function createTeacherTask(input: {
   }
   if (input.dueType === "session" && !resolvedDueSessionId) throw new ApiError("没有下一节同班课次，请选择日期或课次", 400, "invalid_request", false);
   if (input.dueType === "session" && resolvedDueSessionId) {
-    const dueSession = await db.classSession.findFirst({ where: { id: resolvedDueSessionId, classId: (item.classId ?? item.plan.classId)!, semesterId: item.plan.semesterId }, select: { id: true, date: true, semesterNumber: true } });
+    const dueSession = await db.classSession.findFirst({ where: { id: resolvedDueSessionId, classId: (item.classId ?? item.plan.classId)!, semesterId: item.plan.semesterId, type: "REGULAR" }, select: { id: true, date: true, semesterNumber: true } });
     if (!dueSession) throw new ApiError("截止课次必须属于同一班级和学期", 400, "invalid_request", false);
     const anchor = parseStudentContext(item.contextSnapshot)?.session ?? item.plan.rangeEndSession ?? item.plan.session;
     if (anchor && (dueSession.date < anchor.date || (dueSession.date === anchor.date && dueSession.semesterNumber <= anchor.semesterNumber))) {
@@ -328,15 +334,22 @@ export async function approveFeedbackPlanItems(input: { planId: string; itemIds?
   return detail;
 }
 
-export async function updateTeacherTaskStatus(id: string, status: "pending" | "completed" | "cancelled", db: PrismaClient = prisma) {
+export async function updateTeacherTaskStatus(id: string, status: "pending" | "completed" | "cancelled", db: PrismaClient = prisma, expectedUpdatedAt?: Date) {
   return db.$transaction(async (tx) => {
-    const existing = await tx.teacherTask.findUnique({ where: { id }, select: { planId: true, plan: { select: { type: true, structureVersion: true } } } });
+    const existing = await tx.teacherTask.findUnique({ where: { id }, select: { planId: true, updatedAt: true, plan: { select: { type: true, structureVersion: true } } } });
     if (!existing) throw new ApiError("教师任务不存在", 404, "not_found", false);
     await assertFeedbackPlanAvailable(existing.planId, tx);
+    if (expectedUpdatedAt && existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      throw new ApiError("教师任务已被其他操作更新", 409, "conflict", false);
+    }
     if (status === "pending") assertStudentPlanWritable(existing.plan);
     const task = await tx.teacherTask.update({
       where: { id },
-      data: { status, completedAt: status === "completed" ? new Date() : null },
+      data: {
+        status,
+        completedAt: status === "completed" ? new Date() : null,
+        updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)),
+      },
       include: {
         planItem: {
           include: {

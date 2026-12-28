@@ -17,9 +17,10 @@ export async function buildAssistantRosterTemplate(prisma: PrismaClient, session
     },
   });
   if (!session) throw new ApiError("课次不存在", 404, "not_found", false);
+  if (session.type === "CHECKPOINT" || session.lessonNumber === null) throw new ApiError("检查点不使用助教课堂评分表", 409, "conflict", false);
   if (!session.class) throw new ApiError("全校课次不能生成班级助教评分表", 409, "conflict", false);
   const rows: Array<Array<string>> = [
-    ["日期", session.date, "课次", String(session.semesterNumber)],
+    ["日期", session.date, "课次", String(session.lessonNumber)],
     ["姓名", "听课证号", "班级编号", "班级名称", "出入门测1-5", "课堂纪律1-5", "课后作业1-5", "备注"],
     ...session.class.enrollments
       .sort((left, right) => left.student.studentId.localeCompare(right.student.studentId, "zh-CN"))

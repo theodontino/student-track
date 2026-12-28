@@ -835,8 +835,8 @@ test("independent class can save its own background and create a plan from manua
   const frozenStudent = plan.input.factSnapshot.items.find((item) => item.studentId === TEST_FIXTURE.independentStudent.id);
   expect(frozenStudent?.evidence.historySnapshot?.current).toMatchObject({ scoreA: 4, scoreB: 3, scoreC: 4 });
   expect(frozenStudent?.evidence.teachingEvidence.map((item) => item.content)).toEqual(expect.arrayContaining([
-    "本次学习测验 4 分",
-    "本次课堂状态 3 分",
+    "本次学习与测验 4 分",
+    "本次精神与纪律 3 分",
   ]));
 
   const contextResponse = await request.get(`/api/report/feedback-context?semesterId=${TEST_FIXTURE.semester.id}&sessionCode=${TEST_FIXTURE.independentSession.code}`);

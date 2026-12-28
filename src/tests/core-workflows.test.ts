@@ -108,9 +108,9 @@ describe("core transactional workflows", () => {
     expect(await prisma.sessionMetric.findUniqueOrThrow({ where: { id: metric.id } })).toMatchObject({ scoreA: 4, scoreB: 5, scoreC: 2 });
   });
 
-  it("uses neutral scores only for missing dimensions on first creation", async () => {
+  it("keeps missing dimensions null on first creation", async () => {
     await submitQuickScores({ sessionCode, scores: [{ studentId: studentIds[0], scoreB: 5 }] });
-    expect(await prisma.sessionMetric.findFirstOrThrow({ where: { sessionId, studentId: studentIds[0] } })).toMatchObject({ scoreA: 3, scoreB: 5, scoreC: 3 });
+    expect(await prisma.sessionMetric.findFirstOrThrow({ where: { sessionId, studentId: studentIds[0] } })).toMatchObject({ scoreA: null, scoreB: 5, scoreC: null });
   });
 
   it("rolls back partial scores, history, notes and attendance when a later attendance is invalid", async () => {
@@ -152,8 +152,10 @@ describe("core transactional workflows", () => {
         { studentId: studentIds[1], present: true },
       ],
     };
-    await expect(submitQuickScores(input)).resolves.toMatchObject({ count: 2, attUpdated: 2 });
-    await expect(submitQuickScores(input)).resolves.toMatchObject({ count: 2, attUpdated: 2 });
+    await expect(submitQuickScores(input)).resolves.toMatchObject({ count: 2, attUpdated: 2, duplicate: false });
+    const historyBeforeRetry = await prisma.sessionMetricHistory.count({ where: { studentId: { in: studentIds } } });
+    await expect(submitQuickScores(input)).resolves.toMatchObject({ count: 2, attUpdated: 2, duplicate: true });
+    expect(await prisma.sessionMetricHistory.count({ where: { studentId: { in: studentIds } } })).toBe(historyBeforeRetry);
 
     const metrics = await prisma.sessionMetric.findMany({
       where: { sessionId },
@@ -180,6 +182,19 @@ describe("core transactional workflows", () => {
     await expect(prisma.attendance.findUnique({
       where: { sessionId_studentId: { sessionId, studentId: studentIds[0] } },
     })).resolves.toMatchObject({ present: false });
+    await expect(updateSessionAttendance(sessionId, [{ studentId: studentIds[0], present: false }]))
+      .resolves.toEqual({ success: true, duplicate: true });
+    await expect(updateSessionAttendance(sessionId, [])).rejects.toMatchObject({ status: 400 });
+    await expect(updateSessionAttendance(sessionId, [
+      { studentId: studentIds[0], present: true }, { studentId: studentIds[0], present: false },
+    ])).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("rejects conflicting duplicate score entries in one batch", async () => {
+    await expect(submitQuickScores({ sessionCode, scores: [
+      { studentId: studentIds[0], scoreA: 4 }, { studentId: studentIds[0], scoreA: 2 },
+    ] })).rejects.toMatchObject({ status: 400 });
+    expect(await prisma.sessionMetric.count({ where: { sessionId } })).toBe(0);
   });
 
   it("confirms a draft once and rejects a repeated confirmation", async () => {

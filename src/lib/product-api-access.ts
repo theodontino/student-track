@@ -11,7 +11,9 @@ export const PRODUCT_RESTRICTED_API_PREFIXES: ReadonlyArray<Readonly<{
   { prefix: "/api/diarize", capability: "audioTranscription" },
   { prefix: "/api/wecom", capability: "wecomIntegration" },
   { prefix: "/api/integrations/wecomcatch/v1/directory", capability: "wecomIntegration" },
+  { prefix: "/api/integrations/wecomcatch/v1/student-photos", capability: "wecomIntegration" },
   { prefix: "/api/system/local-tools", capability: "localToolStatus" },
+  { prefix: "/api/step-bridge", capability: "stepDirectBridge" },
 ];
 
 function pathMatchesPrefix(pathname: string, prefix: string) {

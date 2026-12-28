@@ -463,6 +463,8 @@ export function useStudentsWorkspace() {
       if (importResult?.mode === "preview" && importResult.fingerprint) {
         formData.append("mode", "confirm");
         formData.append("previewFingerprint", importResult.fingerprint);
+        if (importResult.previewStateFingerprint) formData.append("previewStateFingerprint", importResult.previewStateFingerprint);
+        if (importResult.previewRowsFingerprint) formData.append("previewRowsFingerprint", importResult.previewRowsFingerprint);
         if (importResult.selectionKey) formData.append("previewSelectionKey", importResult.selectionKey);
         if (importResult.semesterId) formData.append("previewSemesterId", importResult.semesterId);
       } else formData.append("mode", "preview");

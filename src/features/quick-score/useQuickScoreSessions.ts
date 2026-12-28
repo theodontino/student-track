@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { TeachingContext } from "@/features/teaching-context/types";
 import { teachingContextWorkspaceKey } from "@/features/teaching-context/url-context";
+import { disabledDimensions, usesAttendance } from "@/lib/session-semantics";
 import type { CardScore, SessionInfo } from "@/lib/types";
 import { useSessionWorkspace } from "@/lib/use-session-workspace";
 import { deleteQuickScoreSession, loadQuickScoreSession, loadQuickScoreSessions } from "./api";
@@ -16,11 +17,22 @@ import type {
   QuickScoreStudent,
 } from "./types";
 import { isQuickScoreSessionState } from "./workspace-state";
-import { rebaseQuickScoreCards, type ScoreField } from "./score-changes";
+import { isQuickScoreCardReadOnly, rebaseQuickScoreCards, type ScoreField } from "./score-changes";
 
 function today() {
   const value = new Date();
   return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+}
+
+function maskSessionUnavailableFields(cards: CardScore[], session: SessionInfo) {
+  const disabled = disabledDimensions(session);
+  return cards.map((card) => ({
+    ...card,
+    ...(disabled.includes("A") ? { scoreA: null } : {}),
+    ...(disabled.includes("B") ? { scoreB: null } : {}),
+    ...(disabled.includes("C") ? { scoreC: null } : {}),
+    ...(!usesAttendance(session) ? { present: null } : {}),
+  }));
 }
 
 export function useQuickScoreSessions({
@@ -137,28 +149,34 @@ export function useQuickScoreSessions({
         requestedClassName: selectedClass,
         currentClassName: classRef.current,
       })) return false;
-      setOriginalScores(new Map(data.scores.map((score) => [score.studentId, {
-        scoreA: score.scoreA,
-        scoreB: score.scoreB,
-        scoreC: score.scoreC,
-        present: score.present,
-      }] as const)));
-      setHasExistingScores(data.scores.some((score) => score.scoreA !== 3 || score.scoreB !== 3 || score.scoreC !== 3));
-      const loadedCards = data.scores.map((existing) => {
-        return {
+      const loadedCards = maskSessionUnavailableFields(
+        data.scores.map((existing) => ({
           studentId: existing.studentId,
           studentName: existing.studentName,
+          editable: existing.editable,
+          assessmentStatus: existing.assessmentStatus,
           scoreA: existing.scoreA,
           scoreB: existing.scoreB,
           scoreC: existing.scoreC,
           present: existing.present,
           note: "",
-        };
-      });
+        })),
+        session,
+      );
+      setOriginalScores(new Map(loadedCards.map((score) => [score.studentId, {
+        scoreA: score.scoreA,
+        scoreB: score.scoreB,
+        scoreC: score.scoreC,
+        present: score.present,
+      }] as const)));
+      setHasExistingScores(loadedCards.some((score) => (
+        score.scoreA !== null || score.scoreB !== null || score.scoreC !== null || score.present !== null
+      )) || data.scores.some((score) => score.scoreD !== null));
       const pending = pendingRestoreRef.current;
       if (pending && pending.semesterId === selectedSemester && (pending.classId ? pending.classId === selectedClassId : pending.className === selectedClass) && pending.sessionCode === session.code) {
         setDate(pending.date);
-        setCards(pending.originalScores ? rebaseQuickScoreCards(loadedCards, pending.cards, pending.originalScores) : loadedCards);
+        const restoredCards = pending.originalScores ? rebaseQuickScoreCards(loadedCards, pending.cards, pending.originalScores) : loadedCards;
+        setCards(maskSessionUnavailableFields(restoredCards, session));
         setLegacyCards(pending.originalScores ? pending.legacyCards ?? [] : pending.cards);
         pendingRestoreRef.current = null;
       } else {
@@ -188,7 +206,7 @@ export function useQuickScoreSessions({
     const classStudents = studentsRef.current.filter((student) => selectedClassId
       ? student.classId === selectedClassId
       : student.class === classRef.current);
-    const blankCards = classStudents.map((student) => ({ studentId: student.id, studentName: student.name, scoreA: 3, scoreB: 3, scoreC: 3, present: true, note: "" }));
+    const blankCards = classStudents.map((student) => ({ studentId: student.id, studentName: student.name, scoreA: null, scoreB: null, scoreC: null, present: null, note: "" }));
     const pending = pendingRestoreRef.current;
     setOriginalScores(new Map());
     setCards(pending?.originalScores ? rebaseQuickScoreCards(blankCards, pending.cards, pending.originalScores) : blankCards);
@@ -366,8 +384,13 @@ export function useQuickScoreSessions({
     dismissLegacyDraft: () => setLegacyCards([]),
     restoreLegacyField: (studentId: string, field: ScoreField) => {
       if (loadedKey !== selectedKey) return;
+      const activeSession = sessions.find((session) => session.code === sessionCodeRef.current);
+      if (activeSession && ((field === "scoreA" && disabledDimensions(activeSession).includes("A"))
+        || (field === "scoreB" && disabledDimensions(activeSession).includes("B"))
+        || (field === "scoreC" && disabledDimensions(activeSession).includes("C"))
+        || (field === "present" && !usesAttendance(activeSession)))) return;
       const draft = legacyCards.find((card) => card.studentId === studentId);
-      if (draft) setCards((current) => current.map((card) => card.studentId === studentId ? { ...card, [field]: draft[field] } : card));
+      if (draft) setCards((current) => current.map((card) => card.studentId === studentId && !isQuickScoreCardReadOnly(card) ? { ...card, [field]: draft[field] } : card));
     },
     cardsReady: loadedKey === selectedKey,
     sessions,

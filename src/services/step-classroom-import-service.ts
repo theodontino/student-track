@@ -198,7 +198,10 @@ function parseV2Scores(value: unknown, studentId: string): StepClassroomPayload[
   return { A: scores[0] as number, B: scores[1] as number, C: scores[2] as number };
 }
 
-export function parseStepClassroomEnvelope(rawText: string): ParsedStepEnvelope {
+export function parseStepClassroomEnvelope(
+  rawText: string,
+  options: { rejectCoordinates?: boolean } = {},
+): ParsedStepEnvelope {
   const text = rawText.replace(/^\uFEFF/, "").trim();
   const version = detectStepClassroomExportVersion(text);
   const promptStart = text.indexOf("=== PROMPT BEGIN ===");
@@ -234,6 +237,9 @@ export function parseStepClassroomEnvelope(rawText: string): ParsedStepEnvelope 
   }
   if (!isRecord(unknown) || !isRecord(unknown.class) || !Array.isArray(unknown.students)) {
     throw new StepClassroomImportError("STEP 数据结构不完整");
+  }
+  if (options.rejectCoordinates && hasForbiddenCoordinateKey(unknown)) {
+    throw new StepClassroomImportError("STEP 直连结果不能包含坐标或界面状态");
   }
   if (version === 1 && hasForbiddenCoordinateKey(unknown)) throw new StepClassroomImportError("STEP 导出包含禁止持久化的坐标字段");
   if (version === 2) assertOnlyExpectedV2Coordinates(unknown);
