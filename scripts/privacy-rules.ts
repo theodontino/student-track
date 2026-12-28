@@ -19,6 +19,7 @@ export const privacyContentRules: Array<[string, RegExp]> = [
   ["GitHub fine-grained token", new RegExp(["github", "_pat_[A-Za-z0-9_]{20,}"].join(""))],
   ["OpenAI-style key", new RegExp(`\\b${["s", "k-"].join("")}[A-Za-z0-9_-]{20,}\\b`)],
   ["AWS access key", new RegExp(`\\b${["AK", "IA"].join("")}[0-9A-Z]{16}\\b`)],
+  ["roster identifier", /(?:^|[^a-z0-9])UH[0-9]{5,}(?![0-9])/i],
   ["mainland China phone-like value", /\b1[3-9][0-9]{9}\b/],
 ];
 

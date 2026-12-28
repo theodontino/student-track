@@ -1,0 +1,2 @@
+# Do not include roster fixtures in installation or source archives.
+/src/tests/assistant-roster-import-service.test.ts export-ignore
