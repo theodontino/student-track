@@ -14,7 +14,7 @@ permissions:
 jobs:
   bundle:
     timeout-minutes: 45
-    runs-on: macos-latest
+    runs-on: macos-15
     env:
       STUDENT_TRACK_EDITION: full
       NEXT_PUBLIC_STUDENT_TRACK_EDITION: full

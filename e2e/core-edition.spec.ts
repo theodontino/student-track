@@ -205,7 +205,7 @@ test.describe("Student Track Core edition", () => {
         scores: [{ studentId, scoreA: 4, scoreB: 4, scoreC: 3, note: "能够说明物质的量换算步骤" }],
         attendances: [{ studentId, present: true }],
       } }));
-      expect(await scoreResponse.json()).toEqual({ success: true, count: 1, attUpdated: 1 });
+      expect(await scoreResponse.json()).toEqual({ success: true, count: 1, attUpdated: 1, duplicate: false });
     });
 
     let planId = "";

@@ -228,7 +228,7 @@ jobs:
     name: Core browser contract
     needs: classify
     if: needs.classify.result == 'success' && needs.classify.outputs.run_windows_core == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       STUDENT_TRACK_EDITION: core
@@ -404,7 +404,7 @@ jobs:
     name: macOS Full production
     needs: classify
     if: needs.classify.result == 'success' && needs.classify.outputs.run_macos_full == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       STUDENT_TRACK_EDITION: full

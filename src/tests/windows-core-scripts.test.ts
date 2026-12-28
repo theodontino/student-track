@@ -58,7 +58,7 @@ describe("Windows Core PowerShell entrypoints", () => {
     expect(ciWorkflow).toContain("name: CI / gate");
     expect(webkitWorkflow).toContain("npm run test:e2e:smoke:chromium");
     expect(ciWorkflow).toContain("--fixture=core --project=chromium e2e/core-edition.spec.ts");
-    expect(webkitWorkflow).toContain("runs-on: macos-latest");
+    expect(webkitWorkflow).toContain("runs-on: macos-15");
     expect(webkitWorkflow).toContain('npx playwright install "$BROWSER_PROJECT"');
     expect(webkitWorkflow).not.toContain("--with-deps");
     expect(windowsCoreJob).toContain("needs: classify");
