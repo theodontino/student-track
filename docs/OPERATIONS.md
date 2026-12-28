@@ -4,17 +4,21 @@
 
 ## 初始化与升级
 
-使用 Node.js 24 LTS 和 npm 11。项目只支持本机运行，开发和生产命令均绑定 `127.0.0.1`。
+教师安装请直接查看 [Windows Core](#windows-core-安装与启动) 或 [macOS Full](#macos-full-离线安装与卸载)。
+
+以下步骤用于独立源码目录。需要 Node.js 24 LTS 和 npm 11。使用已安装的离线版时，直接使用安装器和桌面启动入口。
+
+首次试用可在新目录执行以下命令。已有环境请保留原配置，升级前先按[备份说明](#备份)保存数据库、媒体及旧程序。执行迁移前核对 `.env` 中的 `DATABASE_URL`，不要让试用服务连接教学库。
 
 ```bash
-npm install
+npm ci
+cp -n .env.example .env
+npx prisma generate
 npx prisma migrate deploy
-# 仅用于空白开发库；实际教学数据禁止运行 db:seed
-npm run db:seed
 npm run dev
 ```
 
-启动后访问 `http://127.0.0.1:3000`。
+启动后在本机访问 `http://127.0.0.1:3000`。上述示例使用 Bash 或 zsh。如果需要演示数据，只有全新空白开发库才可执行 `npm run db:seed`，不要在升级或日常使用中执行。
 
 ### 本机 Agent 入口
 
@@ -22,9 +26,11 @@ npm run dev
 
 ### Windows Core 安装与启动
 
-#### 给教师的新 Windows 电脑：钉钉离线完整包（推荐）
+#### 给教师的新 Windows 电脑安装离线包
 
-Windows Core 没有 MSI/EXE。正式 GitHub Release 的 Windows Core ZIP 必须来自当前版本 release evidence 记录的 `PRODUCT_VERIFIED_SHA` 对应成功 L3 `CI policy` run。`Publish verified release assets` 会先确认 `v<版本>` tag 最终解析到同一产品验证提交，再下载该 run 生成并验收过的 `student-track-core-windows-x64-<SHA>` artifact，将其中的 `StudentTrackCore-Windows-x64-<版本>.zip` 发布到对应 Release；已有同名资产必须先核对 GitHub SHA-256 digest，一致才保留，不一致则失败并拒绝覆盖。
+[下载 Windows Core 离线包](https://github.com/theodontino/student-track/releases/download/v1.4.0/StudentTrackCore-Windows-x64-1.4.0.zip)。
+
+按常规发布流程，Windows Core ZIP 必须来自当前版本 release evidence 记录的 `PRODUCT_VERIFIED_SHA` 对应成功 L3 `CI policy` run。`Publish verified release assets` 会先确认 `v<版本>` tag 最终解析到同一产品验证提交，再下载该 run 生成并验收过的 `student-track-core-windows-x64-<SHA>` artifact，将其中的 `StudentTrackCore-Windows-x64-<版本>.zip` 发布到对应 Release；已有同名资产必须先核对 GitHub SHA-256 digest，一致才保留，不一致则失败并拒绝覆盖。
 
 GitHub Actions 的 **Build Windows Core offline package** 继续保留给临时、定向或版本外交付：它只接受完整提交 SHA，并在受控 Windows 环境重新构建和验收离线包。该手动产物不是既有 Release 的默认权威附件；若要作为正式版本分发，必须单独记录来源、验证 SHA 和交付边界。不要从 macOS 复制 `node_modules` 或自行拼装 Windows 包。
 
@@ -47,7 +53,7 @@ GitHub Actions 的 **Build Windows Core offline package** 继续保留给临时�
 
 ```powershell
 $installer = Join-Path $env:TEMP "Install-StudentTrackCore.ps1"
-Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/theodontino/student-track/releases/download/v1.3.2/Install-StudentTrackCore.ps1" -OutFile $installer
+Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/theodontino/student-track/releases/download/v1.4.0/Install-StudentTrackCore.ps1" -OutFile $installer
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
 ```
 
@@ -95,7 +101,9 @@ FunASR 等转写工具，也不会探测、启动或调用仅供 macOS Full 使�
 
 ### macOS Full 离线安装与卸载
 
-正式 GitHub Release 的 macOS Full ZIP 同样必须来自 release evidence 记录的 `PRODUCT_VERIFIED_SHA` 对应成功 L3 `CI policy` run。`Publish verified release assets` 在确认 tag 与该 SHA 一致后，发布该 run 已生成并通过安装、回环启动、写入、重启读取、卸载保留数据和重装读取验证的 `StudentTrackFull-macOS-<arm64|x64>-<版本>.zip`；不会在发布阶段重新构建产品包。
+[下载 macOS Full 离线包](https://github.com/theodontino/student-track/releases/download/v1.4.0/StudentTrackFull-macOS-arm64-1.4.0.zip)。
+
+按常规发布流程，macOS Full ZIP 应来自 release evidence 记录的 `PRODUCT_VERIFIED_SHA` 对应成功 L3 `CI policy` run。`Publish verified release assets` 在确认 tag 与该 SHA 一致后，发布该 run 已生成并通过安装、回环启动、写入、重启读取、卸载保留数据和重装读取验证的 `StudentTrackFull-macOS-<arm64|x64>-<版本>.zip`；不会在发布阶段重新构建产品包。
 
 GitHub Actions 的 **Build macOS Full offline bundle** 保留给临时或定向构建，只接受完整提交 SHA，并要求在与目标机器相同架构的受控 Mac 上生成。包内 `BUILD-INFO.json` 记录源码提交、Node 版本和架构；Apple Silicon 与 Intel 的 Node、原生依赖和生产构建不能混用。手动 workflow 产物不自动替代既有 Release 附件，除非其来源和验证状态被单独记录。
 
@@ -104,7 +112,7 @@ GitHub Actions 的 **Build macOS Full offline bundle** 保留给临时或定向�
 安装过程不访问 GitHub、Node.js、npm、SheetJS 或 Prisma 下载站，也不修改系统 Node。该 ZIP 不是 `.app`，尚未签名或
 公证；首次打开被 Gatekeeper 拦截时，在 Finder 中右键安装脚本并选择“打开”。
 
-1.3.2 的 macOS Full 包同时携带与目标架构一致的 `StudentTrackStepBridgeHost`。启动器为本次进程生成临时回环凭据，
+本版 macOS Full 包同时携带与目标架构一致的 `StudentTrackStepBridgeHost`。启动器为本次进程生成临时回环凭据，
 再同时启动 Node 与桥宿主；Node 仍只监听 `127.0.0.1`，Bonjour、TLS、六位码配对和局域网权限只由原生宿主处理。
 桥宿主缺失或启动失败只会关闭 STEP 直连，不阻断 Student Track 的普通教学功能。首次配对需要在 macOS“隐私与安全性 →
 本地网络”允许 Student Track；长期配对密钥只保存在两端钥匙串，程序目录和数据库不保存密钥。

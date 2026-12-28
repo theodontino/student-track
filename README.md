@@ -1,117 +1,69 @@
 # Student Track
 
-高中化学教师 Web 智能学生追踪系统。
+高中化学教师的本机教学工作台。把一次课的考勤、评分和课堂观察放在一起，课后按学生核对反馈草稿，确认后导出 Excel。下次上课前，可以从学生档案回看上次的表现和待跟进事项。
 
-[下载 Student Track 1.4.0](https://github.com/theodontino/student-track/releases/tag/v1.4.0) · [安装包与验证说明](docs/release-evidence/1.4.0.md)
+[下载 1.4.0](https://github.com/theodontino/student-track/releases/tag/v1.4.0) · [历次更新](https://github.com/theodontino/student-track/releases) · [安装与备份](docs/OPERATIONS.md) · [助教接入](docs/AGENT_API.md)
 
-**核心工作流**：`家校背景 + 课堂记录 → 教师确认 → 上下文组装 → LLM 反馈草稿 → Excel 导出`
+## 下载与安装
 
-当前开发版本为 **1.4.0**（Zhuiver `MINOR`）。教师可管理课次与检查点、整理课堂材料、复核课后反馈，并按需启用本机助教接口。
+第一次安装，按电脑型号下载下面的 ZIP。两个包都自带运行环境，解压后即可离线安装，无需另装 Node.js。
 
-从 1.3.1 升级前请备份数据库与媒体，保留可恢复的旧程序。请勿用 1.4.0 降级打开更高版本的数据库。外部助教接口默认关闭，教师控制授权和发送。参阅[兼容性说明](docs/RELEASES.md)与[发行记录](docs/release-evidence/1.4.0.md)。
+| 电脑 | 下载 | 解压后双击 | 日常启动 |
+| --- | --- | --- | --- |
+| Apple 芯片 Mac | [macOS Full · arm64](https://github.com/theodontino/student-track/releases/download/v1.4.0/StudentTrackFull-macOS-arm64-1.4.0.zip) | `Install-StudentTrackFullOffline.command` | 桌面的 `Student Track Full.command` |
+| Windows 10 / 11，64 位 x64 | [Windows Core · x64](https://github.com/theodontino/student-track/releases/download/v1.4.0/StudentTrackCore-Windows-x64-1.4.0.zip) | 进入 `StudentTrackCore`，运行 `Install-StudentTrackCoreOffline.cmd` | 桌面的 **Student Track Core** |
 
-## 实验性能力：STEP Bridge
+- 启动后保留启动窗口，在本机浏览器打开 `http://127.0.0.1:3000`。程序和教学数据保存在这台电脑上。
+- macOS Full 提供录音转写和企微资料交接，Windows Core 不包含这两项功能。
+- Mac 包尚未签名或公证。可在安装前比对 [SHA-256 校验值](https://github.com/theodontino/student-track/releases/download/v1.4.0/SHA256SUMS.txt)。发布页单列的 Windows 脚本用于联网安装，离线安装只需表中的 ZIP。
+- **从 1.3.1 升级**，先备份旧程序、数据库、附件和媒体，再关闭启动窗口。使用离线包的老师可通过随程序提供的卸载入口保留数据，再安装新版。不要用旧程序打开升级后的数据库。[备份与恢复](docs/OPERATIONS.md#备份)
 
-Student Track 当前包含实验性的 STEP 人工文件桥和 macOS Full ↔ iPhone STEP 附近直连，用于验证 ST 与 STEP 之间的真实课次、班级花名册和课堂事实流转。该能力**不属于当前稳定产品承诺，也不作为当前 Student Track 的正式跨仓协议交付要求**。
+## 用第一节课熟悉工作台
 
-当前直连只在教师明确发送、接收或刷新回执时工作，不做后台同步。ST 把真实课次的学期、班级和稳定授课编号交给 STEP；STEP 完成课堂后沿用同一绑定回传，ST 自动检索目标课次并再次核对稳定 ID、课次编码和花名册。时间线重排不改变稳定授课编号；检查点不占号、不参与 STEP。
+1. **建班和导入名单**　在「学期 / 课次」建立学期、班级和课次。在「学生档案」预览 Excel 名单，核对班级和学生后导入。
+2. **记录课堂**　在「手动评分」选择班级和课次，记录出勤和各项表现。没采集到的分数可以留空。只有学生实际得了零分时才填 0。
+3. **整理反馈**　打开「课后工作台」，核对本节共同内容和学生个人记录，选定反馈对象并保存计划。需要生成草稿时先配置模型或接入助教。教师可以逐人修改、批准，再导出 Excel。
+4. **接着跟进**　在「反馈历史」找回上次的反馈，在「学生仪表」查看待办和提醒。要比较全班情况，打开「班级仪表」。
 
-当前实验桥只保证当前已验证的 ST + STEP 组合可用；文件头、字段和 adapter 可以随两端数据模型继续调整，旧实验格式不承诺长期兼容。直连使用最小传输账本处理重试、修订和教师确认回执，但仍不建立正式 compatibility matrix。
+## 1.4.0 有哪些变化
 
-仍然保持少数硬边界：按稳定 `studentId` 精确匹配；班级和目标课次必须一致；STEP 的确定性课堂事实不由 LLM 改写或补分；模型失败不能阻断教师复核；坐标和触控 UI 数据不得进入 ST；教师确认前不写正式记录。
+比如，你想在两节课之间补记一次小测，又不想让后面的授课编号全部变化。
 
-`Protocol-of-sts` 已退休为只读历史档案，不再作为 STEP 产品实现门禁；历史 RFC 不作为实现蓝图或兼容承诺。当前实验桥由两端产品 Issue 和配对测试维护，本轮实施范围见 GitHub Issue #96，长期跟踪见 #43。
+- **单独记录检查点**　把小测记作教学检查点，保留测评结果，不增加正常授课次数，也不计入课堂考勤分母。
+- **重排课次时保留授课编号**　调整时间线后，仍可按原来的授课编号核对课堂记录。检查点不占用授课编号。
+- **课后工作可以交接**　开启本机助教接口后，授权助教可以查找课次、整理材料、接续反馈计划。教师仍能回到原计划核对和修改。
 
-## 快速启动
+[查看版本兼容性](docs/RELEASES.md) · [查看安装包来源和验证范围](docs/release-evidence/1.4.0.md)
 
-本项目使用 Node.js 24 LTS 和 npm 11，并且只支持本机 `127.0.0.1` 访问。
+## 数据与可选功能
+
+**先确认数据交给谁。** 本机助教接口默认关闭。使用云端模型或外部助教时，所选教学材料和学生记录可能离开本机。启用前请核对服务提供方、授权范围和本次需要的资料。教师掌握审批和发送决定。[隐私说明](docs/PRIVACY.md)
+
+- **课堂与家校**　「教学总结」按课次或日期汇总课堂事实。「数据导出」可导出学生档案、班级归属、评分、事件、沟通与考勤。企微资料可通过 WCG 交接，教师在工作台复核。
+- **STEP 课堂采集**　可手动交接名册和课堂文件。macOS Full 与 iPhone 的附近直连仍为试验功能，需要教师主动发送和接收。请核对班级、课次与学生身份，确认后再写入课堂记录。支持范围见[配对说明](docs/RELEASES.md)。
+
+<details>
+<summary><strong>开发者入口 · 从源码启动</strong></summary>
+
+当前开发版本为 **1.4.0**（Zhuiver `MINOR`）。在独立目录准备 Node.js 24 LTS 和 npm 11。下例使用 Bash 或 zsh，Windows 开发者可查看[源码安装步骤](docs/OPERATIONS.md#已有源码和-nodejs-的安装方式)。以下命令用于新建开发环境。运行数据库迁移前，确认 `.env` 中的 `DATABASE_URL` 指向开发库。
 
 ```bash
 git clone https://github.com/theodontino/student-track.git
 cd student-track
-npm install
-npx prisma migrate deploy # 首次运行及升级执行迁移
-# 仅用于空白开发库；实际教学数据和 Windows 离线包禁止运行 db:seed
-npm run db:seed
-npm run dev              # → http://127.0.0.1:3000
-npm run verify:quick
+npm ci
+cp -n .env.example .env
+npx prisma generate
+npx prisma migrate deploy
+npm run dev
 ```
 
-给教师安装 Windows 10/11 x64 的 Core 时，优先使用发布者通过钉钉发送的
-`StudentTrackCore-Windows-x64-<版本>.zip`：解压后进入 `StudentTrackCore`，双击
-`Install-StudentTrackCoreOffline.cmd`。该完整包已经携带 Windows Node、依赖、Prisma 生成物和 Core 生产构建，
-安装时不需要访问 GitHub、Node.js 或 npm。
+默认地址为 `http://127.0.0.1:3000`。如有服务正在运行，使用空闲端口，例如 `npm run dev -- --port 3100`。仅在新建的空白演示库上使用 `npm run db:seed`。正式教学库不要执行此命令。
 
-给教师安装 macOS Full 时，使用与目标 Mac 架构一致的
-`StudentTrackFull-macOS-<arm64|x64>-<版本>.zip`。解压后双击
-`Install-StudentTrackFullOffline.command`；完整包已经携带 Node 24、依赖、Prisma 生成物和 Full
-生产构建。macOS ZIP 不是已签名或公证的 `.app`，首次打开可能需要在 Finder 中右键选择“打开”。
+日常检查运行 `npm run verify:quick`。安装脚本、数据目录和恢复步骤见[运维手册](docs/OPERATIONS.md)。
 
-Windows 与 macOS 安装后都会在运行目录创建卸载入口。卸载只移除程序、便携 Node 和快捷方式，
-保留数据库、LLM 设置、附件、收件箱和备份；再次安装会继续使用原数据库。
+</details>
 
-源码安装只面向开发者；它需要 Node.js 24 x64 和 npm 11：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Prepare-StudentTrackCore.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Start-StudentTrackCore.ps1
-```
-
-该入口把私有数据放在 `%LOCALAPPDATA%\Student Track\`，不会写入测试数据。支持范围、目录布局、
-重复准备和升级备份规则见[运维手册](docs/OPERATIONS.md#windows-core-安装与启动)。
-
-## 工程文档
-
-- [领域模型](docs/DOMAIN.md)：系统中的核心概念与统一术语
-- [架构设计](docs/ARCHITECTURE.md)：分层、数据流和稳定业务约束
-- [运维手册](docs/OPERATIONS.md)：迁移、备份、恢复和发布
-- [设计决策](docs/DECISIONS.md)：少量需要长期保留的技术选择
-- [隐私方针](docs/PRIVACY.md)：禁止提交内容、开发约束与公开发布检查
-- [UX 规范](docs/UX.md)：页面模板、视觉、状态反馈与响应式约束
-- [发布与兼容性](docs/RELEASES.md)：当前版本、WCG 配对版本与文档更新规则
-- [Agent 业务接口](docs/AGENT_API.md)：启用、操作目录、课后流程与恢复方式
-- [参与开发](CONTRIBUTING.md)：Issue 与开发流程
-- [AI 规则](AGENTS.md)：AI 修改代码时必须遵守的边界
-
-任务进度、Bug、Feature 和技术债使用 GitHub Issues 跟踪，不写入长期工程文档。
-
-## 技术栈
-
-- **框架**: Next.js 16 (App Router)
-- **ORM**: Prisma 7 + libsql (SQLite)
-- **LLM**: OpenAI 兼容接口，可保存并切换多个云端或本地 LM Studio 配置
-- **测试**: Vitest，包含纯函数、API 与数据库集成测试
-- **浏览器回归**: Playwright，使用独立临时数据库和应用副本
-- **样式**: Tailwind CSS 4
-
-测试命令会在系统临时目录中创建数据库，不会读写项目的 `dev.db`。
-
-## 功能
-
-| 模块 | 功能 |
-|------|------|
-| 学生仪表 / 班级仪表 | 学生警告与教师待办、可解释的持续关注和考勤提醒；独立的班级预警与四维概况 |
-| 学生档案 | 按学期班级分组/折叠、搜索、学期 active/inactive 名单状态、综合分排序、悬停预览、标签、Excel 名单预览导入和四维平均表现 |
-| 手动评分 | 卡片评分、考勤勾选、批量设置、当前标签页草案保留 |
-| 课后工作台 | 统一事实录入、命名计划、队列生成、全过程回看、安全修订、教师编辑批准和 Excel 导出 |
-| 教学总结 | 按课次或日期汇总确定性教学事实，按需生成教师 AI 解读，并管理可追溯的家校沟通观察 |
-| 数据导出 | 6 Sheet Excel：档案/学期班级归属/指标/事件/沟通/考勤，日期范围可恢复 |
-| 学期管理 | 学期列表/详情、学期班级创建与编辑、课次创建/删除/排序 |
-| 系统中心 | 四套本地配色、LLM 配置、WeCom/FunASR 集成状态、第三方工具入口、数据库备份、操作日志、项目介绍与开源许可 |
-| 企微家校 | 阅读第三方工具使用须知后启用；显式扫描 WCG handoff 包及不可变修订、在本机完成提取与 replacement/correction 教师复核，并写回不可变回执 |
-
-## 前端结构
-
-- `src/app/` 只保留路由组合与旧路由重定向。
-- `src/features/` 按教学上下文、录入、反馈、评分、报告、学生、课程和系统划分职责。
-- `src/components/ui/` 提供轻量设计系统；`src/lib/api-client.ts` 统一 JSON 请求、错误和下载行为。
-- 根路径 `/` 默认进入学生仪表；`/dashboard/classes` 展示班级仪表。两个仪表共享当前学期上下文，学生仪表优先展示警告和教师待办。
-- 教学上下文使用 `semesterId`、内部 `classId`、兼容班级显示名和 `sessionCode` 查询参数，刷新与工作台跳转后可以恢复。
-- 录入、复核、反馈、评分、日报、导出和转写选择会在当前浏览器标签页内自动保留；凭据和未提交的本地文件不会写入恢复存储。
-- 课后工作台保持“录入 → 规划 → 生成”三段；三段可随时回看并以 URL 恢复。录入确认后的事实独立保存，规划草稿以命名 FeedbackPlan/Batch 自动保存，生成开始后只能通过新计划修订。
-- `/feedback/tools` 提供人工事实、PDF、公共材料、特殊计划、手工批次和活动任务管理，但不再维护第二套反馈步骤或恢复状态。
-- 外观提供经典、暮蓝、星云和平衡星云四套配色，默认使用平衡星云；选择只保存在当前浏览器，不写入学生或教学数据。
-- `/entry`、`/input`、`/report`、`/settings`、`/system-logs` 和 `/past-overview` 继续作为兼容入口；旧草案和 AI 历史参数分别重定向到 `/review` 与系统中心维护页。
+[文档索引](docs/README.md) · [架构设计](docs/ARCHITECTURE.md) · [参与开发](CONTRIBUTING.md) · [开发规则](AGENTS.md)
 
 ## 许可证
 
