@@ -228,7 +228,8 @@ jobs:
     name: Core browser contract
     needs: classify
     if: needs.classify.result == 'success' && needs.classify.outputs.run_windows_core == 'true'
-    runs-on: macos-15
+    # Reserve the ARM64 pool for the shipping Full bundle.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env:
       STUDENT_TRACK_EDITION: core
