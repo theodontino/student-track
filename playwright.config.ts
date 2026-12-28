@@ -27,7 +27,7 @@ export default defineConfig({
     cwd: serverRoot,
     url: baseURL,
     reuseExistingServer: false,
-    timeout: 120_000,
+    timeout: process.env.CI && serverMode === "production" ? 360_000 : 120_000,
   },
   projects: [
     {
