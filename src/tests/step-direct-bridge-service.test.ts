@@ -1,3 +1,4 @@
+import { getProductEdition } from "@/lib/product-edition";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
@@ -120,15 +121,21 @@ afterEach(async () => {
 });
 
 describe("STEP direct bridge contracts", () => {
-  it("keeps the preset/result envelope small and rejects extra outer fields", async () => {
+  it.runIf(getProductEdition() === "full")("keeps the queued preset envelope small", async () => {
     const queued = await queueStepClassroomPreset(fixture.session.id);
     expect(queued.preset).toMatchObject({ format: STEP_CLASSROOM_PRESET_V1, revision: 1 });
     expect(() => StepClassroomPresetV1Schema.parse({ ...queued.preset, deviceName: "不应传输" })).toThrow();
+  });
+  it("rejects extra result fields in both editions", () => {
     expect(() => StepClassroomResultV1Schema.parse({ ...resultEnvelope(randomUUID(), 1, randomUUID()), x: 0.1 })).toThrow();
   });
 });
 
-describe("STEP direct bridge service", () => {
+it.runIf(getProductEdition() === "core")("Core blocks STEP direct bridge service before accessing data", async () => {
+  await expect(getNextQueuedStepPreset()).rejects.toMatchObject({ code: "feature_unavailable" });
+});
+
+describe.runIf(getProductEdition() === "full")("STEP direct bridge service", () => {
   it("routes by stable lesson number after timeline reorder and excludes checkpoints", async () => {
     await prisma.classSession.update({ where: { id: fixture.session.id }, data: { semesterNumber: 99 } });
     expect((await getStepClassroomPresetPreview(fixture.session.id)).session.number).toBe(fixture.session.lessonNumber);

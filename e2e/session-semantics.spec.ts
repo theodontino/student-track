@@ -44,8 +44,9 @@ test("session config preserves scores and nullable quick-score keeps zero distin
   expect(checkpointScore.ok()).toBe(true);
   await page.goto(`/students/${TEST_FIXTURE.independentStudent.id}?semesterId=${semesterId}`);
   await expect(page.getByText("检查点 · A", { exact: true })).toBeVisible();
-  const checkpointDot = page.locator(".student-checkpoint-dot");
-  await expect(checkpointDot).toHaveCount(1);
+  // Other workflows may already have created a later checkpoint for this student.
+  await page.getByLabel("趋势时间范围").selectOption("0");
+  const checkpointDot = page.locator(".student-checkpoint-dot").first();
   await page.locator(".student-chart-card").filter({ has: page.getByRole("heading", { name: "本学期课次趋势", exact: true }) }).scrollIntoViewIfNeeded();
   await checkpointDot.hover();
   await expect(page.getByText(/合成考试节点.*检查点证据/)).toBeVisible();

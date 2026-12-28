@@ -15,7 +15,7 @@
     "prestart": "node --import tsx scripts/purge-expired-recycle-bin.ts",
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "db:seed": "npx tsx prisma/seed.ts",
     "db:reset": "npx prisma migrate reset --force && npm run db:seed",
     "db:backup": "npx tsx scripts/db-backup.ts",

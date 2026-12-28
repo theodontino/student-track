@@ -1,3 +1,4 @@
+import { getProductEdition } from "@/lib/product-edition";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -26,7 +27,14 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-describe("WCG student photo pull", () => {
+it.runIf(getProductEdition() === "core")("Core blocks WCG student photo pull before accessing data", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await expect(listWcgStudentPhotoCandidates()).rejects.toMatchObject({ code: "feature_unavailable" });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+describe.runIf(getProductEdition() === "full")("WCG student photo pull", () => {
   it("lists teacher-selected candidates and imports one as a pending ST photo", async () => {
     const bytes = await sharp({
       create: { width: 240, height: 180, channels: 3, background: { r: 40, g: 90, b: 160 } },

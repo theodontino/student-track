@@ -49,15 +49,20 @@ if (fields.get("Protocol contract changed") === "yes" && isPending(fields.get("P
   errors.push("Protocol issue/tag (if applicable) is required when the contract changed");
 }
 const packageJson = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as { version?: string };
-if (current && packageJson.version !== current) errors.push(`record version ${current} does not match package.json ${packageJson.version}`);
+const historical = process.argv.includes("--historical");
+if (historical && (path !== resolve(root, "docs", "release-evidence", current + ".md") ||
+    !["1.3.2", "1.4.0-beta.1", "1.4.0-beta.2"].includes(current))) {
+  errors.push("only the three designated historical versions can use --historical");
+}
+if (!historical && current && packageJson.version !== current) errors.push(`record version ${current} does not match package.json ${packageJson.version}`);
 const packageLock = JSON.parse(readFileSync(resolve(root, "package-lock.json"), "utf8")) as {
   version?: string;
   packages?: { "": { version?: string } };
 };
-if (current && packageLock.version !== current) {
+if (!historical && current && packageLock.version !== current) {
   errors.push(`record version ${current} does not match package-lock.json ${packageLock.version}`);
 }
-if (current && packageLock.packages?.[""].version !== current) {
+if (!historical && current && packageLock.packages?.[""].version !== current) {
   errors.push("package-lock.json root package version does not match the release version");
 }
 if (errors.length) {

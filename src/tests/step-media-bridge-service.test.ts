@@ -1,3 +1,4 @@
+import { getProductEdition } from "@/lib/product-edition";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -70,7 +71,12 @@ afterEach(async () => {
   await prisma.student.delete({ where: { id: fixture.student.id } });
 });
 
-describe("STEP media bridge", () => {
+it.runIf(getProductEdition() === "core")("Core blocks STEP media bridge before accessing data", async () => {
+  await expect(receiveStepAudioSegment({})).rejects.toMatchObject({ code: "feature_unavailable" });
+  await expect(receiveStepLocalAvatars({})).rejects.toMatchObject({ code: "feature_unavailable" });
+});
+
+describe.runIf(getProductEdition() === "full")("STEP media bridge", () => {
   it("binds uploaded audio to the queued lesson and returns an idempotent progress receipt", async () => {
     const queued = await queueStepClassroomPreset(fixture.session.id);
     await markStepPresetDelivered({
