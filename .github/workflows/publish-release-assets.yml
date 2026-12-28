@@ -65,6 +65,23 @@ jobs:
             exit 1
           fi
 
+          # The 1.4.0 release (#123) combines two individually verified builds.
+          # Check only the five recorded files. Never republish or replace them.
+          if [[ "$tag" == "v1.4.0" && "$product_sha" == "216b9d80f257f680fcbd2f0abb0c6151848af776" ]]; then
+            git merge-base --is-ancestor "$tag_sha" HEAD
+            export LC_ALL=C
+            grep -E '^[0-9a-f]{64}  [^ ]+$' "$evidence" | sort > "$RUNNER_TEMP/expected"
+            test "$(wc -l < "$RUNNER_TEMP/expected")" -eq 5
+            gh api "repos/${GITHUB_REPOSITORY}/releases/500984141" \
+              --jq 'select(.tag_name == "v1.4.0" and .prerelease == false and (.assets | length) == 5)
+                    | .assets[] | select(.state == "uploaded" and .size > 0)
+                    | (.digest | ltrimstr("sha256:")) + "  " + .name' | sort > "$RUNNER_TEMP/published"
+            diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/published"
+            echo "Verified all five v1.4.0 files. No upload."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

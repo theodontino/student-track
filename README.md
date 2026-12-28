@@ -2,6 +2,8 @@
 
 高中化学教师 Web 智能学生追踪系统。
 
+[下载 Student Track 1.4.0](https://github.com/theodontino/student-track/releases/tag/v1.4.0) · [查看两平台安装包与发布验证说明](docs/release-evidence/1.4.0.md)。
+
 **核心工作流**：`家校背景 + 课堂记录 → 教师确认 → 上下文组装 → LLM 反馈草稿 → Excel 导出`
 
 当前开发版本为 **1.4.0**（Zhuiver `MINOR`）。教学记录、课次与检查点、课后反馈和本地助教接口保留在此版本。
