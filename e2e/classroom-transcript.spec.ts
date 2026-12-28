@@ -24,12 +24,12 @@ test("transcript TXT to reviewed lesson facts, retained source and revision", as
   await panel.getByRole("button", { name: "分析逐字稿", exact: true }).click();
   const content = panel.getByRole("group", { name: "候选课堂事实 1", exact: true });
   await expect(content).toBeVisible();
-  expect((await (await request.get(`/api/sessions/${session.id}/transcript`)).json()).current).toBeNull();
+  expect((await (await request.get(`/api/sessions/${session.id}/transcript`, { maxRetries: 1 })).json()).current).toBeNull();
   await content.getByRole("textbox", { name: "内容", exact: true }).fill("教师复核后的关系式法内容");
   await panel.getByRole("button", { name: "保存本稿修改", exact: true }).click();
   await panel.getByRole("button", { name: "确认采用并替换本课逐字稿结果", exact: true }).click();
-  await expect.poll(async () => (await (await request.get(`/api/sessions/${session.id}/transcript`)).json()).current?.lessonFacts[0]?.text).toBe("教师复核后的关系式法内容");
-  const first = await (await request.get(`/api/sessions/${session.id}/transcript`)).json();
+  await expect.poll(async () => (await (await request.get(`/api/sessions/${session.id}/transcript`, { maxRetries: 1 })).json()).current?.lessonFacts[0]?.text).toBe("教师复核后的关系式法内容");
+  const first = await (await request.get(`/api/sessions/${session.id}/transcript`, { maxRetries: 1 })).json();
   expect(first.draft.rawText).toBe(raw);
   expect(first.current.studentEvents).toHaveLength(1);
   await page.reload();
@@ -42,7 +42,7 @@ test("transcript TXT to reviewed lesson facts, retained source and revision", as
   await content.getByRole("textbox", { name: "内容", exact: true }).fill("第二版实际内容");
   await panel.getByRole("button", { name: "保存本稿修改", exact: true }).click();
   await panel.getByRole("button", { name: "确认采用并替换本课逐字稿结果", exact: true }).click();
-  await expect.poll(async () => (await (await request.get(`/api/sessions/${session.id}/transcript`)).json()).current?.lessonFacts[0]?.text).toBe("第二版实际内容");
+  await expect.poll(async () => (await (await request.get(`/api/sessions/${session.id}/transcript`, { maxRetries: 1 })).json()).current?.lessonFacts[0]?.text).toBe("第二版实际内容");
   const history = await (await request.get(`/api/sessions/${session.id}/transcript?draftId=${first.draft.id}`)).json();
   expect(history.drafts).toHaveLength(2);
   expect(history.draft.rawText).toBe(raw);

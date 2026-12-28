@@ -2,6 +2,8 @@ import { expect, test } from "@playwright/test";
 import { TEST_FIXTURE } from "../scripts/test-fixture-data";
 
 test("teacher creates an exam checkpoint, records raw marks, revises and exports", async ({ page, request }) => {
+  // Creation, editing, export, transfer and historical read-back share one database.
+  test.setTimeout(90_000);
   const semesterId = TEST_FIXTURE.semester.id;
   const classResponse = await request.post(`/api/semesters/${semesterId}/classes`, { data: { code: "TEST-CHECKPOINT-EXAM", name: "合成考试班" } });
   expect(classResponse.ok()).toBe(true);

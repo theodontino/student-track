@@ -126,15 +126,25 @@ test.describe.serial("v0.17.0 information architecture", () => {
     page.on("request", (outgoing) => {
       if (new URL(outgoing.url()).pathname === detailPath && outgoing.method() === "PATCH") saveCount += 1;
     });
+    const start = new Date("2026-06-29T02:00:00Z");
+    await page.clock.install({ time: start });
     await page.goto(`/feedback?semesterId=${TEST_FIXTURE.semester.id}&classId=${TEST_FIXTURE.class.id}&class=${encodeURIComponent(TEST_FIXTURE.class.name)}&sessionCode=${TEST_FIXTURE.sessions[0].code}&planId=${plan.id}&view=plan`);
     const requirement = page.getByLabel("总体要求").first();
     await expect(requirement).toBeVisible();
 
     await requirement.click();
-    await requirement.type("连续输入保持流畅", { delay: 40 });
+    // Let the app see 40 ms between keystrokes even on a slow runner.
+    await page.clock.pauseAt(new Date(start.getTime() + 60_000));
+    for (const character of "连续输入保持流畅") {
+      await page.keyboard.insertText(character);
+      await page.clock.runFor(40);
+    }
+    await expect(requirement).toHaveValue(/连续输入保持流畅/);
+    expect(saveCount).toBe(0);
+    await page.clock.runFor(800);
     await expect(requirement).toBeFocused();
     await expect.poll(() => saveCount, { timeout: 3_000 }).toBe(1);
-    await page.waitForTimeout(900);
+    await page.clock.runFor(900);
     expect(saveCount).toBe(1);
   });
 
