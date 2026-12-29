@@ -2,21 +2,15 @@
 
 高中化学教师的本机教学工作台。把一次课的考勤、评分和课堂观察放在一起，课后按学生核对反馈草稿，确认后导出 Excel。下次上课前，可以从学生档案回看上次的表现和待跟进事项。
 
-[下载 1.4.0](https://github.com/theodontino/student-track/releases/tag/v1.4.0) · [历次更新](https://github.com/theodontino/student-track/releases) · [安装与备份](docs/OPERATIONS.md) · [助教接入](docs/AGENT_API.md)
+[1.4.0 版本说明](https://github.com/theodontino/student-track/releases/tag/v1.4.0) · [历次更新](https://github.com/theodontino/student-track/releases) · [安装与备份](docs/OPERATIONS.md) · [助教接入](docs/AGENT_API.md)
 
-## 下载与安装
+## 使用与升级
 
-第一次安装，按电脑型号下载下面的 ZIP。两个包都自带运行环境，解压后即可离线安装，无需另装 Node.js。
+**旧版离线安装包已撤下。** 如果此前下载过离线包，请停止使用和转发旧副本。已安装的用户请先妥善备份自己的教学数据库、附件和媒体。请勿用旧安装目录或旧源码覆盖已核验的环境。
 
-| 电脑 | 下载 | 解压后双击 | 日常启动 |
-| --- | --- | --- | --- |
-| Apple 芯片 Mac | [macOS Full · arm64](https://github.com/theodontino/student-track/releases/download/v1.4.0/StudentTrackFull-macOS-arm64-1.4.0.zip) | `Install-StudentTrackFullOffline.command` | 桌面的 `Student Track Full.command` |
-| Windows 10 / 11，64 位 x64 | [Windows Core · x64](https://github.com/theodontino/student-track/releases/download/v1.4.0/StudentTrackCore-Windows-x64-1.4.0.zip) | 进入 `StudentTrackCore`，运行 `Install-StudentTrackCoreOffline.cmd` | 桌面的 **Student Track Core** |
-
-- 启动后保留启动窗口，在本机浏览器打开 `http://127.0.0.1:3000`。程序和教学数据保存在这台电脑上。
-- macOS Full 提供录音转写和企微资料交接，Windows Core 不包含这两项功能。
-- Mac 包尚未签名或公证。可在安装前比对 [SHA-256 校验值](https://github.com/theodontino/student-track/releases/download/v1.4.0/SHA256SUMS.txt)。发布页单列的 Windows 脚本用于联网安装，离线安装只需表中的 ZIP。
-- **从 1.3.1 升级**，先备份旧程序、数据库、附件和媒体，再关闭启动窗口。使用离线包的老师可通过随程序提供的卸载入口保留数据，再安装新版。不要用旧程序打开升级后的数据库。[备份与恢复](docs/OPERATIONS.md#备份)
+- 本仓提供经过隐私清理的源码。需要本机部署时请使用全新目录，按本页下方的开发者步骤准备，并先用独立空库检查。
+- 从 1.3.1 升级前请阅读[备份与恢复说明](docs/OPERATIONS.md#备份)。不要用较早版本打开升级后的数据库。
+- 默认在本机使用浏览器访问 `http://127.0.0.1:3000`。macOS Full 提供录音转写和企微资料交接，Windows Core 不包含这两项功能。
 
 ## 用第一节课熟悉工作台
 

@@ -1,12 +1,10 @@
 # 运维手册
 
-> **1.4.0 安装包**　该版本的两个离线包按一次性授权分别核验。安装或回查时，请以[发布记录](release-evidence/1.4.0.md)中的来源和摘要为准。
+> **发行状态**　旧离线安装包已撤回。下文的离线安装说明仅供历史环境维护，不能据此继续使用或分发旧包。请先阅读[发布说明](release-evidence/1.4.0.md)。
 
 ## 初始化与升级
 
-教师安装请直接查看 [Windows Core](#windows-core-安装与启动) 或 [macOS Full](#macos-full-离线安装与卸载)。
-
-以下步骤用于独立源码目录。需要 Node.js 24 LTS 和 npm 11。使用已安装的离线版时，直接使用安装器和桌面启动入口。
+以下步骤用于独立源码目录。需要 Node.js 24 LTS 和 npm 11。请使用独立目录中的已清理源码。
 
 首次试用可在新目录执行以下命令。已有环境请保留原配置，升级前先按[备份说明](#备份)保存数据库、媒体及旧程序。执行迁移前核对 `.env` 中的 `DATABASE_URL`，不要让试用服务连接教学库。
 
@@ -26,9 +24,7 @@ npm run dev
 
 ### Windows Core 安装与启动
 
-#### 给教师的新 Windows 电脑安装离线包
-
-[下载 Windows Core 离线包](https://github.com/theodontino/student-track/releases/download/v1.4.0/StudentTrackCore-Windows-x64-1.4.0.zip)。
+#### Windows 离线安装说明（历史记录）
 
 按常规发布流程，Windows Core ZIP 必须来自当前版本 release evidence 记录的 `PRODUCT_VERIFIED_SHA` 对应成功 L3 `CI policy` run。`Publish verified release assets` 会先确认 `v<版本>` tag 最终解析到同一产品验证提交，再下载该 run 生成并验收过的 `student-track-core-windows-x64-<SHA>` artifact，将其中的 `StudentTrackCore-Windows-x64-<版本>.zip` 发布到对应 Release；已有同名资产必须先核对 GitHub SHA-256 digest，一致才保留，不一致则失败并拒绝覆盖。
 
@@ -100,8 +96,6 @@ FunASR 等转写工具，也不会探测、启动或调用仅供 macOS Full 使�
 文字型出门测 PDF 由程序内置的本地解析器读取，Windows 和 macOS 都不需要另外安装 Poppler 或 `pdftotext`。
 
 ### macOS Full 离线安装与卸载
-
-[下载 macOS Full 离线包](https://github.com/theodontino/student-track/releases/download/v1.4.0/StudentTrackFull-macOS-arm64-1.4.0.zip)。
 
 按常规发布流程，macOS Full ZIP 应来自 release evidence 记录的 `PRODUCT_VERIFIED_SHA` 对应成功 L3 `CI policy` run。`Publish verified release assets` 在确认 tag 与该 SHA 一致后，发布该 run 已生成并通过安装、回环启动、写入、重启读取、卸载保留数据和重装读取验证的 `StudentTrackFull-macOS-<arm64|x64>-<版本>.zip`；不会在发布阶段重新构建产品包。
 
